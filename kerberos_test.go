@@ -146,9 +146,16 @@ func TestDeriveKeyVector(t *testing.T) {
 }
 
 func TestDateTimePacking(t *testing.T) {
-	got := MakeDateTime(time.Date(2026, 9, 16, 12, 34, 56, 0, time.UTC))
+	ts := time.Date(2026, 9, 16, 12, 34, 56, 0, time.UTC)
+	got := MakeDateTime(ts)
 	want := uint64(56) | 34<<6 | 12<<12 | 16<<17 | 9<<22 | 2026<<26
 	if got != want {
 		t.Fatalf("DateTime %d, want %d", got, want)
+	}
+	if back := ParseDateTime(got); !back.Equal(ts) {
+		t.Fatalf("ParseDateTime(%d) = %v, want %v", got, back, ts)
+	}
+	if !ParseDateTime(0).IsZero() {
+		t.Fatalf("ParseDateTime(0) should be zero")
 	}
 }

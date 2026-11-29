@@ -11,6 +11,7 @@ package protocols
 import (
 	"fmt"
 	"github.com/openpak/switch-nex/internal/connectivity"
+	"github.com/openpak/switch-nex/internal/coredatastore"
 	"github.com/openpak/switch-nex/internal/scorestore"
 	"log"
 	"sort"
@@ -276,6 +277,11 @@ type Env struct {
 	// feeds the rankings contract (scores.go). Nil: scores are acknowledged and dropped.
 	// Mario Kart 8 Deluxe keeps its own store (MK8D) and leaves this nil.
 	Scores *scorestore.Store
+
+	// CoreDataStore, when set (SWITCH_NEX_CORE_STORAGE=datastore), serves standard NEX
+	// DataStore (0x73) methods through OpenPak's core title-storage service. Nil leaves the
+	// title's existing local/stub DataStore behaviour untouched.
+	CoreDataStore *coredatastore.Store
 }
 
 // DSMode selects the DataStore behaviour.
@@ -407,7 +413,7 @@ func handlersFor(env *Env) map[uint16]handler {
 		h[ProtoMatchmakeExt] = matchmakeExtHandler
 		h[ProtoNatTraversal] = natTraversalHandler
 	}
-	if env.DataStore != DSOff {
+	if env.DataStore != DSOff || env.CoreDataStore != nil {
 		h[ProtoDataStore] = dataStoreHandler
 		if env.DataStoreTrace {
 			h[ProtoDataStore] = tracedDataStore(dataStoreHandler)
@@ -427,8 +433,12 @@ func handlersFor(env *Env) map[uint16]handler {
 	}
 	if env.StrikersInit {
 		// The bring-up shapes win over the generic handlers for exactly the
-		// protocols this title interrogates at boot.
+		// protocols this title interrogates at boot. When DataStore is opted into
+		// title-storage, keep dataStoreHandler on ProtoDataStore.
 		for _, proto := range []uint16{ProtoUtility, ProtoDataStore, ProtoRanking2, ProtoMatchmakeReferee, ProtoPresence} {
+			if proto == ProtoDataStore && env.CoreDataStore != nil {
+				continue
+			}
 			h[proto] = strikersHandler(proto)
 		}
 	}

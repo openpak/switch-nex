@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openpak/switch-nex/internal/coredatastore"
 	"github.com/openpak/switch-nex/internal/smm2store"
 	"github.com/openpak/switch-nex/protocols"
 )
@@ -38,8 +40,9 @@ const (
 // PIDs are strings, errors {"error": "..."}). Container network only, never
 // published.
 type API struct {
-	Store *Store
-	Blobs *Blobs // ghost bodies; nil: /body answers 501
+	Store  *Store
+	Blobs  *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
+	CoreDS *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
 }
 
 type page struct {
@@ -213,21 +216,30 @@ func (a *API) courses(w http.ResponseWriter, r *http.Request) {
 			ranked[c.Course] = c.Ranked
 		}
 	}
-	rows, err := a.Store.pool.Query(r.Context(), `SELECT data_type::bigint, count(*) FROM mk8d.objects WHERE status=1 AND permission=0 GROUP BY data_type`)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	defer rows.Close()
 	ghosts := map[int64]int{}
-	for rows.Next() {
-		var c int64
-		var n int
-		if err := rows.Scan(&c, &n); err != nil {
+	if a.CoreDS != nil {
+		g, err := a.CoreDS.GhostCounts(r.Context())
+		if err != nil {
 			fail(w, err)
 			return
 		}
-		ghosts[c] = n
+		ghosts = g
+	} else {
+		rows, err := a.Store.pool.Query(r.Context(), `SELECT data_type::bigint, count(*) FROM mk8d.objects WHERE status=1 AND permission=0 GROUP BY data_type`)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c int64
+			var n int
+			if err := rows.Scan(&c, &n); err != nil {
+				fail(w, err)
+				return
+			}
+			ghosts[c] = n
+		}
 	}
 	ids := map[int64]bool{}
 	for c := range ranked {
@@ -265,11 +277,17 @@ func (a *API) rankings(w http.ResponseWriter, r *http.Request) {
 	var out []rankItem
 	for _, p := range pg {
 		it := rankItem{Rank: p.Rank, Player: strconv.FormatUint(p.PID, 10), TimeMS: p.Score, Time: FormatTime(p.Score), Updated: p.Updated}
-		var ghost *int64
-		if err := a.Store.pool.QueryRow(r.Context(), `SELECT o.data_id FROM mk8d.objects o WHERE o.owner=$1 AND o.data_type=$2 AND o.status=1 AND o.permission=0
+		if a.CoreDS != nil {
+			if g, ok, err := a.CoreDS.LatestOwnerGhost(r.Context(), p.PID, uint16(courseID)); err == nil && ok {
+				it.Ghost = &g
+			}
+		} else {
+			var ghost *int64
+			if err := a.Store.pool.QueryRow(r.Context(), `SELECT o.data_id FROM mk8d.objects o WHERE o.owner=$1 AND o.data_type=$2 AND o.status=1 AND o.permission=0
  ORDER BY o.data_id DESC LIMIT 1`, int64(p.PID), int64(courseID)).Scan(&ghost); err == nil && ghost != nil {
-			g := uint64(*ghost)
-			it.Ghost = &g
+				g := uint64(*ghost)
+				it.Ghost = &g
+			}
 		}
 		out = append(out, it)
 	}
@@ -314,6 +332,16 @@ func (a *API) object(w http.ResponseWriter, r *http.Request) {
 
 // visible is a finished, public object.
 func (a *API) visible(ctx context.Context, id uint64) (protocols.MK8DObject, error) {
+	if a.CoreDS != nil {
+		it, ok, err := a.CoreDS.PublicObject(ctx, id)
+		if err != nil {
+			return protocols.MK8DObject{}, err
+		}
+		if !ok {
+			return protocols.MK8DObject{}, errNotFound
+		}
+		return coreItemToObject(it), nil
+	}
 	got, err := a.Store.Objects(ctx, []uint64{id})
 	if err != nil {
 		return protocols.MK8DObject{}, err
@@ -323,6 +351,27 @@ func (a *API) visible(ctx context.Context, id uint64) (protocols.MK8DObject, err
 		return o, errNotFound
 	}
 	return o, nil
+}
+
+func coreItemToObject(it coredatastore.Item) protocols.MK8DObject {
+	slot := -1
+	if it.Slot != nil {
+		slot = *it.Slot
+	}
+	return protocols.MK8DObject{
+		DataID:      it.ID,
+		Owner:       it.OwnerPID,
+		Name:        it.Name,
+		Size:        uint32(it.Size),
+		DataType:    it.DataType,
+		Meta:        it.Info,
+		Tags:        it.Tags,
+		Slot:        slot,
+		ReferDataID: it.ReferID,
+		Status:      protocols.MK8DComplete,
+		Created:     it.Created,
+		Updated:     it.Updated,
+	}
 }
 
 // objectJSON adds the ghost fields: course is the object's data_type (INFERRED),
@@ -356,16 +405,40 @@ func (a *API) ghosts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q := protocols.MK8DSearch{DataTypes: []uint16{uint16(courseID)}, Limit: limit, Offset: offset}
+	var ownerPID uint64
 	if o := r.URL.Query().Get("owner"); o != "" {
 		if !isDigits(o) {
 			badRequest(w, "owner must be a PID")
 			return
 		}
-		pid, _ := strconv.ParseUint(o, 10, 63)
-		q.Owners = []uint64{pid}
+		ownerPID, _ = strconv.ParseUint(o, 10, 64)
 	}
-	found, total, err := a.Store.SearchObjects(r.Context(), q)
+	var (
+		found []protocols.MK8DObject
+		total int
+		err   error
+	)
+	if a.CoreDS != nil {
+		var list []coredatastore.Item
+		list, total, err = a.CoreDS.PublicList(r.Context(), coredatastore.PublicQuery{
+			OwnerPID: ownerPID,
+			DataType: int(courseID),
+			Limit:    limit,
+			Offset:   offset,
+		})
+		if err == nil {
+			found = make([]protocols.MK8DObject, 0, len(list))
+			for _, it := range list {
+				found = append(found, coreItemToObject(it))
+			}
+		}
+	} else {
+		q := protocols.MK8DSearch{DataTypes: []uint16{uint16(courseID)}, Limit: limit, Offset: offset}
+		if ownerPID != 0 {
+			q.Owners = []uint64{ownerPID}
+		}
+		found, total, err = a.Store.SearchObjects(r.Context(), q)
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -380,6 +453,28 @@ func (a *API) ghosts(w http.ResponseWriter, r *http.Request) {
 func (a *API) body(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUint(w, r, "id", 63)
 	if !ok {
+		return
+	}
+	if a.CoreDS != nil {
+		rc, err := a.CoreDS.PublicBody(r.Context(), id)
+		if errors.Is(err, coredatastore.ErrNoBody) {
+			fail(w, errNotFound)
+			return
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		defer rc.Close()
+		data, err := io.ReadAll(io.LimitReader(rc, maxBody+1))
+		if err != nil || len(data) > maxBody {
+			fail(w, errNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ghost-%d.bin"`, id))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		_, _ = w.Write(data)
 		return
 	}
 	if a.Blobs == nil {

@@ -8,6 +8,13 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.15.0 - 2026-11-29
+
+- **Core-backed DataStore adapter (card openpak/prds#131):** opt-in `SWITCH_NEX_CORE_STORAGE=datastore` (default off) routes standard Switch NEX DataStore (`0x73`) calls to OpenPak's core `title-storage` service (`v0.7.0`: D1 blob tier, D2 recipients, D3 search/filters, D4 ratings, D5 metadata-only updates) using 64-bit Switch PID <-> account resolution via the account core `Links` service (`internal/lb.DialIdentity`, namespace `switch`, subject `%016x`).
+  - Covers all 17 DataStore titles (`mario-kart-8-deluxe`, `super-mario-maker-2` generic methods, `super-mario-odyssey`, `super-smash-bros-ultimate`, `splatoon-2`, `animal-crossing-new-horizons`, `arms`, `clubhouse-games-51`, `dont-starve-together`, `kirbys-dream-buffet`, `mario-party-superstars`, `mario-strikers-battle-league`, `mario-tennis-aces`, `monopoly`, `risk-of-rain`, `risk-of-rain-2`, `risk-of-rain-returns`). Mario Kart 8 Deluxe's OpenKart read API (`MK8D_API_ADDR`) also reads ghosts and bodies from `title-storage` when flipped. SMM2 custom Course World methods and SMO balloon methods (`0x2F`-`0x35`) stay intact.
+  - Fails fast at startup if `SWITCH_NEX_CORE_STORAGE=datastore` is enabled without `SWITCH_NEX_TITLE_STORAGE_ADDR`, `SWITCH_NEX_TITLE_STORAGE_KEY` (or `TITLE_STORAGE_INTERNAL_KEY`), or `SWITCH_NEX_CORE_ADDR`/`SWITCH_NEX_CORE_KEY` (falling back to `MK8D_CORE_*` / `ACCOUNT_GRPC_ADDR` / `ACCOUNT_INTERNAL_KEY`).
+  - Added `internal/titlestoragepb`, `internal/coredatastore`, `protocols/datastore_core.go`, `cmd/switch-nexd/corestorage.go`, unit tests against mock `title-storage` and `Links` gRPC servers, and [docs/core-backed-storage.md](docs/core-backed-storage.md).
+
 ## v0.14.4 - 2026-11-06
 
 - **DataStore trace (card openpak/prds#143):** `SWITCH_NEX_TRACE_DATASTORE=<title>[,<title>]` logs every DataStore (0x73) call of those titles, including ones a stub answers, as `datastore-trace method=0x.. call=N req=.. resp=..` with masked hex bodies (the caller's own PID shown as `[pid]`, printable text runs of 6+ bytes as `[str:N]`, 4096 bytes max). Off by default. Used to map Super Smash Bros. Ultimate's undocumented methods 47-84 from one console session.

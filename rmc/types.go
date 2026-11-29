@@ -343,24 +343,30 @@ func (w *Writer) WriteVariant(v Variant) {
 // Result codes (pre-error-bit). The error bit 0x80000000 is added by
 // EncodeError, so DataStore::NotFound below goes on the wire as 0x80690004.
 const (
-	ResultSuccess            uint32 = 0x00010001 // Core::Unknown — the observed success marker
-	ResultNotImplemented     uint32 = 0x00010002 // Core::NotImplemented
-	ResultServiceUnavailable uint32 = 0x0005001B // Transport::ServiceUnavailable (NintendoClients public error dictionary)
-	ResultInvalidArgument    uint32 = 0x0001000A // Core::InvalidArgument
-	ResultAccessDenied       uint32 = 0x00010006 // Core::AccessDenied
-	ResultAccountDisabled    uint32 = 0x00030067 // RendezVous::AccountDisabled — the account is banned
-	ResultInvalidPID         uint32 = 0x0003006B // RendezVous::InvalidPID
-	ResultSessionVoid        uint32 = 0x00030073 // RendezVous::SessionVoid
-	ResultSessionFull        uint32 = 0x000300C8 // RendezVous::SessionFull
-	ResultPermissionDenied   uint32 = 0x000300D9 // RendezVous::PermissionDenied
-	ResultAuthTokenParse     uint32 = 0x00680002 // Authentication::TokenParseError
-	ResultAuthTokenExpired   uint32 = 0x00680006 // Authentication::TokenExpired — retryable
-	ResultAuthValidationFail uint32 = 0x00680007 // Authentication::ValidationFailed — not retryable
-	ResultAuthUnknown        uint32 = 0x0068000E // Authentication::Unknown
-	ResultAppVersionOld      uint32 = 0x00680013 // Authentication::ApplicationVersionIsOld — 2306-0819, the console's update dialog
-	ResultDataStoreNotFound  uint32 = 0x00690004 // DataStore::NotFound -> 0x80690004 on the wire
-	ResultRanking2InvalidArg uint32 = 0x00710002 // Ranking2::InvalidArgument
-	ResultRefereeInvalidArg  uint32 = 0x006F0002 // MatchmakeReferee::InvalidArgument
-	ResultRefereeNotJoined   uint32 = 0x006F0004 // MatchmakeReferee::NotParticipatedGathering
-	ResultRefereeRoundGone   uint32 = 0x006F0007 // MatchmakeReferee::RoundNotFound
+	ResultSuccess               uint32 = 0x00010001 // Core::Unknown — the observed success marker
+	ResultNotImplemented        uint32 = 0x00010002 // Core::NotImplemented
+	ResultServiceUnavailable    uint32 = 0x0005001B // Transport::ServiceUnavailable (NintendoClients public error dictionary)
+	ResultInvalidArgument       uint32 = 0x0001000A // Core::InvalidArgument
+	ResultAccessDenied          uint32 = 0x00010006 // Core::AccessDenied
+	ResultSystemError           uint32 = 0x00010012 // Core::SystemError
+	ResultAccountDisabled       uint32 = 0x00030067 // RendezVous::AccountDisabled — the account is banned
+	ResultInvalidPID            uint32 = 0x0003006B // RendezVous::InvalidPID
+	ResultSessionVoid           uint32 = 0x00030073 // RendezVous::SessionVoid
+	ResultSessionFull           uint32 = 0x000300C8 // RendezVous::SessionFull
+	ResultPermissionDenied      uint32 = 0x000300D9 // RendezVous::PermissionDenied
+	ResultAuthTokenParse        uint32 = 0x00680002 // Authentication::TokenParseError
+	ResultAuthTokenExpired      uint32 = 0x00680006 // Authentication::TokenExpired — retryable
+	ResultAuthValidationFail    uint32 = 0x00680007 // Authentication::ValidationFailed — not retryable
+	ResultAuthUnknown           uint32 = 0x0068000E // Authentication::Unknown
+	ResultAppVersionOld         uint32 = 0x00680013 // Authentication::ApplicationVersionIsOld — 2306-0819, the console's update dialog
+	ResultDataStoreUnknown      uint32 = 0x00690001 // DataStore::Unknown
+	ResultDataStoreInvalidArg   uint32 = 0x00690002 // DataStore::InvalidArgument
+	ResultDataStorePermDenied   uint32 = 0x00690003 // DataStore::PermissionDenied
+	ResultDataStoreNotFound     uint32 = 0x00690004 // DataStore::NotFound -> 0x80690004 on the wire
+	ResultDataStoreOverCapacity uint32 = 0x0069000A // DataStore::OverCapacity
+	ResultDataStoreOpNotAllowed uint32 = 0x0069000B // DataStore::OperationNotAllowed
+	ResultRanking2InvalidArg    uint32 = 0x00710002 // Ranking2::InvalidArgument
+	ResultRefereeInvalidArg     uint32 = 0x006F0002 // MatchmakeReferee::InvalidArgument
+	ResultRefereeNotJoined      uint32 = 0x006F0004 // MatchmakeReferee::NotParticipatedGathering
+	ResultRefereeRoundGone      uint32 = 0x006F0007 // MatchmakeReferee::RoundNotFound
 )
