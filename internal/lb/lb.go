@@ -53,11 +53,20 @@ func Dial(lbAddr, lbKey, coreAddr, coreKey string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	id, err := DialIdentity(coreAddr, coreKey)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{LB: pb.NewLeaderboardsClient(llc), ID: id}, nil
+}
+
+// DialIdentity connects the account core Links service for 64-bit Switch PID <-> account resolution.
+func DialIdentity(coreAddr, coreKey string) (Identity, error) {
 	cc, err := dial(coreAddr, coreKey)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{LB: pb.NewLeaderboardsClient(llc), ID: &links{c: accountv1.NewLinksClient(cc), m: map[string]cached{}}}, nil
+	return &links{c: accountv1.NewLinksClient(cc), m: map[string]cached{}}, nil
 }
 
 func dial(addr, key string, extra ...grpc.DialOption) (*grpc.ClientConn, error) {

@@ -1325,6 +1325,9 @@ func main() {
 			}
 		}
 		configureScores(svc.env, t.base)
+		if _, err := configureCoreDataStore(svc.env); err != nil {
+			log.Fatalf("[%s] SWITCH_NEX_CORE_STORAGE=datastore: %v", t.name, err)
+		}
 		for _, n := range strings.Split(os.Getenv("SWITCH_NEX_TRACE_DATASTORE"), ",") {
 			if strings.TrimSpace(n) == t.name {
 				svc.env.DataStoreTrace = true

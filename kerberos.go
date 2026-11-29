@@ -86,6 +86,23 @@ func MakeDateTime(t time.Time) uint64 {
 		uint64(t.Day())<<17 | uint64(int(t.Month()))<<22 | uint64(t.Year())<<26
 }
 
+// ParseDateTime unpacks a NEX DateTime to UTC time. Zero or unset fields return the zero time.
+func ParseDateTime(v uint64) time.Time {
+	if v == 0 {
+		return time.Time{}
+	}
+	sec := int(v & 0x3F)
+	min := int((v >> 6) & 0x3F)
+	hour := int((v >> 12) & 0x1F)
+	day := int((v >> 17) & 0x1F)
+	month := time.Month((v >> 22) & 0x0F)
+	year := int(v >> 26)
+	if year == 0 || month == 0 || day == 0 {
+		return time.Time{}
+	}
+	return time.Date(year, month, day, hour, min, sec, 0, time.UTC)
+}
+
 // NowDateTime returns the current UTC time as a packed NEX DateTime.
 func NowDateTime() uint64 { return MakeDateTime(time.Now()) }
 

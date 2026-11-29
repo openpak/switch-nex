@@ -52,7 +52,9 @@ func configureMK8D(env *protocols.Env) {
 		requireDB(env.Name, "mk8d leaderboards core", err)
 	}
 	var blobs *mk8dstore.Blobs
-	if getenv("MK8D_S3_ENDPOINT") != "" {
+	if env.CoreDataStore != nil {
+		log.Printf("[%s] mk8d ghost storage on (core title-storage)", env.Name)
+	} else if getenv("MK8D_S3_ENDPOINT") != "" {
 		pub := getenv("MK8D_S3_PUBLIC_URL")
 		if pub == "" {
 			pub = getenv("MK8D_S3_ENDPOINT")
@@ -74,7 +76,7 @@ func configureMK8D(env *protocols.Env) {
 	}
 	log.Printf("[%s] mk8d rankings on", env.Name)
 	if addr := getenv("MK8D_API_ADDR"); addr != "" {
-		api := &mk8dstore.API{Store: st, Blobs: blobs}
+		api := &mk8dstore.API{Store: st, Blobs: blobs, CoreDS: env.CoreDataStore}
 		go func() {
 			log.Printf("[%s] mk8d read API on %s: %v", env.Name, addr, http.ListenAndServe(addr, api.Handler()))
 		}()
