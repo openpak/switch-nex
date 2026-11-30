@@ -295,6 +295,9 @@ var titles = []title{
 		e.MessageDelivery = true
 		e.Eagle = true
 		unmeasuredEagleTitle(e, "TETRIS99")
+		if e.IntegerSettings == nil {
+			e.IntegerSettings = protocols.Tetris99IntegerSettings
+		}
 	}},
 	{"rivals-of-aether", 23160, "8f0c5daa", func(e *protocols.Env) {
 		// Rivals of Aether (0100D2700DE7C000, game server

@@ -145,6 +145,54 @@ func TestUtilitySettingsCoversSMB35(t *testing.T) {
 	}
 }
 
+// TestUtilitySettingsCoversTetris99 checks that Tetris99IntegerSettings serves
+// all 30 required validation keys (0..9, 20..22, 30..32, 40..42, 50, 70..79)
+// plus the 2 private-lobby keys (60, 61) in ascending key order.
+func TestUtilitySettingsCoversTetris99(t *testing.T) {
+	env := testEnv()
+	env.IntegerSettings = Tetris99IntegerSettings
+
+	w := rmc.NewWriter()
+	w.U32(0)
+	resp := Dispatch(env, conn(1), request(ProtoUtility, 0x07, w.Bytes()))
+	ok, body, errCode := decodeResponse(resp)
+	if errCode != 0 || !ok {
+		t.Fatalf("index 0 failed: ok=%v err=%#x", ok, errCode)
+	}
+	r := rmc.NewReader(body)
+	n, err := r.ListHeader()
+	if err != nil || n != 32 {
+		t.Fatalf("index 0 table: n=%d err=%v", n, err)
+	}
+	got := make(map[uint16]uint32, n)
+	var prev uint16
+	for i := range n {
+		k, err := r.U16()
+		if err != nil {
+			t.Fatalf("entry %d key: %v", i, err)
+		}
+		v, err := r.U32()
+		if err != nil {
+			t.Fatalf("entry %d val: %v", i, err)
+		}
+		if i > 0 && k <= prev {
+			t.Fatalf("keys not ascending: %d after %d", k, prev)
+		}
+		prev = k
+		got[k] = v
+	}
+	required := []uint16{
+		0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+		20, 21, 22, 30, 31, 32, 40, 41, 42, 50,
+		60, 61, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+	}
+	for _, k := range required {
+		if _, ok := got[k]; !ok {
+			t.Fatalf("missing required Tetris 99 key %d", k)
+		}
+	}
+}
+
 // TestRefereeRoundLifecycle exercises the non-Eagle referee: start refuses
 // non-participants, echoes its own parameters, and closes.
 func TestRefereeRoundLifecycle(t *testing.T) {
