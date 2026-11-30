@@ -176,6 +176,40 @@ func PacMan99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 	}, 0
 }
 
+// Tetris99IntegerSettings is Tetris 99's index-0 table (read out of update
+// 2.6.0 main.bin): immediately after GetIntegerSettings(0) the client verifies
+// every key in its 30-entry table at 0xa1eafc..0xa1eb74 (0..9, 20..22, 30..32,
+// 40..42, 50, 70..79) and shows 2-ARZNA-0008 if any key is missing. Private
+// password lobbies also read keys 60 and 61 (0xa1eac0).
+//
+//	0..9    public lobby fill schedule (seconds, min_players) pairs
+//	20..22  garbage delay seconds per phase (built-in offline defaults: 5, 3, 1)
+//	30..31  phase-transition elapsed seconds (built-in offline defaults: 60, 180)
+//	32      clamped [1, 10] attacker cap
+//	40..42  skill/Invictus tuning (40 = enable flag, 0 = off)
+//	50      table index [0, 7]
+//	60..61  private/password lobby fill schedule (seconds, min_players)
+//	70..79  attacker bonus lines for 1..10 attackers (built-in offline defaults: 0,1,3,5,7,9,9,9,9,9)
+func Tetris99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	if index != 0 {
+		return map[uint16]uint32{}, 0
+	}
+	return map[uint16]uint32{
+		0: 20, 1: 99,
+		2: 40, 3: 50,
+		4: 60, 5: 20,
+		6: 80, 7: 8,
+		8: 100, 9: 2,
+		20: 5, 21: 3, 22: 1,
+		30: 60, 31: 180, 32: 6,
+		40: 0, 41: 50, 42: 50,
+		50: 0,
+		60: 60, 61: 2,
+		70: 0, 71: 1, 72: 3, 73: 5, 74: 7,
+		75: 9, 76: 9, 77: 9, 78: 9, 79: 9,
+	}, 0
+}
+
 // MPSIntegerSettings is Mario Party Superstars' index-0 table: the six keys
 // its v1.1.0 main reads after GetIntegerSettings, at the values it carries
 // built in (initialised data 0x14ab8b4..0x14ab8c8, and hs::Net::
