@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.15.2 - 2026-12-02
+
+- **MatchMaking `GetParticipantsURLs` (`0x15/0x10`) excludes the caller (`openpak/prds#58`):** `gatheringStationURLs` now skips `pid == self` when `self != 0` so `GetParticipantsURLs(gid)` returns only the *other* participants' station URLs. Previously it echoed the caller's own stations back; NEX `NATTraversalClient::StartNATSession` probes every `RVCID` in the returned list without filtering out self, so Rivals of Aether tried to hole-punch its own CID, waited 10 s for a self-probe that the server ignored, reported `FAILED (detail=200)` even though the punch to the host succeeded in ~53 ms, and aborted with "There was an error making a connection." Verified live between two `--netns` Harbor consoles on Rivals of Aether (36 ms P2P lobby/match).
+
 ## v0.15.1 - 2026-11-30
 
 - **Tetris 99 integer settings (`openpak/prds#49`):** added `protocols.Tetris99IntegerSettings` as the default `GetIntegerSettings(0)` table for the `tetris-99` profile (32 keys: `0..9` public lobby fill schedule, `20..22` garbage delay seconds, `30..31` phase-transition thresholds, `32` attacker cap, `40..42` skill-tuning flags, `50` table index, `60..61` private-lobby schedule, and `70..79` attacker-bonus table). Derived directly from Tetris 99 v2.6.0's validation table (`0xa1eafc..0xa1eb74`, where any missing key raises `2-ARZNA-0008`) and built-in offline defaults (`0x4edf4`, `0x4a9f8`, `0x3d310`). Still overridable via `TETRIS99_INTEGER_SETTINGS`.
