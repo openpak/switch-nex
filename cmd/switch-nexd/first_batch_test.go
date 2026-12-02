@@ -74,13 +74,14 @@ func TestFirstBatchSignedLogin(t *testing.T) {
 	}
 }
 
-// Castle Crashers Remastered calls MatchMaking GetParticipantsURLs (0x15/0x10)
-// with only the gathering ID and no PID list (4-byte body). The server
-// answered Core::InvalidArgument and the console dropped with "lost
-// connection to Nintendo Switch Online" right after creating its room
-// (2026-10-12). A gid-only call must answer the participant stations.
+// Castle Crashers Remastered and Rivals of Aether call MatchMaking
+// GetParticipantsURLs (0x15/0x10) with only the gathering ID and no PID list
+// (4-byte body). A gid-only call must answer a flat list of the OTHER
+// participants' stations (omitting the caller's own, which otherwise makes
+// NEX NATTraversalClient::StartNATSession try to hole-punch itself and time
+// out with detail=200 after 10 s; openpak/prds#58).
 func TestFirstBatchParticipantsURLsGidOnly(t *testing.T) {
-	for _, name := range []string{"castle-crashers-remastered", "nobody-saves-the-world", "pico-park"} {
+	for _, name := range []string{"castle-crashers-remastered", "nobody-saves-the-world", "pico-park", "rivals-of-aether"} {
 		t.Run(name, func(t *testing.T) { testHouseholdParticipantsURLs(t, name) })
 	}
 }
@@ -115,6 +116,15 @@ func testHouseholdParticipantsURLs(t *testing.T, name string) {
 	if err != nil || gid == 0 {
 		t.Fatalf("browse gathering ID %d: %v", gid, err)
 	}
+	// Host alone in the room gets an empty list (never its own stations).
+	solo := host.call(ProtoMatchMaking, 0x10, u32le(gid))
+	if solo.IsError {
+		t.Fatalf("solo host participants URLs: %#x", solo.ErrorCode)
+	}
+	sr := rmc.NewReader(solo.Body)
+	if n, err := sr.ListHeader(); err != nil || n != 0 || sr.Remaining() != 0 {
+		t.Fatalf("solo host participants URLs n=%d rem=%d: %v", n, sr.Remaining(), err)
+	}
 	// Two LAN addresses behind one uplink, deliberately sharing a game port.
 	peer := secureSession(t, authAddr, secureAddr, key, "peer")
 	stations = rmc.NewWriter()
@@ -129,39 +139,48 @@ func testHouseholdParticipantsURLs(t *testing.T, name string) {
 	if resp := peer.call(ProtoMatchMaking, 0x0B, participation.Bytes()); resp.IsError {
 		t.Fatalf("peer participate: %#x", resp.ErrorCode)
 	}
-	resp = peer.call(ProtoMatchMaking, 0x10, u32le(gid))
-	if resp.IsError {
-		t.Fatalf("gid-only participants URLs: %#x", resp.ErrorCode)
-	}
-	r = rmc.NewReader(resp.Body)
-	entries, err := r.ListHeader()
-	if err != nil || entries != 4 {
-		t.Fatalf("participants URL entries=%d: %v", entries, err)
-	}
+	// Each participant receives ONLY the other participant's stations (never self).
 	local := map[uint64]string{}
 	counts := map[uint64]int{}
 	flat := map[string]int{}
-	for range entries {
-		raw, err := r.String()
-		if err != nil {
-			t.Fatalf("flat participant station %q: %v", raw, err)
+	for _, tc := range []struct {
+		caller *client
+		want   uint64
+	}{
+		{peer, host.pid},
+		{host, peer.pid},
+	} {
+		resp = tc.caller.call(ProtoMatchMaking, 0x10, u32le(gid))
+		if resp.IsError {
+			t.Fatalf("gid-only participants URLs: %#x", resp.ErrorCode)
 		}
-		station := switchnex.Parse(raw)
-		flat[raw]++
-		pid := station.GetInt("PID")
-		if pid != host.pid && pid != peer.pid {
-			t.Fatalf("unexpected participant: %q", raw)
+		r = rmc.NewReader(resp.Body)
+		entries, err := r.ListHeader()
+		if err != nil || entries != 2 {
+			t.Fatalf("participants URL entries=%d want 2: %v", entries, err)
 		}
-		counts[pid]++
-		if station.GetInt("port") != 50000 {
-			t.Fatalf("lost game port: %q", raw)
+		for range entries {
+			raw, err := r.String()
+			if err != nil {
+				t.Fatalf("flat participant station %q: %v", raw, err)
+			}
+			station := switchnex.Parse(raw)
+			flat[raw]++
+			pid := station.GetInt("PID")
+			if pid != tc.want {
+				t.Fatalf("caller %d got station for PID %d (want only peer %d): %q", tc.caller.pid, pid, tc.want, raw)
+			}
+			counts[pid]++
+			if station.GetInt("port") != 50000 {
+				t.Fatalf("lost game port: %q", raw)
+			}
+			if station.Get("address") == "192.168.1.20" || station.Get("address") == "192.168.1.21" {
+				local[pid] = station.Get("address")
+			}
 		}
-		if station.Get("address") == "192.168.1.20" || station.Get("address") == "192.168.1.21" {
-			local[pid] = station.Get("address")
+		if r.Remaining() != 0 {
+			t.Fatalf("trailing participant URL data: %d bytes", r.Remaining())
 		}
-	}
-	if r.Remaining() != 0 {
-		t.Fatalf("trailing participant URL data: %d bytes", r.Remaining())
 	}
 	if counts[host.pid] != 2 || counts[peer.pid] != 2 || local[host.pid] != "192.168.1.20" || local[peer.pid] != "192.168.1.21" {
 		t.Fatalf("household endpoints mixed: counts=%v local=%v", counts, local)

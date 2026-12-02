@@ -2034,8 +2034,13 @@ func getParticipantsURLs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	return success(msg, w.Bytes())
 }
 
-// gatheringStationURLs preserves all candidates as one flat list. A missing
-// or disconnected participant contributes no candidates, not a nested empty list.
+// gatheringStationURLs preserves all peer candidates as one flat list. A
+// missing or disconnected participant contributes no candidates, not a nested
+// empty list. When self is non-zero (MatchMaking 0x15/0x10), the caller's own
+// stations are omitted: NEX NATTraversalClient::StartNATSession probes every
+// RVCID returned by GetParticipantsURLs without filtering out self, so
+// including the caller makes it try to hole-punch itself, time out after 10 s
+// with detail=200, and abort the join (Rivals of Aether, openpak/prds#58).
 // With relay use enabled, each other participant's bound pair-relay station is
 // appended for self, so the caller probes the relay alongside direct paths.
 func gatheringStationURLs(env *Env, g *gathering, self uint64) ([]string, error) {
@@ -2044,12 +2049,15 @@ func gatheringStationURLs(env *Env, g *gathering, self uint64) ([]string, error)
 	}
 	var stations []string
 	for _, pid := range participantPIDs(g) {
+		if self != 0 && pid == self {
+			continue
+		}
 		if peer, connected := env.push.connection(pid); connected {
 			if err := env.ensureStationLease(peer); err != nil {
 				return nil, err
 			}
 			stations = append(stations, peer.Stations()...)
-			if self != 0 && pid != self {
+			if self != 0 {
 				if relay := env.relayStationFor(g.sess.GID, self, pid); relay != "" {
 					stations = append(stations, relay)
 				}
