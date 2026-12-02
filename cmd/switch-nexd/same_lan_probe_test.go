@@ -127,11 +127,19 @@ func secureSessionFrom(t *testing.T, authAddr, secureAddr, key, who, from string
 	return s
 }
 
-// Both the legacy (type 3) and the 5.19 (type 11, Pa) station shapes, and the
-// two titles the household drops were seen in.
-var sameLANTitles = []string{"clubhouse-games-51", "mario-party-superstars", "arms", "mario-kart-8-deluxe"}
+// Both the legacy (type 3) and the 5.19+ (type 11, Pa) station shapes,
+// including Kirby's Dream Buffet (which validates StationLocation::operator==
+// in JoinMeshJob::AnalyzeJoinResponse) and the titles household drops were
+// seen in.
+var sameLANTitles = []string{"clubhouse-games-51", "mario-party-superstars", "arms", "mario-kart-8-deluxe", "kirbys-dream-buffet"}
 
-func TestSameLANStationsCarryLiveCandidates(t *testing.T) {
+// Regression test (openpak/prds#180): Pia's JoinMeshJob verifies exact equality
+// (StationLocation::operator==) between the host's (public, local) URLs from
+// GetSessionURLs and the host's own StationLocation inside JoinResponse.
+// The host never changes its own public port after Register/RegisterEx (or its
+// local port to the ephemeral NAT probe socket), so neither ReplaceURL nor
+// RequestProbeInitiationExt may mutate those ports on the server.
+func TestReplaceURLAndProbePreserveHostStationIdentity(t *testing.T) {
 	for _, name := range sameLANTitles {
 		t.Run(name, func(t *testing.T) {
 			authAddr, secureAddr, _ := start(t, name)
@@ -140,26 +148,28 @@ func TestSameLANStationsCarryLiveCandidates(t *testing.T) {
 			c := secureSessionFrom(t, authAddr, secureAddr, key, "switch", householdIP)
 			sw.register(t, c)
 
-			// After ReplaceURL the public candidate carries the mapped port,
-			// not Register's placeholder port 1.
+			// ReplaceURL updates only the LAN station; the public station keeps
+			// the exact port Register returned to the console.
 			got := ownStations(t, c)
+			lan := got[sw.lan]
+			if lan == nil || lan.GetInt("port") != uint64(sw.mapped) || lan.Get("natm") != "1" || lan.Get("natf") != "2" {
+				t.Fatalf("LAN station after ReplaceURL: %v", lan)
+			}
 			pub := got[householdIP]
-			if pub == nil || pub.GetInt("port") != uint64(sw.mapped) || pub.Get("natm") != "1" || pub.Get("natf") != "2" {
-				t.Fatalf("public station after ReplaceURL: %v", got[householdIP])
+			if pub == nil || pub.GetInt("port") != 1 {
+				t.Fatalf("public station mutated after ReplaceURL (breaks Pia JoinResponse equality): %v", pub)
 			}
 
-			// Its own probe names the real LAN socket: that becomes the LAN
-			// candidate, and the public one is confirmed.
+			// RequestProbeInitiationExt must NOT overwrite the stored LAN
+			// station port with the ephemeral probe socket, or subsequent
+			// joiners see a StationLocation that disagrees with JoinResponse.
 			probe(t, c, sw.station(c.pid+1, "10.87.0.7", 1, ""), sw.station(c.pid, sw.lan, sw.localPort, ";type=0"))
 			got = ownStations(t, c)
-			if lan := got[sw.lan]; lan == nil || lan.GetInt("port") != uint64(sw.localPort) {
-				t.Fatalf("LAN station not corrected from the probe: %v", got[sw.lan])
+			if got[sw.lan] == nil || got[sw.lan].GetInt("port") != uint64(sw.mapped) {
+				t.Fatalf("LAN station mutated by probe: %v", got[sw.lan])
 			}
-			if got[sw.lan].GetInt("PID") != c.pid || got[sw.lan].Get("natm") != "1" {
-				t.Fatalf("LAN station lost its identity: %s", got[sw.lan])
-			}
-			if got[householdIP].GetInt("port") != uint64(sw.mapped) {
-				t.Fatalf("public station moved: %s", got[householdIP])
+			if got[householdIP] == nil || got[householdIP].GetInt("port") != 1 {
+				t.Fatalf("public station mutated by probe: %v", got[householdIP])
 			}
 
 			// A self station for an address the client never registered is

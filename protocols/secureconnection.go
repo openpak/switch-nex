@@ -177,79 +177,21 @@ func replaceURL(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	if !replaced {
 		kept = append(kept, replacement.String())
 	}
-	kept = carryMappedPortToPublic(kept, replacement)
+	// Do NOT mutate the public station here (and do not overwrite the LAN
+	// station from RequestProbeInitiationExt): Pia's JoinMeshJob verifies
+	// StationLocation::operator== between the host's (public, local) URLs from
+	// GetSessionURLs and the host's own StationLocation inside JoinResponse.
+	// The host never updates its own public port after Register/RegisterEx (or
+	// its local port to the ephemeral probe socket), so rewriting either on
+	// the server makes the joiner discard the host station and fail with
+	// 2618-0502. NAT hole-punching uses the authoritative endpoints each peer
+	// supplies in RequestProbeInitiationExt, not GetSessionURLs's public port.
 	if err := env.commitStations(c, kept); err != nil {
 		return errorResp(msg, rmc.ResultServiceUnavailable)
 	}
 	log.Printf("[%s] replaceURL pid=%s (%d station(s))", env.Name, redact.Tag(c.PID), len(kept))
 	diagStations(env, c.PID, "replaceURL", kept)
 	return success(msg, nil)
-}
-
-// carryMappedPortToPublic copies the port of a LAN-addressed ReplaceURL onto
-// the public station. The Switch's ReplaceURL names its LAN address but carries
-// the port its NAT check saw on the public side: in every household and mobile
-// trace on record (ARMS, Mario Party Superstars, Kirby, 2026-09-26 to
-// 2026-10-25) that port equals the public port the same client later claims for
-// itself in RequestProbeInitiationExt, while its real LAN port is a different,
-// ephemeral one. The public station we synthesised at Register meanwhile still
-// carried the placeholder port the console registered with (port=1), so every
-// peer was handed a public candidate nobody listens on. natm/natf move with
-// the port: they describe the same NAT check.
-func carryMappedPortToPublic(stations []string, replacement *switchnex.URL) []string {
-	port := replacement.GetInt("port")
-	if !isPrivateAddr(replacement.Get("address")) || port <= 1 || port > 65535 {
-		return stations
-	}
-	out := append([]string(nil), stations...)
-	for i, raw := range out {
-		u := switchnex.Parse(raw)
-		if addr := u.Get("address"); addr == "" || isPrivateAddr(addr) {
-			continue
-		}
-		u.SetInt("port", port)
-		for _, k := range []string{"natm", "natf"} {
-			if replacement.Has(k) {
-				u.Set(k, replacement.Get(k))
-			}
-		}
-		out[i] = u.String()
-		break
-	}
-	return out
-}
-
-// learnSelfStation corrects a stored station from the one the client names as
-// itself in RequestProbeInitiationExt. That station is the socket Pia actually
-// probes from, so its port is authoritative; the LAN station from ReplaceURL
-// carries the NAT-mapped port instead (see carryMappedPortToPublic), which on a
-// shared LAN is a port nobody listens on. Matched by address, so a self station
-// for an address the client never registered changes nothing. Reports whether
-// anything changed.
-func learnSelfStation(env *Env, c *prudplite.Connection, self *switchnex.URL) bool {
-	addr, port := self.Get("address"), self.GetInt("port")
-	if addr == "" || port <= 1 || port > 65535 {
-		return false
-	}
-	stations := c.Stations()
-	changed := false
-	for i, raw := range stations {
-		u := switchnex.Parse(raw)
-		if u.Get("address") != addr || u.GetInt("port") == port {
-			continue
-		}
-		u.SetInt("port", port)
-		stations[i] = u.String()
-		changed = true
-		break
-	}
-	if !changed {
-		return false
-	}
-	if err := env.commitStations(c, stations); err != nil {
-		return false
-	}
-	return true
 }
 
 // readStationList parses a list<StationURL> request body.
@@ -324,34 +266,53 @@ func stationURLList(c *prudplite.Connection) []byte {
 
 // stationURLListWithHostWait returns the host's station URLs, waiting up to
 // 2.5s for the host to report its ReplaceURL (which carries the post-NAT UDP
-// port and RVCID). OpenPak does this because the host's initial station URLs
-// carry the WebSocket TCP port, not the real UDP port Pia needs for hole-punch.
-func stationURLListWithHostWait(peer *prudplite.Connection) []byte {
+// port and RVCID). Caller holds env.mu; we release env.mu while polling so the
+// host's ReplaceURL can be dispatched concurrently instead of stalling behind
+// our wait.
+func stationURLListWithHostWait(env *Env, peer *prudplite.Connection) []byte {
 	const (
 		hostReplaceURLWait = 2500 * time.Millisecond
-		hostReplaceURLPoll = 100 * time.Millisecond
+		hostReplaceURLPoll = 50 * time.Millisecond
 	)
+	requireCID := env != nil && env.Pia.SetPa
 	deadline := time.Now().Add(hostReplaceURLWait)
-	for time.Now().Before(deadline) {
+	for {
 		stations := peer.Stations()
-		if hasValidReplaceURL(stations) {
+		if hasValidReplaceURL(stations, requireCID) {
 			return buildStationList(stations)
 		}
+		if !time.Now().Before(deadline) {
+			return buildStationList(stations)
+		}
+		if env != nil {
+			env.mu.Unlock()
+		}
 		time.Sleep(hostReplaceURLPoll)
+		if env != nil {
+			env.mu.Lock()
+		}
 	}
-	// Timeout: return whatever the host has (raw stations)
-	return buildStationList(peer.Stations())
 }
 
 // hasValidReplaceURL checks if the station list contains a station with valid
-// post-NAT data: RVCID > 0, CID > 0, and port > 1 (not the initial port=1).
-func hasValidReplaceURL(stations []string) bool {
+// post-NAT data from ReplaceURL. Pia 5.19+ (requireCID=true) always attaches
+// CID > 0 on ReplaceURL; legacy Pia titles (ARMS, Splatoon 2, etc.) never send
+// CID, so for them RVCID > 0 with a real post-NAT port/NAT flags suffices.
+func hasValidReplaceURL(stations []string, requireCID bool) bool {
 	for _, s := range stations {
 		u := switchnex.Parse(s)
 		rvcid := u.GetInt("RVCID")
-		cid := u.GetInt("CID")
 		port := u.GetInt("port")
-		if rvcid > 0 && cid > 0 && port > 1 && port <= 65535 {
+		if rvcid == 0 || port <= 1 || port > 65535 {
+			continue
+		}
+		if requireCID {
+			if u.GetInt("CID") > 0 {
+				return true
+			}
+			continue
+		}
+		if u.GetInt("CID") > 0 || u.GetInt("natm") > 0 || u.GetInt("natf") > 0 || port >= 1024 {
 			return true
 		}
 	}
