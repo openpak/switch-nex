@@ -8,6 +8,12 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.15.3 - 2026-12-02
+
+- **Fix Pia `StationLocation` mismatch (`2618-0502` in Kirby's Dream Buffet) and `GetSessionURLs` lock/wait stall (`openpak/prds#180`):**
+  - Removed `carryMappedPortToPublic` and `learnSelfStation` (`protocols/secureconnection.go`, `protocols/nattraversal.go`). Pia's `JoinMeshJob::AnalyzeJoinResponse` validates exact `StationLocation::operator==` between the host's `(public, local)` station URLs returned by `GetSessionURLs` (`0x15/0x29`) and the host's own `StationLocation` inside `JoinResponse`. Because the console never updates its own `public.port` after `Register`/`RegisterEx` (nor its `local.port` to its ephemeral NAT-probe socket), rewriting either on the server caused joiners to immediately remove the host station and abort with `2618-0502` on both same-LAN and cross-household connections. Same-LAN hairpin withholding in `pushInitiateProbe` is preserved.
+  - `stationURLListWithHostWait` (`protocols/secureconnection.go`) now releases `env.mu` while polling so a concurrent host `ReplaceURL` (`0xB/0x7`) is no longer blocked behind the joiner's 2.5 s wait, and `hasValidReplaceURL` no longer requires `CID > 0` for legacy Pia titles (`!env.Pia.SetPa`, such as ARMS and Splatoon 2) that never send `CID` in `ReplaceURL` (eliminating an unconditional 2.5 s stall on every `GetSessionURLs` call).
+
 ## v0.15.2 - 2026-12-02
 
 - **MatchMaking `GetParticipantsURLs` (`0x15/0x10`) excludes the caller (`openpak/prds#58`):** `gatheringStationURLs` now skips `pid == self` when `self != 0` so `GetParticipantsURLs(gid)` returns only the *other* participants' station URLs. Previously it echoed the caller's own stations back; NEX `NATTraversalClient::StartNATSession` probes every `RVCID` in the returned list without filtering out self, so Rivals of Aether tried to hole-punch its own CID, waited 10 s for a self-probe that the server ignored, reported `FAILED (detail=200)` even though the punch to the host succeeded in ~53 ms, and aborted with "There was an error making a connection." Verified live between two `--netns` Harbor consoles on Rivals of Aether (36 ms P2P lobby/match).

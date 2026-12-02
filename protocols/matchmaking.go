@@ -1634,7 +1634,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if err := env.ensureStationLease(peer); err != nil {
 			return errorResp(msg, rmc.ResultServiceUnavailable)
 		}
-		raw := stationURLListWithHostWait(peer)
+		raw := stationURLListWithHostWait(env, peer)
 		if relay := env.relayStationFor(gid, c.PID, g.sess.HostPID); relay != "" {
 			raw = appendStationURL(raw, relay)
 		}

@@ -109,10 +109,6 @@ func pushInitiateProbe(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	diagStations(env, c.PID, "probe-self", []string{station})
 
 	self := switchnex.Parse(station)
-	if learnSelfStation(env, c, self) {
-		log.Printf("[%s] nat: pid=%s station corrected from its probe", env.Name, redact.Tag(c.PID))
-		diagStations(env, c.PID, "probe-learned", c.Stations())
-	}
 	publicSelf := self.Get("address") != "" && !isPrivateAddr(self.Get("address"))
 	keepHairpin := diagEnabled(env.Name, os.Getenv("SWITCH_NEX_HAIRPIN_PROBES"))
 
