@@ -23,6 +23,7 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -59,7 +60,7 @@ type title struct {
 }
 
 var titles = []title{
-	{"castle-crashers-remastered", 23060, "REDACTED_KEY", func(e *protocols.Env) {
+	{"castle-crashers-remastered", 23060, "", func(e *protocols.Env) {
 		// NEX 4.6.3 MM/R2/VS; ID/key from the client's login call.
 		// The initial matchmaking profile still needs a retail-game trace.
 		// Static provenance and deployment: docs/nex-first-batch.md.
@@ -71,7 +72,7 @@ var titles = []title{
 		e.JoinRecapParticipate = true
 		e.Ranking2 = true
 	}},
-	{"nobody-saves-the-world", 23070, "REDACTED_KEY", func(e *protocols.Env) {
+	{"nobody-saves-the-world", 23070, "", func(e *protocols.Env) {
 		// NEX 4.6.6 MM/VS; same-call ID/key pair, docs/nex-first-batch.md.
 		e.StationScheme = "prudps"
 		e.Pia = protocols.LegacyPia()
@@ -80,7 +81,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"pico-park", 23080, "REDACTED_KEY", func(e *protocols.Env) {
+	{"pico-park", 23080, "", func(e *protocols.Env) {
 		// NEX 4.6.2 MM/VS; ID/key share the client's login config.
 		// docs/nex-first-batch.md records the instruction addresses.
 		e.StationScheme = "prudps"
@@ -99,7 +100,7 @@ var titles = []title{
 		// are seated silently until a clean two-console run decides.
 		e.JoinMutePushes = true
 	}},
-	{"monopoly", 23090, "REDACTED_KEY", func(e *protocols.Env) {
+	{"monopoly", 23090, "", func(e *protocols.Env) {
 		// Monopoly for Nintendo Switch (01007430037F6000, update 1.0.5 /
 		// content 327680, game server 2E041D00). NEX 4.3.1 with Pia 5.9.0;
 		// the ID/key pair is a same-call pairing in the updated client
@@ -166,12 +167,12 @@ var titles = []title{
 		// degrade to direct-only.
 		e.UseRelay = true
 	}},
-	{"heroes-of-hammerwatch", 23110, "REDACTED_KEY", func(e *protocols.Env) {
+	{"heroes-of-hammerwatch", 23110, "", func(e *protocols.Env) {
 		// Heroes of Hammerwatch — Ultimate Edition (0100D2B00BC54000,
 		// content 524288 current, game server 2075E100). NEX 4.6.3 with
 		// Pia 5.24.0; the ID/key pair is adjacent-config evidence in the
 		// updated client (ID built at 0x7c7d44/0x7c7d48 and stored at
-		// [sp+0x60], key "REDACTED_KEY" at 0xa615b3 loaded by adrp x1 at
+		// [sp+0x60], key "" at 0xa615b3 loaded by adrp x1 at
 		// 0x7c7d5c) — weaker than a same-call login pair. The SNI is
 		// DNS-confirmed by the 2026-10-12 retail trace (g2075e100-lp1
 		// dialled with a websocket upgrade) and the key is
@@ -204,13 +205,13 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"full-metal-furies", 23120, "REDACTED_KEY", func(e *protocols.Env) {
+	{"full-metal-furies", 23120, "", func(e *protocols.Env) {
 		// Full Metal Furies (010079300AD54000, game server 2C82EE00).
 		// NEX 4.5.0 with Pia 5.11.3; the ID/key pair is adjacent-config
 		// evidence in the available (outdated, content 131072) client:
 		// the ID is built into w8 at 0x2d95c (movz #0xee00) / 0x2d960
 		// (movk #0x2c82, lsl #16) and stored to the stack config slot
-		// at 0x2d964, while the key "REDACTED_KEY" (rodata 0x40a9f47) is
+		// at 0x2d964, while the key "" (rodata 0x40a9f47) is
 		// loaded by adrp x1 at 0x2d968 / add at 0x2d96c — the same
 		// weaker class as heroes-of-hammerwatch, not a same-call login
 		// pair. Console-measured 2026-10-13: Harbor and Switch logged
@@ -243,10 +244,10 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"tmnt-shredders-revenge", 23130, "REDACTED_KEY", func(e *protocols.Env) {
+	{"tmnt-shredders-revenge", 23130, "", func(e *protocols.Env) {
 		// TMNT: Shredder's Revenge (0100FE701475A000, update v589824,
 		// game server 20A95200). NEX 4.6.6, no Pia; the ID/key pair is a
-		// same-call login pairing (ID built in w1, key "REDACTED_KEY" in x2,
+		// same-call login pairing (ID built in w1, key "" in x2,
 		// 60 s timeout in w3). The SNI is console-confirmed: a retail
 		// Switch dialled g20a95200-lp1 with a websocket upgrade on
 		// 2026-10-24 and got 2306-0502 while it was unrouted.
@@ -259,7 +260,7 @@ var titles = []title{
 		e.Pia = protocols.LegacyPia() // no Pia SDK in this title
 		e.Ranking2 = true
 	}},
-	{"pac-man-99", 23140, "REDACTED_KEY", func(e *protocols.Env) {
+	{"pac-man-99", 23140, "", func(e *protocols.Env) {
 		// PAC-MAN 99 (0100AD9012510000, update v131072, game server
 		// 2E471600; both single literals in the main). NEX 4.6.5 with
 		// MM/R2/UT and libeagle 2.0.5, no Pia: the SMB35 SDK generation,
@@ -280,7 +281,7 @@ var titles = []title{
 			e.IntegerSettings = protocols.PacMan99IntegerSettings
 		}
 	}},
-	{"tetris-99", 23150, "REDACTED_KEY", func(e *protocols.Env) {
+	{"tetris-99", 23150, "", func(e *protocols.Env) {
 		// Tetris 99 (010040600C5CE000, update 2.6.0, game server
 		// 23BDA200; both single literals in the main). NEX 4.6.9 with
 		// MM/UT (no Ranking2) and Pia 5.47 for local play. Its libeagle is
@@ -299,12 +300,12 @@ var titles = []title{
 			e.IntegerSettings = protocols.Tetris99IntegerSettings
 		}
 	}},
-	{"rivals-of-aether", 23160, "REDACTED_KEY", func(e *protocols.Env) {
+	{"rivals-of-aether", 23160, "", func(e *protocols.Env) {
 		// Rivals of Aether (0100D2700DE7C000, game server
 		// 2A28FB00 = 706199552). GameMaker Studio 2 runner, NEX
 		// 4.6.4 with MM/R2/VS modules; no Pia banner in the
 		// binary. The pair shares one GameMaker literal pool in
-		// the update (v655360) main: the key "REDACTED_KEY" sits at
+		// the update (v655360) main: the key "" sits at
 		// file offset 0x417ce95 between the NEX login format
 		// strings ("Error! NEX log in failed because the user
 		// is offline", "Error during NEX login", "NEX login
@@ -339,7 +340,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"lethal-league-blaze", 23170, "REDACTED_KEY", func(e *protocols.Env) {
+	{"lethal-league-blaze", 23170, "", func(e *protocols.Env) {
 		// Lethal League Blaze (01003AB00983C000, game server
 		// 21117E00). Unity 2017.4.17f1 IL2CPP (metadata v24.1),
 		// NEX 4.6.2 with Pia 5.14.0 and PIA_UNITY 0.13.0; the pair
@@ -349,7 +350,7 @@ var titles = []title{
 		// (movk #0x2111, lsl #16) and stored at [x19+0x1c]
 		// (0x10cfc50), while the key string object from literal
 		// slot 0x33461F0 (pointer 0x35AFB70 = managed literal
-		// "REDACTED_KEY") lands at [x19+0x20]. Static provenance:
+		// "") lands at [x19+0x20]. Static provenance:
 		// docs/lethal-league-blaze.md. Runtime/DNS confirmation
 		// still needs the first routed boot.
 		//
@@ -366,7 +367,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"astroneer", 23180, "REDACTED_KEY", func(e *protocols.Env) {
+	{"astroneer", 23180, "", func(e *protocols.Env) {
 		// Astroneer (0100E63013E60000, game server 2EE4D000 =
 		// 787480576). UE4 project Astro; NEX statically linked
 		// (~4.6.5, UNCONFIRMED, no version banner in the
@@ -375,7 +376,7 @@ var titles = []title{
 		// (GameServerId at code ref 0xfe3d20,
 		// GameServerAccessKey at REDACTED_ADDR in the update main,
 		// build 35DD08..): GameServerId=2EE4D000 and
-		// GameServerAccessKey="REDACTED_KEY", identical in the
+		// GameServerAccessKey="", identical in the
 		// base v0 and update v2293760 BaseSwitchEngine.ini.
 		// The paks were first thought AES-encrypted; they are
 		// fully plaintext (0 encrypted entries, index-SHA1
@@ -412,12 +413,12 @@ var titles = []title{
 		// risk-of-rain-2 friend-join fix.
 		e.FindByParticipant = true
 	}},
-	{"nidhogg-2", 23230, "REDACTED_KEY", func(e *protocols.Env) {
+	{"nidhogg-2", 23230, "", func(e *protocols.Env) {
 		// Nidhogg 2 (0100C8700B0B6000, game server 28DDB000
 		// = 685617152). GameMaker Studio 2 runner, NEX
 		// 4.5.0 with MM/VS modules. The pair shares the
 		// GameMaker login literal pool, duplicated across
-		// two data segments: "REDACTED_KEY" at fileoff
+		// two data segments: "" at fileoff
 		// 0xebf093 and 0xecaa9d beside the SWITCH NET login
 		// strings, with the double 685617152.0 at 0xebf148
 		// and 0xecab20 respectively — the only two
@@ -443,7 +444,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"mario-party-superstars", 22110, "REDACTED_KEY", func(e *protocols.Env) {
+	{"mario-party-superstars", 22110, "", func(e *protocols.Env) {
 		// Simultaneous searches must wait for the first host to publish its NAT station.
 		e.HoldForOpening = 8 * time.Second
 		e.StationScheme = "prudps"
@@ -458,7 +459,7 @@ var titles = []title{
 		e.Ranking = true
 		e.DataStore = protocols.DSEmptyList
 	}},
-	{"mario-golf-super-rush", 22130, "REDACTED_KEY", func(e *protocols.Env) {
+	{"mario-golf-super-rush", 22130, "", func(e *protocols.Env) {
 		e.StationScheme = "prudps"
 		// The measured server's Golf profile is the MODERN shape — its own
 		// GOLF_LEGACY_PIA defaults to 0, and the legacy type=0x03 is the
@@ -498,7 +499,7 @@ var titles = []title{
 		// always sends it.
 		e.JoinRecapParticipate = true
 	}},
-	{"arms", 22140, "REDACTED_KEY", func(e *protocols.Env) {
+	{"arms", 22140, "", func(e *protocols.Env) {
 		e.StationScheme = "prudps"
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
@@ -513,7 +514,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"mario-kart-8-deluxe", 22150, "REDACTED_KEY", func(e *protocols.Env) {
+	{"mario-kart-8-deluxe", 22150, "", func(e *protocols.Env) {
 		// SecureStream is selected by the station scheme. Advertising prudp
 		// while requiring tickets made the retail client send empty CONNECT
 		// (production canary, 2026-10-13), before endpoint registration.
@@ -532,7 +533,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.Ranking = true
 	}},
-	{"super-mario-bros-35", 22160, "REDACTED_KEY", func(e *protocols.Env) {
+	{"super-mario-bros-35", 22160, "", func(e *protocols.Env) {
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking2 = true
@@ -542,7 +543,7 @@ var titles = []title{
 		e.SourceKeyBytes = 16 // 16-byte source key attested for this title
 		e.IntegerSettings = protocols.SMB35IntegerSettings
 	}},
-	{"mario-tennis-aces", 22170, "REDACTED_KEY", func(e *protocols.Env) {
+	{"mario-tennis-aces", 22170, "", func(e *protocols.Env) {
 		// Mario Tennis Aces (0100BDE00862A000, update 3.1.1): NEX 4.3.5 with
 		// Pia 5.9.6 (the SDK banners in its main NSO, not the 5.19 the parity
 		// table guessed). The public station stays the 5.19 shape: it is what
@@ -568,7 +569,7 @@ var titles = []title{
 		e.Ranking = true
 		e.DataStore = protocols.DSEmptyList
 	}},
-	{"animal-crossing-new-horizons", 22180, "REDACTED_KEY", func(e *protocols.Env) {
+	{"animal-crossing-new-horizons", 22180, "", func(e *protocols.Env) {
 		// prudps, not prudp: ACNH builds its secure station with the
 		// secure scheme, and on prudp its CONNECT arrives empty and the
 		// title dies when Pia needs the session (platforms/switch/games/switch-nex provenance).
@@ -597,7 +598,7 @@ var titles = []title{
 		// participant) before it will build its mesh; see the flag.
 		e.JoinRecapParticipate = true
 	}},
-	{"luigis-mansion-3", 22190, "REDACTED_KEY", func(e *protocols.Env) {
+	{"luigis-mansion-3", 22190, "", func(e *protocols.Env) {
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
@@ -611,7 +612,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"mario-strikers-battle-league", 22300, "REDACTED_KEY", func(e *protocols.Env) {
+	{"mario-strikers-battle-league", 22300, "", func(e *protocols.Env) {
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSEmptyList
@@ -619,7 +620,7 @@ var titles = []title{
 		// right answer SHAPE (protocols/strikers.go).
 		e.StrikersInit = true
 	}},
-	{"minecraft", 22310, "REDACTED_KEY", func(e *protocols.Env) {
+	{"minecraft", 22310, "", func(e *protocols.Env) {
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		// Not console-measured for this title: applied from the pattern that held
@@ -631,7 +632,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"splatoon-2", 22320, "REDACTED_KEY", func(e *protocols.Env) {
+	{"splatoon-2", 22320, "", func(e *protocols.Env) {
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
@@ -647,7 +648,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"super-mario-maker-2", 22330, "REDACTED_KEY", func(e *protocols.Env) {
+	{"super-mario-maker-2", 22330, "", func(e *protocols.Env) {
 		// prudps: on prudp the console completes the handshake and then sends
 		// an EMPTY CONNECT, no ticket, and SMM2 dies at matchmaking (the
 		// measured server's measured note, platforms/switch/games/switch-nex SMM2 provenance).
@@ -664,14 +665,14 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"super-mario-odyssey", 22340, "REDACTED_KEY", func(e *protocols.Env) {
+	{"super-mario-odyssey", 22340, "", func(e *protocols.Env) {
 		// No matchmaking: Odyssey has no lobby or P2P — Utility, Ranking and
 		// DataStore only.
 		e.StationScheme = "prudps"
 		e.Ranking = true
 		e.DataStore = protocols.DSBalloonErrors
 	}},
-	{"super-smash-bros-ultimate", 22350, "REDACTED_KEY", func(e *protocols.Env) {
+	{"super-smash-bros-ultimate", 22350, "", func(e *protocols.Env) {
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSEmptyList
@@ -684,12 +685,12 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"speedrunners", 22360, "REDACTED_KEY", func(e *protocols.Env) {
+	{"speedrunners", 22360, "", func(e *protocols.Env) {
 		// SpeedRunners (0100C8B00C4AE000, game server 2C186B00).
 		// Unity 2018.3.10f1 IL2CPP, NEX 4.6.3 with PiaNex 5.18.0;
 		// the ID/key pair is named managed constants in
 		// Assets.Switch.SwitchOnline (GAME_SERVER_ID = 739797760,
-		// GAME_SERVER_KEY = "REDACTED_KEY"), consumed adjacently in
+		// GAME_SERVER_KEY = ""), consumed adjacently in
 		// InitFrameworkTask::Execute (ID built into w23 at
 		// 0x34db7c/0x34db80, stored at [x21+0x1c]; key string
 		// object at 0x3081E38 stored at [x21+0x20]) — same-call
@@ -712,7 +713,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"super-mario-3d-world-bowsers-fury", 22370, "REDACTED_KEY", func(e *protocols.Env) {
+	{"super-mario-3d-world-bowsers-fury", 22370, "", func(e *protocols.Env) {
 		// Game server 2B306A00, key and NEX 4.6.4 read from our v1.2.2 dump
 		// (Openpak/prds/switch-catalogue-prd.md). The delay and the pre-join
 		// count are the measured server's measured matchmaking policy.
@@ -729,7 +730,7 @@ var titles = []title{
 		e.FinalizeCreateSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"kirbys-dream-buffet", 22380, "REDACTED_KEY", func(e *protocols.Env) {
+	{"kirbys-dream-buffet", 22380, "", func(e *protocols.Env) {
 		// Game server 25374500 and key read from our v0 dump; nothing measured
 		// yet. Ranking2 and DataStore are the components the binary links —
 		// the first boot's NotImplemented log is the real backlog.
@@ -756,13 +757,13 @@ var titles = []title{
 		e.Ranking2 = true
 		e.DataStore = protocols.DSEmptyList
 	}},
-	{"gang-beasts", 22390, "REDACTED_KEY", func(e *protocols.Env) {
+	{"gang-beasts", 22390, "", func(e *protocols.Env) {
 		// Gang Beasts (0100D58012E12000, game server 2F56A000).
 		// Unity 2020.3.5f1 IL2CPP (metadata v29), NEX 4.6.5 with
 		// PiaNex 5.36.0-forNEX-4_6_5; the pair is named managed
 		// constants in CS.CorePlatform.Nintendo.Client.Part
 		// .NintendoLobby (NEX_SERVER_ID = 794206208, NEX_ACCESS_KEY
-		// = "REDACTED_KEY"). The ID is consumed natively in
+		// = ""). The ID is consumed natively in
 		// NintendoLobby::InitialisePiaSettings as one 64-bit store
 		// (0x2c4fc60/64/68 building 0x2F56A000_0000C800, stored
 		// at [x26+0x14], so the ID lands at +0x18 next to the
@@ -789,7 +790,7 @@ var titles = []title{
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
-	{"clubhouse-games-51", 22870, "REDACTED_KEY", func(e *protocols.Env) {
+	{"clubhouse-games-51", 22870, "", func(e *protocols.Env) {
 		// Clubhouse Games: 51 Worldwide Classics (010047700D540000, game
 		// server 2035BB00). Account setup runs DataStore before matchmaking;
 		// sessions arrive closed, so two searchers each host and never match —
@@ -807,7 +808,7 @@ var titles = []title{
 		// before any peer-URL request (owner capture, 2026-10-13).
 		e.JoinRecapParticipate = true
 	}},
-	{"risk-of-rain", 22890, "REDACTED_KEY", func(e *protocols.Env) {
+	{"risk-of-rain", 22890, "", func(e *protocols.Env) {
 		// Risk of Rain (0100AAA00ACBE800, game server 29C91300, nnSdk 4.5.0).
 		// Both values are read from the game's own RomFS config, not guessed:
 		// nx/config.csv holds game_server_id 0x29C91300 and ngs_access_key
@@ -861,7 +862,7 @@ var titles = []title{
 		// reads a whole session.
 		e.JoinEchoSession = true
 	}},
-	{"streets-of-rage-4", 22880, "REDACTED_KEY", func(e *protocols.Env) {
+	{"streets-of-rage-4", 22880, "", func(e *protocols.Env) {
 		// Streets of Rage 4 (0100EC9010258000, game server 27C90000, NEX 4.6.3,
 		// Pia 5.26.2). Key read from our v0 dump, next to the game's network
 		// strings. The binary links NAT traversal and the notification
@@ -950,12 +951,12 @@ var titles = []title{
 		// what broke ACNH with 2306-0116, and this title reads strictly.
 		e.FinalizeCreateSession = true
 	}},
-	{"dont-starve-together", 23050, "REDACTED_KEY", func(e *protocols.Env) {
+	{"dont-starve-together", 23050, "", func(e *protocols.Env) {
 		// Don't Starve Together (010090100E334000 v1.29.0, game server
 		// 251BB200, NEX 4.6.7, Pia 5.45.0). Neither value is guessed: the
 		// title's own nxInternetStartup passes the game server id in w2
 		// (mov #0xb200 / movk #0x251b) right beside the literal access key
-		// "REDACTED_KEY" at main.nso 0x227dc4, in the call that logs
+		// "" at main.nso 0x227dc4, in the call that logs
 		// "nxInternetStartup: Performing NGS login...".
 		//
 		// This is half of a two-stack title. Klei's own HTTPS (platforms/switch/games/klei)
@@ -1008,7 +1009,7 @@ var titles = []title{
 		// session its host never sees marked active is the remaining difference.
 		e.ForceOpenParticipation = true
 	}},
-	{"risk-of-rain-2", 23040, "REDACTED_KEY", func(e *protocols.Env) {
+	{"risk-of-rain-2", 23040, "", func(e *protocols.Env) {
 		// Risk of Rain 2 (010076D00E4BA000, update v1.4.1, NEX 4.6.7 + Pia
 		// 5.45.0 — Unity IL2CPP, Mirror networking over Pia).
 		//
@@ -1220,6 +1221,7 @@ func pidFor(username string) uint64 {
 func main() {
 	flag.Parse()
 	applyRequireIdentityEnv()
+	applyAccessKeysEnv()
 	if *dump {
 		dumpTitles()
 		return
@@ -1779,4 +1781,26 @@ func randomRead(b []byte) (int, error) {
 // duration. Never the body, which carries tickets and player data.
 func logRMC(title, stage string, msg *rmc.RMCMessage, reply []byte, start time.Time) {
 	log.Printf("[%s] rmc stage=%s proto=0x%X method=0x%X reply=%dB ms=%d", title, stage, msg.Protocol, msg.MethodID, len(reply), time.Since(start).Milliseconds())
+}
+
+func titleAccessKeyEnvName(slug string) string {
+	return "NEX_ACCESS_KEY_" + strings.ToUpper(strings.ReplaceAll(slug, "-", "_"))
+}
+
+func applyAccessKeysEnv() {
+	m := map[string]string{}
+	path := strings.TrimSpace(os.Getenv("NEX_ACCESS_KEYS_FILE"))
+	if path == "" {
+		path = "/data/access-keys.json"
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	for i := range titles {
+		if v := strings.TrimSpace(os.Getenv(titleAccessKeyEnvName(titles[i].name))); v != "" {
+			titles[i].accessKey = v
+		} else if v := strings.TrimSpace(m[titles[i].name]); v != "" {
+			titles[i].accessKey = v
+		}
+	}
 }

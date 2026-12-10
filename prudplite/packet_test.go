@@ -147,7 +147,7 @@ func TestConnectionSignatureVector(t *testing.T) {
 // Lite packet signature: HMAC-MD5(md5(accessKey), md5(accessKey) ‖ connSig),
 // only on NEED_ACK CONNECT frames.
 func TestLitePacketSignature(t *testing.T) {
-	accessKey := "REDACTED_KEY"
+	accessKey := "00000001"
 	connSig := bytes.Repeat([]byte{0x42}, 16)
 	connect := &Packet{Type: Connect, Flags: FlagNeedsAck}
 	sig := LitePacketSignature(accessKey, connect, connSig)

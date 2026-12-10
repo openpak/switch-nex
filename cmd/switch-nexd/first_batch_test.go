@@ -16,9 +16,9 @@ func TestFirstBatchSignedLogin(t *testing.T) {
 		name string
 		key  string
 	}{
-		{"castle-crashers-remastered", "REDACTED_KEY"},
-		{"nobody-saves-the-world", "REDACTED_KEY"},
-		{"pico-park", "REDACTED_KEY"},
+		{"castle-crashers-remastered", "00000001"},
+		{"nobody-saves-the-world", "00000001"},
+		{"pico-park", "00000001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			authAddr, secureAddr, _ := start(t, tc.name)
@@ -237,7 +237,7 @@ func testHouseholdParticipantsURLs(t *testing.T, name string) {
 // reachable through the title's actual TLS dispatch rather than unregistered.
 func TestCastleCrashersRanking2(t *testing.T) {
 	authAddr, secureAddr, _ := start(t, "castle-crashers-remastered")
-	client := secureSession(t, authAddr, secureAddr, "REDACTED_KEY", "castle")
+	client := secureSession(t, authAddr, secureAddr, "00000001", "castle")
 	body := rmc.NewWriter()
 	body.U32(0)
 	body.U64(client.pid)

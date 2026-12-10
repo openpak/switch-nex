@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"math/big"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -657,4 +658,54 @@ func TestParticipateDelayHoldsBackTheCreatorsEvent(t *testing.T) {
 	if typ := binary.LittleEndian.Uint32(host.pushes[0].Body[5+8:]); typ != 3001 {
 		t.Fatalf("push is type %d, want 3001", typ)
 	}
+}
+
+func TestMain(m *testing.M) {
+	keyed := map[string]bool{
+		"animal-crossing-new-horizons":      true,
+		"arms":                              true,
+		"astroneer":                         true,
+		"castle-crashers-remastered":        true,
+		"clubhouse-games-51":                true,
+		"dont-starve-together":              true,
+		"full-metal-furies":                 true,
+		"gang-beasts":                       true,
+		"heroes-of-hammerwatch":             true,
+		"kirbys-dream-buffet":               true,
+		"lethal-league-blaze":               true,
+		"luigis-mansion-3":                  true,
+		"mario-golf-super-rush":             true,
+		"mario-kart-8-deluxe":               true,
+		"mario-party-superstars":            true,
+		"mario-strikers-battle-league":      true,
+		"mario-tennis-aces":                 true,
+		"minecraft":                         true,
+		"monopoly":                          true,
+		"nidhogg-2":                         true,
+		"nobody-saves-the-world":            true,
+		"pac-man-99":                        true,
+		"pico-park":                         true,
+		"risk-of-rain":                      true,
+		"risk-of-rain-2":                    true,
+		"rivals-of-aether":                  true,
+		"speedrunners":                      true,
+		"splatoon-2":                        true,
+		"streets-of-rage-4":                 true,
+		"super-mario-3d-world-bowsers-fury": true,
+		"super-mario-bros-35":               true,
+		"super-mario-maker-2":               true,
+		"super-mario-odyssey":               true,
+		"super-smash-bros-ultimate":         true,
+		"tetris-99":                         true,
+		"tmnt-shredders-revenge":            true,
+	}
+	for i := range titles {
+		if keyed[titles[i].name] {
+			titles[i].accessKey = "00000001"
+		}
+	}
+	if p := os.Getenv("NEX_ACCESS_KEYS_FILE"); p != "" {
+		applyAccessKeysEnv()
+	}
+	os.Exit(m.Run())
 }

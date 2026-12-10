@@ -14,7 +14,7 @@ import (
 // ticket two players can spend from the same address.
 func TestFullMetalFuriesSignedLogin(t *testing.T) {
 	const name = "full-metal-furies"
-	const key = "REDACTED_KEY"
+	const key = "00000001"
 	authAddr, secureAddr, _ := start(t, name)
 	var pids []uint64
 	for _, structured := range []bool{false, true} {

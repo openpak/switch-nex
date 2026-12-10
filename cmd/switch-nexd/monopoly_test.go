@@ -14,7 +14,7 @@ import (
 // mint a ticket two players can spend from the same address.
 func TestMonopolySignedLogin(t *testing.T) {
 	const name = "monopoly"
-	const key = "REDACTED_KEY"
+	const key = "00000001"
 	authAddr, secureAddr, _ := start(t, name)
 	var pids []uint64
 	for _, structured := range []bool{false, true} {
@@ -134,7 +134,7 @@ func TestMonopolyBrowseAndJoin(t *testing.T) {
 // through the title's own TLS dispatch rather than unregistered.
 func TestMonopolyRanking2(t *testing.T) {
 	authAddr, secureAddr, _ := start(t, "monopoly")
-	client := secureSession(t, authAddr, secureAddr, "REDACTED_KEY", "monopoly")
+	client := secureSession(t, authAddr, secureAddr, "00000001", "monopoly")
 	body := rmc.NewWriter()
 	body.U32(0)
 	body.U64(client.pid)

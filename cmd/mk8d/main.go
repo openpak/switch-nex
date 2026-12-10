@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,7 +34,7 @@ var (
 	securePort     = flag.Int("secure-port", 22151, "secure listener (dialed directly from the station URL)")
 	stationAddress = flag.String("station-address", "145.241.199.19", "address carried in the station URL (raw IP)")
 	accountPID     = flag.Uint64("account-pid", 1900000001, "the account's NEX PID (what the game knows itself by)")
-	accessKey      = flag.String("access-key", "REDACTED_KEY", "MK8D's PRUDP access key (verifies the CONNECT signature)")
+	accessKey      = flag.String("access-key", "", "MK8D's PRUDP access key (verifies the CONNECT signature)")
 	securePID      = flag.Uint64("secure-pid", 2, "the secure server's NEX PID")
 	securePassword = flag.String("secure-password", "openpak-mk8d-secure", "the secure server's kerberos password")
 	certFile       = flag.String("cert", "", "TLS certificate for both listeners")
@@ -74,6 +76,9 @@ func (r *recall) take(host string) (uint64, bool) {
 
 func main() {
 	flag.Parse()
+	if strings.TrimSpace(*accessKey) == "" {
+		*accessKey = strings.TrimSpace(os.Getenv("NEX_ACCESS_KEY"))
+	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
 	if *certFile == "" || *keyFile == "" {

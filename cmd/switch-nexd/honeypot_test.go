@@ -41,7 +41,7 @@ func dialSNI(t *testing.T, addr, accessKey, sni string) *client {
 // both TLS hellos must land in the capture file with the SNI attached.
 func TestHoneypotCapturesHandshake(t *testing.T) {
 	const sni = "gdeadbeef-lp1.s.n.srv.nintendo.net"
-	const key = "REDACTED_KEY" // speedrunners' key: known, so the proof recomputes
+	const key = "00000001" // speedrunners' key: known, so the proof recomputes
 
 	logPath := filepath.Join(t.TempDir(), "capture.jsonl")
 	h, err := newHoneypot(logPath)
