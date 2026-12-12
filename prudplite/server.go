@@ -644,8 +644,8 @@ func (c *Connection) handleData(p *Packet) {
 		log.Printf("[%s] rmc body pid=%s call=%d req=%x resp=%x", c.Endpoint.Name, redact.Tag(c.PID), msg.CallID,
 			headBytes(msg.Body, reqHead), headBytes(response, respHead))
 	}
-	log.Printf("[%s] rmc pid=%s proto=0x%X method=0x%X call=%d %s req=%dB resp=%dB",
-		c.Endpoint.Name, redact.Tag(c.PID), msg.Protocol, msg.MethodID, msg.CallID, outcome,
+	log.Printf("[%s] rmc pid=%s proto=0x%X method=0x%X call=%d seq=%d frag=%d %s req=%dB resp=%dB",
+		c.Endpoint.Name, redact.Tag(c.PID), msg.Protocol, msg.MethodID, msg.CallID, p.SequenceID, p.FragmentID, outcome,
 		len(msg.Body), len(response))
 	if response == nil {
 		return
