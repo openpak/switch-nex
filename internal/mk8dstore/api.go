@@ -40,6 +40,7 @@ const (
 // PIDs are strings, errors {"error": "..."}). Container network only, never
 // published.
 type API struct {
+	cache  replayCache
 	Store  *Store
 	Blobs  *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
 	CoreDS *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
@@ -217,29 +218,9 @@ func (a *API) courses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ghosts := map[int64]int{}
-	if a.CoreDS != nil {
-		g, err := a.CoreDS.GhostCounts(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		ghosts = g
-	} else {
-		rows, err := a.Store.pool.Query(r.Context(), `SELECT data_type::bigint, count(*) FROM mk8d.objects WHERE status=1 AND permission=0 GROUP BY data_type`)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var c int64
-			var n int
-			if err := rows.Scan(&c, &n); err != nil {
-				fail(w, err)
-				return
-			}
-			ghosts[c] = n
-		}
+	if err := a.walkPublic(r.Context(), func(_ protocols.MK8DObject, v replay) { ghosts[int64(v.board)]++ }); err != nil {
+		fail(w, err)
+		return
 	}
 	ids := map[int64]bool{}
 	for c := range ranked {
@@ -276,20 +257,24 @@ func (a *API) rankings(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []rankItem
 	for _, p := range pg {
-		it := rankItem{Rank: p.Rank, Player: strconv.FormatUint(p.PID, 10), TimeMS: p.Score, Time: FormatTime(p.Score), Updated: p.Updated}
-		if a.CoreDS != nil {
-			if g, ok, err := a.CoreDS.LatestOwnerGhost(r.Context(), p.PID, uint16(courseID)); err == nil && ok {
-				it.Ghost = &g
+		out = append(out, rankItem{Rank: p.Rank, Player: strconv.FormatUint(p.PID, 10), TimeMS: p.Score, Time: FormatTime(p.Score), Updated: p.Updated})
+	}
+	if len(pg) > 0 && courseID < 192 {
+		err = a.walkPublic(r.Context(), func(o protocols.MK8DObject, v replay) {
+			if v.board != int(courseID) {
+				return
 			}
-		} else {
-			var ghost *int64
-			if err := a.Store.pool.QueryRow(r.Context(), `SELECT o.data_id FROM mk8d.objects o WHERE o.owner=$1 AND o.data_type=$2 AND o.status=1 AND o.permission=0
- ORDER BY o.data_id DESC LIMIT 1`, int64(p.PID), int64(courseID)).Scan(&ghost); err == nil && ghost != nil {
-				g := uint64(*ghost)
-				it.Ghost = &g
+			for i, p := range pg {
+				if out[i].Ghost == nil && p.PID == o.Owner && (v.ms == p.Score || v.ms == 0) {
+					id := o.DataID
+					out[i].Ghost = &id
+				}
 			}
+		})
+		if err != nil {
+			fail(w, err)
+			return
 		}
-		out = append(out, it)
 	}
 	writeJSON(w, http.StatusOK, page{total, offset, limit, items(out)})
 }
@@ -374,8 +359,6 @@ func coreItemToObject(it coredatastore.Item) protocols.MK8DObject {
 	}
 }
 
-// objectJSON adds the ghost fields: course is the object's data_type (INFERRED),
-// the time is the owner's score on that course.
 func (a *API) objectJSON(ctx context.Context, o protocols.MK8DObject) Object {
 	j := Object{ID: o.DataID, Owner: strconv.FormatUint(o.Owner, 10), Name: o.Name, Size: int64(o.Size), DataType: int(o.DataType),
 		Tags: items(o.Tags), MetaSize: len(o.Meta), Created: o.Created, Updated: o.Updated, Player: strconv.FormatUint(o.Owner, 10)}
@@ -386,10 +369,13 @@ func (a *API) objectJSON(ctx context.Context, o protocols.MK8DObject) Object {
 		s := o.Slot
 		j.Slot = &s
 	}
-	c := int(o.DataType)
-	j.Course = &c
-	if a.Store.Core != nil {
-		if score, ok := a.Store.Core.PlayerScore(ctx, int64(o.DataType), o.Owner); ok {
+	v := a.classify(ctx, o)
+	j.Course = &v.board
+	if v.ms > 0 {
+		j.TimeMS = &v.ms
+		j.Time = FormatTime(v.ms)
+	} else if v.board != unassigned && a.Store.Core != nil {
+		if score, ok := a.Store.Core.PlayerScore(ctx, int64(v.board), o.Owner); ok {
 			j.TimeMS, j.Time = &score, FormatTime(score)
 		}
 	}
@@ -413,32 +399,17 @@ func (a *API) ghosts(w http.ResponseWriter, r *http.Request) {
 		}
 		ownerPID, _ = strconv.ParseUint(o, 10, 64)
 	}
-	var (
-		found []protocols.MK8DObject
-		total int
-		err   error
-	)
-	if a.CoreDS != nil {
-		var list []coredatastore.Item
-		list, total, err = a.CoreDS.PublicList(r.Context(), coredatastore.PublicQuery{
-			OwnerPID: ownerPID,
-			DataType: int(courseID),
-			Limit:    limit,
-			Offset:   offset,
-		})
-		if err == nil {
-			found = make([]protocols.MK8DObject, 0, len(list))
-			for _, it := range list {
-				found = append(found, coreItemToObject(it))
-			}
+	var found []protocols.MK8DObject
+	total := 0
+	err := a.walkPublic(r.Context(), func(o protocols.MK8DObject, v replay) {
+		if v.board != int(courseID) || (ownerPID != 0 && ownerPID != o.Owner) {
+			return
 		}
-	} else {
-		q := protocols.MK8DSearch{DataTypes: []uint16{uint16(courseID)}, Limit: limit, Offset: offset}
-		if ownerPID != 0 {
-			q.Owners = []uint64{ownerPID}
+		if total >= offset && len(found) < limit {
+			found = append(found, o)
 		}
-		found, total, err = a.Store.SearchObjects(r.Context(), q)
-	}
+		total++
+	})
 	if err != nil {
 		fail(w, err)
 		return

@@ -81,10 +81,13 @@ FACT (the wiki documents it):
   competition structures; SimpleSearchObject and the DataStore structures.
 - Time-trial scores are milliseconds and rank ascending (Wii U MK8D page, `ranking_mk8d.py`).
 
-INFERRED (no Deluxe console capture exists yet; the first capture must confirm each):
-1. **Course id.** The Ranking `category` is the course (and the ghost's DataStore `dataType` is the same
-   number). Deluxe has no published category table. The read API calls this number `course`; its meaning is
-   whatever the console sends. The site should show it as "course N" until a mapping is captured.
+The OpenKart read API derives the ranking category from the replay track and engine class,
+and the time from the replay itself. See [replay fields](https://github.com/Dinostraw/MK8Leaderboards/wiki/Ghost-Data-%28Deluxe%29)
+and [category IDs](https://github.com/kinnay/NintendoClients/wiki/Mario-Kart-8-Deluxe).
+Unknown replays are listed under 65535. Ten public replays matched their board times in December 2026.
+
+Still to verify on a console:
+
 2. `orderBy` and `updateMode` values. Treated as: update mode 1 overwrites, anything else keeps the best;
    the board is always ascending. Both bytes are logged on every upload (`ranking: ... upload category=`).
 3. The competition upload field order (id, season, unknown, score, team, team score, first-upload flag,
@@ -111,7 +114,7 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 | --- | --- |
 | `GET /api/v1/courses` | `{items: [{course, ranked, ghosts}]}` |
 | `GET /api/v1/courses/{n}/rankings` | `{rank, player, time_ms, time, updated, ghost?}`, fastest first |
-| `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (the owner's score) |
+| `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (replay finish time) |
 | `GET /api/v1/objects/{id}` / `/body` | one ghost / its bytes as an attachment (501 without a bucket) |
 | `GET /api/v1/players/{pid}/rankings` | `{items: [{course, rank, of, time_ms, time}]}` |
 | `GET /api/v1/tournaments` | tournaments, newest first |
