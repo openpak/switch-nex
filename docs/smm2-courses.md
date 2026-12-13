@@ -30,6 +30,7 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 25 `PrepareGetObject` | presigned GET for a visible course body |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
 | 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails are presigned GET URLs inside `CourseInfo` |
+| 131 `GetUserOrCourse` | compact or grouped ID, visible course first, then registered maker |
 | 47/48/49 | profiles, now durable; `UserInfo` carries the real "n/32" count |
 
 Course codes are `XXX-XXX-XXX`: a 36-bit data id plus an 8-bit checksum in base 30
@@ -45,9 +46,12 @@ Course codes are `XXX-XXX-XXX`: a 36-bit data id plus an 8-bit checksum in base 
 * The first u32 of `PreparePostRelationObjectParam` is taken as the relation type and the
   second as its size.
 * The trailing bool of the search answers is `true`, as the earlier empty answers sent.
-* Nothing here has seen a console. No hearts, plays or clears are recorded yet (the methods
-  that report them are not served), so those counters stay 0. Next: 131 `GetUserOrCourse`
-  (find by code), rating and play-result reporting, comments, bookmarks.
+* Method 131 returns UserInfo followed by CourseInfo. The unmatched structure
+  has a zero ID and blank code. Confirm the client accepts that convention,
+  both option masks and DataStore::NotFound with two independent profiles.
+  Test a published course, maker, unknown code and deleted test upload.
+* No hearts, plays or clears are recorded yet (the methods
+  that report them are not served), so those counters stay 0. Next: rating and play-result reporting, comments, bookmarks.
 
 ## Configuration
 

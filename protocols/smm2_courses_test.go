@@ -517,3 +517,60 @@ func TestSMM2UsersSurviveRestart(t *testing.T) {
 	}
 	readUserInfo(t, r, 77, "Maker")
 }
+
+func (m *memBackend) MakerByCode(_ context.Context, code string) (SMM2Maker, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for pid := range m.users {
+		if makerCode(pid) == code {
+			return SMM2Maker{PID: pid}, true, nil
+		}
+	}
+	return SMM2Maker{}, false, nil
+}
+
+func TestSMM2GetUserOrCourse(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	mem.users[77] = &smm2User{Name: "Alice"}
+	id := upload(t, e, blobs, 77, "Castle Rush")
+	param := func(code string) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) { p.String(code); p.U32(1); p.U32(0x1ff) })
+		return w.Bytes()
+	}
+	for _, code := range []string{"S2P-192-5V1", "s2p1925v1"} {
+		r := rmc.NewReader(call(t, e, 88, 131, param(code)))
+		_, user, err := r.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := user.U64(); err != nil || pid != 0 {
+			t.Fatal("expected empty user")
+		}
+		got, _, name, owner, _ := readCourseInfo(t, r)
+		if got != id || owner != 77 || name != "Castle Rush" || r.Remaining() != 0 {
+			t.Fatal("wrong course response")
+		}
+	}
+	r := rmc.NewReader(call(t, e, 88, 131, param(makerCode(77))))
+	readUserInfo(t, r, 77, "Alice")
+	got, code, _, _, _ := readCourseInfo(t, r)
+	if got != 0 || code != "" || r.Remaining() != 0 {
+		t.Fatal("expected empty course")
+	}
+	reject := func(body []byte, want uint32) {
+		t.Helper()
+		_, _, rc := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 131, body)))
+		if rc&^rmc.ErrorCodeBit != want {
+			t.Fatalf("got %#x want %#x", rc, want)
+		}
+	}
+	for _, body := range [][]byte{nil, param("ABC"), param("000-000-00!"), param("123456789")[:10]} {
+		reject(body, rmc.ResultInvalidArgument)
+	}
+	reject(param(SMM2CourseCode(id+1)), rmc.ResultDataStoreNotFound)
+	for _, status := range []int{SMM2Pending, SMM2Deleted} {
+		mem.courses[id].Status = status
+		reject(param(SMM2CourseCode(id)), rmc.ResultDataStoreNotFound)
+	}
+}

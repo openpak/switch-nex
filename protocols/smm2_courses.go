@@ -92,6 +92,7 @@ type SMM2Maker struct {
 
 // SMM2Backend is the durable half of the SMM2 title.
 type SMM2Backend interface {
+	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
 	PutUser(ctx context.Context, pid uint64, u *SMM2UserRecord) error
 	GetUser(ctx context.Context, pid uint64) (*SMM2UserRecord, bool, error)
 	// NewCourse allocates a data id and stores a pending course.
@@ -236,6 +237,8 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
+	case 0x83: // GetUserOrCourse
+		return lookupSMM2(ctx, env, msg, r), true
 	case 0x42: // PreparePostObjectCourse(PreparePostCourseParam) -> DataStoreReqPostInfo
 		_, p, err := r.Struct()
 		if err != nil {
@@ -539,7 +542,11 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course) {
 	}
 	w.StructOf(0, func(w *rmc.Writer) {
 		w.U64(cr.DataID)
-		w.String(SMM2CourseCode(cr.DataID))
+		if cr.DataID == 0 {
+			w.String("")
+		} else {
+			w.String(SMM2CourseCode(cr.DataID))
+		}
 		w.U64(cr.Owner)
 		w.String(cr.Name)
 		w.String(cr.Description)
@@ -572,4 +579,61 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course) {
 		w.StructOf(0, rel(SMM2RelOneScreen, 2, fmt.Sprintf("%d_one_screen.jpg", cr.DataID)))
 		w.StructOf(0, rel(SMM2RelEntire, 3, fmt.Sprintf("%d_entire.jpg", cr.DataID)))
 	})
+}
+
+// GetUserOrCourse always returns UserInfo followed by CourseInfo. The
+// non-matching structure has a zero ID. Confirm this convention on hardware.
+func lookupSMM2(ctx context.Context, env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
+	_, p, err := r.Struct()
+	if err != nil || r.Remaining() != 0 {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	code, err := p.String()
+	// Both option masks are u32. As in GetUsers and GetCourses we return all fields.
+	if err != nil || p.Remaining() != 8 {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	if len(code) == 11 && code[3] == '-' && code[7] == '-' {
+		code = code[:3] + code[4:7] + code[8:]
+	}
+	if len(code) != 9 {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	code = strings.ToUpper(code)
+	for _, ch := range code {
+		if !strings.ContainsRune(makerCodeAlphabet, ch) {
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+	}
+	w := rmc.NewWriter()
+	// A random maker code can pass the course checksum. Prefer a published
+	// course, then consult the maker index even on a checksum match.
+	if id, valid := SMM2ParseCourseCode(code); valid && id != 0 {
+		courses, err := env.SMM2.GetCourses(ctx, []uint64{id})
+		if err != nil {
+			return errorResp(msg, rmc.ResultSystemError)
+		}
+		if cr, ok := courses[id]; ok && cr.Status == SMM2Complete {
+			writeSMM2UserInfo(w, 0, &smm2User{}, 0)
+			writeSMM2CourseInfo(w, env, cr)
+			return success(msg, w.Bytes())
+		}
+	}
+	maker, ok, err := env.SMM2.MakerByCode(ctx, code)
+	if err != nil {
+		return errorResp(msg, rmc.ResultSystemError)
+	}
+	if !ok {
+		return errorResp(msg, rmc.ResultDataStoreNotFound)
+	}
+	u, ok, err := env.SMM2.GetUser(ctx, maker.PID)
+	if err != nil {
+		return errorResp(msg, rmc.ResultSystemError)
+	}
+	if !ok {
+		return errorResp(msg, rmc.ResultDataStoreNotFound)
+	}
+	writeSMM2UserInfo(w, maker.PID, env.withAccountName(maker.PID, u), uint32(maker.Courses))
+	writeSMM2CourseInfo(w, env, SMM2Course{})
+	return success(msg, w.Bytes())
 }
