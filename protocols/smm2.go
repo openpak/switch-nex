@@ -1,6 +1,6 @@
 // Super Mario Maker 2's DataStore title methods (0x73, DSSMM2): the user
-// profile the title menu and Course World read first, and valid empty answers
-// for every course list the Course World hub asks for.
+// profile the title menu and Course World read first, and fallback answers
+// for lists the durable course handlers do not serve.
 //
 // Shapes are kinnay's NintendoClients datastore_smm2 definitions and the wiki's
 // Data-Store-Protocol-(SMM-2) page; which methods the console calls, and which
@@ -9,11 +9,8 @@
 // Boot asks GetUsers (0x30) for the caller's own profile. A player who never
 // registered gets NotFound and, on first entering Course World, picks a Mii,
 // which sends RegisterUser (0x2F) and asks GetUsers again: that second answer
-// must carry the profile just registered. Profiles live in memory, like the
-// sessions: a restart sends a returning player through the Mii picker again.
-//
-// No course storage yet: every list is empty, so Course World opens with
-// nothing in it and nothing can be uploaded or downloaded.
+// must carry the profile just registered. The durable store backs the profile
+// cache when configured. Course operations live in smm2_courses.go.
 package protocols
 
 import (
@@ -229,7 +226,11 @@ func writeSMM2UserInfo(w *rmc.Writer, pid uint64, u *smm2User, posted uint32) {
 	now := nowDateTime()
 	w.StructOf(3, func(w *rmc.Writer) {
 		w.U64(pid)
-		w.String(makerCode(pid))
+		if pid == 0 {
+			w.String("")
+		} else {
+			w.String(makerCode(pid))
+		}
 		w.String(u.Name)
 		writeClothes(w, u.Clothes)
 		w.QBuffer(u.Mii)
