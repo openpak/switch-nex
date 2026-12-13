@@ -21,7 +21,14 @@ func TestSplatoon2Festival(t *testing.T) {
 	call(methodRankingS2UploadFestivalVote, vote.Bytes()) // repeat vote: still one participant
 	score := rmc.NewWriter()
 	score.StructOf(0, func(w *rmc.Writer) {
-		w.U64(1); w.U8(0); w.U32(9); w.U8(1); w.U32(500); w.U32(0); w.U32(0); w.QBuffer(nil)
+		w.U64(1)
+		w.U8(0)
+		w.U32(9)
+		w.U8(1)
+		w.U32(500)
+		w.U32(0)
+		w.U32(0)
+		w.QBuffer(nil)
 	})
 	call(methodRankingS2UploadFestivalScore, score.Bytes())
 	body := env.festivals.festivalResult(9)
