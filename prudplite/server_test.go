@@ -3,7 +3,9 @@ package prudplite
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
+	"time"
 
 	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/rmc"
@@ -127,5 +129,51 @@ func TestRMCThroughFraming(t *testing.T) {
 	}
 	if !back.IsSuccess || back.CallID != 99 || back.MethodID != 0x02 {
 		t.Fatalf("decoded %+v", back)
+	}
+}
+
+type ackRecorder struct {
+	net.Conn
+	frames bytes.Buffer
+}
+
+func (r *ackRecorder) SetWriteDeadline(time.Time) error { return nil }
+func (r *ackRecorder) Write(b []byte) (int, error)      { return r.frames.Write(b) }
+
+func TestDataRetransmit(t *testing.T) {
+	wire := &ackRecorder{}
+	calls := 0
+	c := &Connection{conn: wire, Endpoint: &Endpoint{OnRMC: func(_ *Connection, msg *rmc.RMCMessage) []byte {
+		calls++
+		if msg.CallID != 48 || !bytes.Equal(msg.Body, []byte{1, 2}) {
+			t.Fatalf("bad reassembly: %+v", msg)
+		}
+		return nil
+	}}}
+	data := rmc.EncodeRequest(0x6d, 1, 48, []byte{1, 2})
+	first := &Packet{Type: Data, Flags: FlagReliable | FlagNeedsAck, SequenceID: 65535, FragmentID: 1, Payload: data[:6]}
+	last := &Packet{Type: Data, Flags: first.Flags, SequenceID: 0, Payload: data[6:]}
+	next := &Packet{Type: Data, Flags: first.Flags, SequenceID: 1, Payload: data}
+	c.handleData(&Packet{Type: Data, Flags: FlagAck, SequenceID: 65535})
+	for _, p := range []*Packet{first, first, last, last, next, first, last, next} {
+		c.handleData(p)
+		ack, n, err := Decode(wire.frames.Bytes())
+		if err != nil || n != wire.frames.Len() || !ack.HasFlag(FlagAck) || ack.SequenceID != p.SequenceID || ack.FragmentID != p.FragmentID {
+			t.Fatalf("bad ack %+v: %v", ack, err)
+		}
+		wire.frames.Reset()
+	}
+	if calls != 2 || len(c.fragBuf) != 0 {
+		t.Fatalf("calls=%d pending=%d", calls, len(c.fragBuf))
+	}
+}
+
+func TestDataSequenceWindow(t *testing.T) {
+	c := new(Connection)
+	if !c.acceptData(0) || !c.acceptData(2) || !c.acceptData(1) || c.acceptData(1) || !c.acceptData(100) || c.acceptData(2) {
+		t.Fatal("gap or stale sequence mishandled")
+	}
+	if !new(Connection).acceptData(100) {
+		t.Fatal("sequence shared between connections")
 	}
 }

@@ -523,6 +523,18 @@ func TestCoreDataStorePreservesTitleExtensions(t *testing.T) {
 	ids := mapID{7: "acct-7"}
 	store, _ := newWireCoreDS(t, "test-title", ids)
 
+	splat := testEnv()
+	splat.DataStore = DSEmptySuccess
+	splat.CoreDataStore = store
+	for _, method := range []uint32{0x31, 0x3D, 0x42, 0x45} {
+		if body := dsCall(t, splat, 7, method, nil); len(body) != 0 {
+			t.Fatalf("method %#x: expected empty success, got %x", method, body)
+		}
+	}
+	if _, _, code := decodeResponse(Dispatch(splat, conn(7), request(ProtoDataStore, 0x18, nil))); code != rmc.ResultDataStoreInvalidArg {
+		t.Fatalf("malformed standard method bypassed core: %#x", code)
+	}
+
 	// SMO (DSBalloonErrors): balloon methods 0x2F..0x35 still answer Core::NotImplemented.
 	smo := testEnv()
 	smo.DataStore = DSBalloonErrors

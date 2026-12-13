@@ -33,6 +33,9 @@ func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 		if body, ok := coreDataStoreHandler(env, c, msg); ok {
 			return body
 		}
+		if env.DataStore == DSEmptySuccess {
+			return success(msg, nil)
+		}
 		return dataStoreTitleMethods(env, c, msg)
 	}
 	switch env.DataStore {

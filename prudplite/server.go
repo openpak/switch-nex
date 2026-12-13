@@ -206,9 +206,11 @@ type Connection struct {
 	State   int
 	SendSeq uint16
 
-	fragBuf []byte
-	conn    net.Conn
-	writeMu sync.Mutex
+	recvSeq  uint16
+	recvSeen uint64 // bit n marks reliable DATA recvSeq-n, owned by the read loop
+	fragBuf  []byte
+	conn     net.Conn
+	writeMu  sync.Mutex
 
 	// What the closing line reports: a session that ends badly is described
 	// by how far it got and the last thing it asked.
@@ -587,6 +589,23 @@ func (c *Connection) processConnectPayload(payload []byte) ([]byte, error) {
 	return out, nil
 }
 
+// acceptData tracks a sliding window across uint16 wrap. TCP preserves order,
+// so frames older than the window are stale. A gap may still be filled once.
+func (c *Connection) acceptData(seq uint16) bool {
+	delta := int16(seq - c.recvSeq)
+	if c.recvSeen == 0 || delta > 0 {
+		c.recvSeen = c.recvSeen<<uint16(delta) | 1
+		c.recvSeq = seq
+		return true
+	}
+	bit := uint64(1) << (c.recvSeq - seq)
+	if bit == 0 || c.recvSeen&bit != 0 {
+		return false
+	}
+	c.recvSeen |= bit
+	return true
+}
+
 func (c *Connection) handleData(p *Packet) {
 	// Acknowledgements of OUR data — never parsed as RMC, never re-acked.
 	if p.HasFlag(FlagAck) {
@@ -598,6 +617,12 @@ func (c *Connection) handleData(p *Packet) {
 	}
 	if p.HasFlag(FlagNeedsAck) {
 		c.ack(p)
+	}
+
+	// ACK retransmits, but never append a fragment or run an RMC twice.
+	// Unreliable, unacknowledged packets may reuse a sequence number.
+	if (p.HasFlag(FlagReliable) || p.HasFlag(FlagNeedsAck)) && !c.acceptData(p.SequenceID) {
+		return
 	}
 
 	// Fragment reassembly: fragments 1..n accumulate; fragment 0 completes the
