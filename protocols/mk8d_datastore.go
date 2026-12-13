@@ -310,6 +310,9 @@ func mk8dFinish(ctx context.Context, env *Env, owner, id uint64) bool {
 		size = uint32(n)
 	}
 	ok, err := env.MK8D.CompleteObject(ctx, owner, id, size)
+	if err == nil && ok && env.ReviewGhost != nil {
+		env.ReviewGhost(owner, id)
+	}
 	return err == nil && ok
 }
 

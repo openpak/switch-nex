@@ -1502,6 +1502,7 @@ func (s *service) serve(authLn, secureLn net.Listener) {
 	s.auth.Listen(authLn)
 	s.secure.Listen(secureLn)
 	go s.ids.watchBans(s.secure)
+	go s.watchFairPlay()
 	s.authUp.Store(true)
 	s.secureUp.Store(true)
 }
@@ -1629,7 +1630,11 @@ func resolveLogin(ids *identity, env *protocols.Env, username string, in *rmc.Re
 	// 2124-3001; a login that still arrives with one (a token cached from
 	// before an update was published) gets NEX's own refusal, which carries
 	// the same update-required dialog on the console (2306-0819).
-	if old, latest := ids.outdated(ai, av); old {
+	old, latest := ids.outdated(ai, av)
+	if refusal := loginPolicy(env.Name, p.AccountID, ai, av, latest, old); refusal != 0 {
+		return 0, refusal, false
+	}
+	if old {
 		log.Printf("[%s] login refused: pid=%s title %s version %s is older than %s (ApplicationVersionIsOld)", env.Name, redact.Tag(pid), ai, av, latest)
 		return 0, rmc.ResultAppVersionOld, false
 	}

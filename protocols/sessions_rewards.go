@@ -42,6 +42,19 @@ func (e *Env) sessionRooms() []emit.Room {
 	return rooms
 }
 
+// FairPlayRooms takes a snapshot before doing any external I/O.
+func (e *Env) FairPlayRooms() []emit.Room {
+	rooms := e.sessionRooms()
+	seen := map[*Env]bool{}
+	for _, group := range e.playGroups {
+		if !seen[group] {
+			rooms = append(rooms, group.sessionRooms()...)
+			seen[group] = true
+		}
+	}
+	return rooms
+}
+
 // WatchSessions reports this title's online sessions to rewards under metric (for example
 // "kart_sessions.mk8dx"). The session clock is kept in the rewards-emit database when one is
 // configured, so a restart loses no half-served session. It returns a stop function; with

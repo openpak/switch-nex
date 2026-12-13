@@ -78,6 +78,9 @@ func coreDataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage
 		if de := ds.CompletePost(pid, id, ok); de != nil {
 			return dsErrResp(msg, de), true
 		}
+		if ok && env.ReviewGhost != nil {
+			env.ReviewGhost(pid, id)
+		}
 		return success(msg, nil), true
 
 	case 0x25: // CompletePostObjects(List<u64>)
@@ -88,6 +91,9 @@ func coreDataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage
 		for _, id := range ids {
 			if de := ds.CompletePost(pid, id, true); de != nil {
 				return dsErrResp(msg, de), true
+			}
+			if env.ReviewGhost != nil {
+				env.ReviewGhost(pid, id)
 			}
 		}
 		return success(msg, nil), true

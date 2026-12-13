@@ -75,8 +75,9 @@ func configureMK8D(env *protocols.Env) {
 		log.Printf("[%s] mk8d ghost storage on (bucket %s)", env.Name, bucket)
 	}
 	log.Printf("[%s] mk8d rankings on", env.Name)
+	api := &mk8dstore.API{Store: st, Blobs: blobs, CoreDS: env.CoreDataStore}
+	env.ReviewGhost = api.GhostReviewer()
 	if addr := getenv("MK8D_API_ADDR"); addr != "" {
-		api := &mk8dstore.API{Store: st, Blobs: blobs, CoreDS: env.CoreDataStore}
 		go func() {
 			log.Printf("[%s] mk8d read API on %s: %v", env.Name, addr, http.ListenAndServe(addr, api.Handler()))
 		}()
