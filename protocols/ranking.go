@@ -174,14 +174,14 @@ func storeUploadScore(env *Env, c *prudplite.Connection, body []byte) {
 	if err != nil {
 		return
 	}
-	if !env.mk8dReady() {
+	if env.courses() == nil {
 		keepScore(env, c.PID, sd)
 		return
 	}
 	uid, _ := r.U64()
 	ctx, cancel := ctxDB()
 	defer cancel()
-	if _, err := env.MK8D.UploadScore(ctx, c.PID, uid, sd); err != nil {
+	if _, err := env.courses().UploadScore(ctx, c.PID, uid, sd); err != nil {
 		log.Printf("[%s] mk8d: store score: %v", env.Name, err)
 	}
 }
@@ -267,7 +267,7 @@ func competitionInfo(env *Env, msg *rmc.RMCMessage) []byte {
 
 // scorePackUpload keeps an UploadScorePack metadata blob per player and category.
 func scorePackUpload(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
-	if !env.mk8dReady() && env.Scores == nil {
+	if env.courses() == nil && env.Scores == nil {
 		return
 	}
 	r := rmc.NewReader(msg.Body)
@@ -276,7 +276,7 @@ func scorePackUpload(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 		logHex(env, c.PID, "UploadScorePack unparsed", msg.Body)
 		return
 	}
-	if !env.mk8dReady() {
+	if env.courses() == nil {
 		keepScore(env, c.PID, sd)
 		return
 	}
@@ -286,8 +286,10 @@ func scorePackUpload(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	}
 	ctx, cancel := ctxDB()
 	defer cancel()
-	env.MK8D.PutScorePack(ctx, c.PID, sd.Category, meta)
-	if _, err := env.MK8D.UploadScore(ctx, c.PID, 0, sd); err != nil {
+	if env.mk8dReady() {
+		env.MK8D.PutScorePack(ctx, c.PID, sd.Category, meta)
+	}
+	if _, err := env.courses().UploadScore(ctx, c.PID, 0, sd); err != nil {
 		log.Printf("[%s] mk8d: score pack score: %v", env.Name, err)
 	}
 }

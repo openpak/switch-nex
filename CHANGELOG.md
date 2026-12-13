@@ -8,6 +8,12 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.16.0 - 2026-12-13
+
+- Add optional [MK8D play groups](docs/mk8d-rankings.md#optional-private-and-modded-play-groups)
+  for consenting players, with private unranked rooms and separate modded course boards.
+  Standard matchmaking stays unchanged when no roster is configured.
+
 ## v0.15.3 - 2026-12-02
 
 - **Fix Pia `StationLocation` mismatch (`2618-0502` in Kirby's Dream Buffet) and `GetSessionURLs` lock/wait stall (`openpak/prds#180`):**

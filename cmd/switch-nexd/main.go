@@ -1346,6 +1346,9 @@ func main() {
 		}
 		if t.name == "mario-kart-8-deluxe" {
 			configureMK8D(svc.env)
+			if err := svc.configurePlayGroups(t, os.Getenv("MK8D_PLAY_GROUPS_FILE")); err != nil {
+				log.Fatalf("[%s] play groups: %v", t.name, err)
+			}
 		}
 		if err := configureEagle(svc.env, tlsCfg); err != nil {
 			log.Fatalf("[%s] eagle setup: %v", t.name, err)
@@ -1475,13 +1478,14 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 		},
 		OnRMC: func(c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 			start := time.Now()
-			out := protocols.Dispatch(env, c, msg)
+			out := protocols.Dispatch(env.ForPlayer(c.PID), c, msg)
 			logRMC(env.Name, "secure", msg, out, start)
 			return out
 		},
 		OnDisconnect: func(c *prudplite.Connection) {
-			env.Disconnected(c.PID)
-			env.ReleaseConnectivity(c)
+			group := env.ForPlayer(c.PID)
+			group.Disconnected(c.PID)
+			group.ReleaseConnectivity(c)
 		},
 	}
 	// The secure endpoint is also the path the server originates on:
@@ -1629,6 +1633,7 @@ func resolveLogin(ids *identity, env *protocols.Env, username string, in *rmc.Re
 		log.Printf("[%s] login refused: pid=%s title %s version %s is older than %s (ApplicationVersionIsOld)", env.Name, redact.Tag(pid), ai, av, latest)
 		return 0, rmc.ResultAppVersionOld, false
 	}
+	env = env.ForPlayer(pid)
 	env.SetFriends(pid, p.friendPIDs())
 	env.SetAppVersion(pid, av)
 	log.Printf("[%s] login pid=%s friends=%d title=%s version=%s", env.Name, redact.Tag(pid), len(p.Friends), ai, av)

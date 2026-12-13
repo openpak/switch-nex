@@ -44,8 +44,12 @@ const (
 )
 
 // Env is one title's serving environment: identity of the server on the wire
-// plus the title's state and behaviour hooks. One Env per title.
+// plus the title's state and behaviour hooks. One Env per title and play group.
 type Env struct {
+	// Assigned only at startup. An unlisted principal uses the standard environment.
+	playGroups    map[uint64]*Env
+	ModdedCourses CourseBoard
+
 	Name string
 	// DataStoreTrace logs every DataStore call with request and response
 	// sizes only (datastore_trace.go). Per-title, from SWITCH_NEX_TRACE_DATASTORE.
@@ -298,6 +302,27 @@ const (
 	DSClubhouse            // account-setup answers: GetPersistenceInfos empties + per-slot NotFound
 	DSMK8D                 // + time-trial ghosts when a store is attached (mk8d_datastore.go), else DSStub
 )
+
+// ForPlayer routes every request, including direct joins and disconnects.
+func (e *Env) ForPlayer(pid uint64) *Env {
+	if group := e.playGroups[pid]; group != nil {
+		return group
+	}
+	return e
+}
+
+// BindPlayGroups also partitions server-initiated notifications and NAT probes.
+func (e *Env) BindPlayGroups(groups map[uint64]*Env, endpoint *prudplite.Endpoint) {
+	e.playGroups = groups
+	e.push.allowed = func(pid uint64) bool { return groups[pid] == nil }
+	for _, group := range groups {
+		if group.push.allowed != nil {
+			continue
+		}
+		group.BindPush(endpoint)
+		group.push.allowed = func(pid uint64) bool { return groups[pid] == group }
+	}
+}
 
 // BindPush attaches the title's secure endpoint so the server can originate
 // RMC requests on it (notification events, NAT probe relays).

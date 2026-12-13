@@ -375,9 +375,22 @@ func writeRankingResult(rows []RankRow, total int) []byte {
 // rankingBoard answers the three board reads from the backend. A request it
 // cannot parse, or a store that fails, answers the empty board: an empty board
 // is a valid answer where an error walls the mode off.
+// CourseBoard exposes only course results, never standard ghosts, profiles or tournaments.
+type CourseBoard interface {
+	UploadScore(context.Context, uint64, uint64, RankingScore) (bool, error)
+	Ranking(context.Context, RankQuery) ([]RankRow, int, error)
+}
+
+func (e *Env) courses() CourseBoard {
+	if e.ModdedCourses != nil {
+		return e.ModdedCourses
+	}
+	return e.MK8D
+}
+
 func rankingBoard(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	empty := writeRankingResult(nil, 0)
-	if !env.mk8dReady() {
+	if env.courses() == nil {
 		return success(msg, empty)
 	}
 	q, err := parseRankingRequest(msg.MethodID, msg.Body, c.PID)
@@ -387,7 +400,7 @@ func rankingBoard(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte
 	}
 	ctx, cancel := ctxDB()
 	defer cancel()
-	rows, total, err := env.MK8D.Ranking(ctx, q)
+	rows, total, err := env.courses().Ranking(ctx, q)
 	if err != nil {
 		log.Printf("[%s] mk8d: ranking read: %v", env.Name, err)
 		return success(msg, empty)

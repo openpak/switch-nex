@@ -140,3 +140,49 @@ With the console on OpenPak and a fresh Mario Kart 8 Deluxe save:
    `mk8d: UploadCompetitionRankingScore ... hex=` in the log; confirm the competition id equals the
    tournament id returned by the API.
 5. Report the logged hex lines; they settle every INFERRED item above.
+
+## Optional private and modded play groups
+
+By default all players use standard matchmaking. The server cannot inspect a
+console's installed mods or verify peer-to-peer driving. Group membership is
+an operator-managed agreement. Confirm each participant's consent and the
+mod pack and version everyone will use before adding their verified Switch
+NEX principal ID (16 hexadecimal digits, the NSA ID). Do not use a display
+name, friend code or IP address. Keep the roster outside source control.
+
+Set `MK8D_PLAY_GROUPS_FILE` on the MK8D instance of `switch-nexd` to a
+readable JSON file, for example `/state/play-groups.json` in the standard
+quadlet. The following example uses fictional IDs.
+
+```json
+[
+  {
+    "mode": "private",
+    "group": "friends",
+    "consenting_players": ["0000000000000001", "0000000000000002"]
+  },
+  {
+    "mode": "modded",
+    "group": "custom-courses-v1",
+    "consenting_players": ["0000000000000003", "0000000000000004"]
+  }
+]
+```
+
+Each group has separate rooms, searches, room codes, notifications and NAT
+probe routing. An enrolled player stays in that group for all MK8D sessions,
+including worldwide searches. Unlisted players remain in standard play.
+Private play is unranked. Modded time trials use persistent boards named
+`mods-<group>-<course>`. Use a new group name for incompatible packs. These
+boards may be visible through the core leaderboard service. Both modes omit
+standard ghosts, tournament standings, rewards and the public voice lookup.
+
+Group names must be unique and match `[a-z0-9][a-z0-9_-]{0,31}`. Supply a
+nonempty list with at least one player per group. Duplicate IDs, unavailable
+files, invalid groups, disabled identity enforcement or ticketless mode
+prevent startup. Modded groups also require the leaderboard core.
+
+Drain active sessions and restart the MK8D instance after changing the file.
+To withdraw consent, remove the player before restarting. Unset the variable
+to return everyone to standard matchmaking. Local saves and queued uploads
+are outside this policy. Check them before returning to standard play.

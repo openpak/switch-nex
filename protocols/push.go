@@ -39,6 +39,7 @@ const (
 // requests the server originates. Call ids start high so they cannot collide
 // with a client's own sequence.
 type pusher struct {
+	allowed  func(uint64) bool
 	mu       sync.Mutex
 	endpoint *prudplite.Endpoint
 	callID   atomic.Uint32
@@ -55,7 +56,7 @@ func (p *pusher) connection(pid uint64) (*prudplite.Connection, bool) {
 	p.mu.Lock()
 	e := p.endpoint
 	p.mu.Unlock()
-	if e == nil {
+	if e == nil || (p.allowed != nil && !p.allowed(pid)) {
 		return nil, false
 	}
 	return e.ConnectionByPID(pid)

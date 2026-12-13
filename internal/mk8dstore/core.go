@@ -26,8 +26,9 @@ import (
 // the competition metadata. An entry's account is the PID's account (account core link, namespace
 // "switch"); an upload from a PID with no link is acknowledged and not stored.
 type Scores struct {
-	C *lb.Client
-	T lb.Title
+	coursePrefix string
+	C            *lb.Client
+	T            lb.Title
 
 	mu   sync.Mutex
 	agg  map[string]string // board -> aggregation last declared by this process
@@ -47,12 +48,17 @@ const maxScan = 10000
 
 func courseBoard(c uint32) string { return strconv.FormatUint(uint64(c), 10) }
 
+// ModdedCourses gives each configured mod pack its own course boards on the same core.
+func (s *Scores) ModdedCourses(scope string) protocols.CourseBoard {
+	return &Scores{C: s.C, T: s.T, coursePrefix: "mods-" + scope + "-"}
+}
+
 func (s *Scores) coursePolicy(c uint32, overwrite bool) *pb.Policy {
 	agg := "best"
 	if overwrite {
 		agg = "latest"
 	}
-	return &pb.Policy{Name: "Course " + courseBoard(c), Kind: "time", Order: "asc", Aggregation: agg, Unit: "ms"}
+	return &pb.Policy{Name: s.coursePrefix + "Course " + courseBoard(c), Kind: "time", Order: "asc", Aggregation: agg, Unit: "ms"}
 }
 
 func tournamentPolicy(c, season uint32) *pb.Policy {
@@ -102,7 +108,7 @@ func (s *Scores) declare(ctx context.Context, board string, pol *pb.Policy) erro
 
 // UploadScore stores a time. Update mode 1 always overwrites, any other mode keeps the lowest.
 func (s *Scores) UploadScore(ctx context.Context, pid, uniqueID uint64, sc protocols.RankingScore) (bool, error) {
-	resp, err := s.upload(ctx, pid, courseBoard(sc.Category), int64(sc.Score),
+	resp, err := s.upload(ctx, pid, s.coursePrefix+courseBoard(sc.Category), int64(sc.Score),
 		map[string]int64{"uid": int64(uniqueID), "param": int64(sc.Param)}, sc.Groups, s.coursePolicy(sc.Category, sc.UpdateMode == 1))
 	if err != nil || resp == nil {
 		return false, err
@@ -149,7 +155,7 @@ func (s *Scores) Ranking(ctx context.Context, q protocols.RankQuery) ([]protocol
 	if length == 0 || length > 255 {
 		length = 20
 	}
-	ref := s.T.Ref(courseBoard(q.Category))
+	ref := s.T.Ref(s.coursePrefix + courseBoard(q.Category))
 	var rows []rankedEntry
 	total := 0
 	switch {
