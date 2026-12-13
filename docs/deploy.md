@@ -394,8 +394,8 @@ return to direct stations only (also clear the legacy Duck probe switch).
   at the logged relay destination from both clients. Probes take precedence
   and never request forwarding. Do not enable probes on public matchmaking.
 * `SWITCH_NEX_RELAY_TITLES` accepts a pair only when connectivity already
-  reports a bound allocation for those ordered participant leases. Fresh
-  inactive allocations are released. No native Switch verifier currently
+  reports a bound allocation for those participant leases. Read-only polling
+  leaves pending proofs intact. No native Switch verifier currently
   supplies those bindings, so setting this alone cannot fix restrictive NAT.
   Never substitute a LAN address, a reported address or another socket's
   STUN result for a verified observation.
@@ -406,3 +406,37 @@ inactive allocations and bidirectional loopback traffic using explicitly
 supplied observations. Before enabling a title, confirm both clients probe
 the candidate, verify each endpoint at that destination, and complete a
 match with the direct route unavailable.
+
+The verified path polls the private, title-scoped bound list once a second
+outside matchmaking. A failed refresh clears eligibility and a snapshot
+expires after three seconds. Auto-match prefers directly compatible rooms.
+A restricted room needs current bindings to every incompatible peer. Station
+responses keep direct candidates. A probe cannot qualify a restricted pair.
+Set `HARBOR_RELAY_TEST_CLIENT` to the built Harbor relay-selfcheck executable
+when running the integration test to also exercise two independent client
+proofs, admission, forwarded bytes and release.
+
+### Native NEX measurement
+
+The [NAT traversal method 6 layout](https://github.com/kinnay/NintendoClients/wiki/NAT-Traversal-Protocol)
+describes the response fields. It does not establish a working retail UDP
+exchange. The default reply still declines native relay service. Only on a
+separate test instance, `SWITCH_NEX_NATIVE_PROBE` accepts a JSON object with
+`title`, `mode`, `address`, `port`, `address_type` and `game_server_id`.
+Use measured values and a dedicated private IPv4 listener. No guessed
+production mode is supplied. This is mutually exclusive with pair probes,
+verified pair mode and Eagle. Unset the variable to revert.
+
+For a two-client trace, compare native requests, rooms, joins and traversal
+before and after the descriptor. Verify which client contacts the listener,
+which socket it uses, the handshake and bidirectional gameplay. The OpenPak
+socket proof and native descriptor are different protocols.
+
+### Aggregate diagnostics
+
+Set a dedicated `SWITCH_NEX_DIAGNOSTICS_KEY` of at least 32 bytes to enable
+authenticated `GET /internal/network` on the health listener. Pakka reads
+the counters using a bearer token. No player identifiers are returned.
+NAT skips count candidate checks, including retries. Active relay bytes
+and drops are gauges for currently bound sockets. Shared lobby age is not
+a gameplay or race-completion claim.

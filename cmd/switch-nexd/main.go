@@ -1315,6 +1315,9 @@ func main() {
 		}
 		svc := newService(t, *stationAddress, recall, ids)
 		svc.env.Connectivity = connectivityClient
+		if err := configureNativeProbe(svc.env, os.Getenv("SWITCH_NEX_NATIVE_PROBE")); err != nil {
+			log.Fatal(err)
+		}
 		if ms := sessionMetrics(t.name, svc.env); len(ms) > 0 {
 			if svc.env.Rewards == nil {
 				svc.env.Rewards = emit.FromEnv("switch-nex-" + t.name)
@@ -1344,6 +1347,7 @@ func main() {
 				log.Fatalf("[%s] play groups: %v", t.name, err)
 			}
 		}
+		svc.env.WatchVerifiedRelays()
 		if err := configureEagle(svc.env, tlsCfg); err != nil {
 			log.Fatalf("[%s] eagle setup: %v", t.name, err)
 		}
@@ -1534,6 +1538,7 @@ func serveHealth(addr string, s *service, voice *voiceIndex) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /internal/network", s.networkStats)
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)
 	}
@@ -1661,6 +1666,7 @@ func handleLoginEx(ids *identity, recall *recall, env *protocols.Env, targetKey 
 
 	pid, refusal, ok := resolveLogin(ids, env, username, in)
 	if !ok {
+		env.Network.LoginFailed.Add(1)
 		// The code matters: a retryable one for an account we simply do not
 		// know puts the console in a refresh loop.
 		return rmc.EncodeError(0x0A, msg.CallID, refusal)
@@ -1689,6 +1695,7 @@ func handleLoginEx(ids *identity, recall *recall, env *protocols.Env, targetKey 
 		body = switchnexResult(env.Name, url, ticket, now, pid, sourceKey)
 	}
 
+	env.Network.LoginOK.Add(1)
 	recall.noteLogin(env.Name, c.Host, pid)
 	recall.rememberName(username, pid)
 	log.Printf("[%s] login pid=%s url=%q ticket=%dB", env.Name, redact.Tag(pid), url, len(ticket))

@@ -51,7 +51,7 @@ func sharedRelayFixture(t *testing.T) (*relayFixture, *connectivity.Client) {
 		f.leases[p.ID] = p
 		json.NewEncoder(w).Encode(p)
 	})
-	mux.HandleFunc("POST /v1/relays", func(w http.ResponseWriter, r *http.Request) {
+	lookup := func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.fail {
@@ -78,7 +78,28 @@ func sharedRelayFixture(t *testing.T) (*relayFixture, *connectivity.Client) {
 		relay := connectivity.Relay{Bound: f.prebound, ID: fmt.Sprintf("relay-%d", f.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
 		f.relays[relay.ID] = relay
 		json.NewEncoder(w).Encode(relay)
+	}
+	mux.HandleFunc("GET /v1/relays/bound", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.fail {
+			w.WriteHeader(503)
+			return
+		}
+		var out []connectivity.Relay
+		if f.prebound {
+			for a := range f.leases {
+				for b := range f.leases {
+					if a < b {
+						f.allocated++
+						out = append(out, connectivity.Relay{ID: a + b, Participants: [2]string{a, b}, Endpoint: "203.0.113.7:22901", Bound: true, ExpiresAt: time.Now().Add(time.Hour)})
+					}
+				}
+			}
+		}
+		json.NewEncoder(w).Encode(out)
 	})
+	mux.HandleFunc("POST /v1/relays", lookup)
 	mux.HandleFunc("POST /v1/relays/{id}/bind", func(w http.ResponseWriter, r *http.Request) {
 		t.Error("reported stations must never be submitted as verified mappings")
 		w.WriteHeader(http.StatusBadRequest)
@@ -157,7 +178,7 @@ func TestDuckRelayProbeOnlyNeverBinds(t *testing.T) {
 	}
 }
 
-func TestInactiveRelayReleasesAndStaysDirect(t *testing.T) {
+func TestInactiveRelayStaysDirectAndPreservesPendingProof(t *testing.T) {
 	f, client := sharedRelayFixture(t)
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
@@ -168,7 +189,7 @@ func TestInactiveRelayReleasesAndStaysDirect(t *testing.T) {
 	e.ensurePairRelay(77, 101, 202)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.allocated != 1 || len(f.released) != 1 || len(e.relayLinks) != 0 {
+	if f.allocated != 0 || len(f.released) != 0 || len(e.relayLinks) != 0 {
 		t.Fatalf("allocated=%d released=%d links=%d", f.allocated, len(f.released), len(e.relayLinks))
 	}
 }
@@ -179,6 +200,7 @@ func TestEnsurePairRelayAcceptsVerifiedAllocation(t *testing.T) {
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	f.prebound = true
+	e.RefreshVerifiedRelays()
 	e.ensurePairRelay(77, 101, 202)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -213,6 +235,7 @@ func TestEnsurePairRelayDegradesWhenServiceDown(t *testing.T) {
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	f.fail = true
+	e.RefreshVerifiedRelays()
 	e.ensurePairRelay(77, 101, 202)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -238,10 +261,12 @@ func TestEnsurePairRelayNeedsOptIn(t *testing.T) {
 func TestDropPairRelaysReleasesLeaver(t *testing.T) {
 	f, client := sharedRelayFixture(t)
 	f.prebound = true
+
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	leaseFor(t, e, 303, "192.168.1.12:50002")
+	e.RefreshVerifiedRelays()
 	e.ensurePairRelay(77, 101, 202)
 	e.ensurePairRelay(77, 101, 303)
 	e.dropPairRelays(77, 101)
@@ -255,9 +280,11 @@ func TestDropPairRelaysReleasesLeaver(t *testing.T) {
 func TestDropGatheringRelaysReleasesAll(t *testing.T) {
 	f, client := sharedRelayFixture(t)
 	f.prebound = true
+
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
+	e.RefreshVerifiedRelays()
 	e.ensurePairRelay(77, 101, 202)
 	e.dropGatheringRelays(77)
 	f.mu.Lock()
@@ -309,5 +336,84 @@ func TestAppendStationURLRoundTrips(t *testing.T) {
 	}
 	if out := appendStationURL([]byte{0, 1, 2}, "prudp:/address=203.0.113.7;port=22901"); string(out) != string([]byte{0, 1, 2}) {
 		t.Fatal("corrupt input not passed through")
+	}
+}
+
+func TestRestrictiveNATRequiresEveryIncompatiblePair(t *testing.T) {
+	f, c := sharedRelayFixture(t)
+	e := relayEnv(f, c)
+	g := &gathering{sess: &Session{GID: 77}, participants: map[uint64]bool{101: true, 303: true}}
+	e.nat.put(101, natStrict)
+	e.nat.put(202, natStrict)
+	e.nat.put(303, natModerate)
+	leaseFor(t, e, 101, "192.168.1.10:50000")
+	leaseFor(t, e, 202, "192.168.1.11:50001")
+	f.prebound = true
+	e.RefreshVerifiedRelays()
+	if e.canSeat(g, 202) {
+		t.Fatal("missing peer admitted")
+	}
+	e.nat.put(303, natOpen)
+	if !e.canSeat(g, 202) {
+		t.Fatal("verified pair rejected")
+	}
+	e.RelayProbeOnly = true
+	if e.canSeat(g, 202) {
+		t.Fatal("inactive probe admitted")
+	}
+	e.RelayProbeOnly = false
+	f.fail = true
+	e.RefreshVerifiedRelays()
+	if e.canSeat(g, 202) {
+		t.Fatal("stale authorization")
+	}
+	e.nat.put(202, natOpen)
+	if !e.canSeat(g, 202) {
+		t.Fatal("direct path lost")
+	}
+}
+
+func TestNativeMeasurementWire(t *testing.T) {
+	e := testEnv()
+	e.NativeProbe = NativeRelayDescriptor{Mode: 7, Address: "127.0.0.1", Port: 24000, AddressType: 2, GameServerID: 1234}
+	_, body, code := decodeResponse(Dispatch(e, conn(5), request(ProtoNatTraversal, 6, nil)))
+	r := rmc.NewReader(body)
+	mode, _ := r.U32()
+	stamp, _ := r.U64()
+	ip, _ := r.String()
+	port, _ := r.U16()
+	kind, _ := r.U32()
+	id, err := r.U32()
+	if code != 0 || err != nil || r.Remaining() != 0 || mode != 7 || stamp == 0 || ip != "127.0.0.1" || port != 24000 || kind != 2 || id != 1234 || e.Network.RelayRequests.Load() != 1 {
+		t.Fatal("native response mismatch")
+	}
+}
+
+func TestAutoMatchPrefersDirectThenUsesVerifiedPaths(t *testing.T) {
+	f, c := sharedRelayFixture(t)
+	e := relayEnv(f, c)
+	for _, pid := range []uint64{101, 202, 303, 404} {
+		leaseFor(t, e, pid, "192.168.1.10:50000")
+		e.nat.put(pid, natStrict)
+	}
+	e.nat.put(303, natOpen)
+	f.prebound = true
+	e.RefreshVerifiedRelays()
+	room := func(pid uint64) uint32 {
+		id := e.Match.create(&Session{OwnerPID: pid, HostPID: pid, MaxParticipants: 2, ParticipationCount: 1, OpenParticipation: true})
+		g, _ := e.Match.get(id)
+		g.participants[pid] = true
+		return id
+	}
+	strict, direct := room(101), room(303)
+	search := func(pid uint64) uint32 {
+		autoMatchmake(e, conn(pid), request(ProtoMatchmakeExt, 0x28, nil), &Session{MaxParticipants: 2}, nil)
+		return e.Match.sessionsOf(pid)[0].GID
+	}
+	if search(202) != direct {
+		t.Fatal("relay displaced a direct-compatible room")
+	}
+	if search(404) != strict || e.Network.RelayAdmitted.Load() != 1 {
+		t.Fatal("verified fallback was not used")
 	}
 }

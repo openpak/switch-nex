@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,29 +48,24 @@ func startRelayBackend(t *testing.T) (*relayBackend, *connectivity.Client) {
 	mux.HandleFunc("DELETE /v1/participants/{id}", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	})
-	mux.HandleFunc("POST /v1/relays", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Participants [2]string `json:"participants"`
-			TTL          int       `json:"ttl_seconds"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	mux.HandleFunc("GET /v1/relays/bound", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		var pair [2]string
+		if len(b.leases) != 2 {
+			t.Error("expected two leases")
 			w.WriteHeader(400)
 			return
 		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if _, ok := b.leases[req.Participants[0]]; !ok {
-			w.WriteHeader(404)
-			return
-		}
-		if _, ok := b.leases[req.Participants[1]]; !ok {
-			w.WriteHeader(404)
-			return
+		i := 0
+		for id := range b.leases {
+			pair[i] = id
+			i++
 		}
 		b.allocated++
-		relay := connectivity.Relay{Bound: true, ID: fmt.Sprintf("relay-%d", b.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
+		relay := connectivity.Relay{Bound: true, ID: "relay", Endpoint: "203.0.113.7:22901", Participants: pair, ExpiresAt: time.Now().Add(time.Hour)}
 		b.relays[relay.ID] = relay
-		json.NewEncoder(w).Encode(relay)
+		json.NewEncoder(w).Encode([]connectivity.Relay{relay})
 	})
 	mux.HandleFunc("POST /v1/relays/{id}/bind", func(w http.ResponseWriter, r *http.Request) {
 		t.Error("reported stations must never be submitted as verified mappings")
@@ -148,6 +142,7 @@ func testRelayPair(t *testing.T, name string) {
 	}
 	register(host)
 	register(joiner)
+	svc.env.RefreshVerifiedRelays()
 
 	if resp := host.call(ProtoMatchmakeExt, 0x06, sessionHolderBytes(4, 3, 77)); resp.IsError {
 		t.Fatalf("create: %#x", resp.ErrorCode)
@@ -217,6 +212,37 @@ func testRelayPair(t *testing.T, name string) {
 		t.Fatalf("participants URLs carry no relay station: %q", partURLs)
 	}
 
+	list := rmc.NewWriter()
+	list.List(1)
+	list.U32(gid)
+	ext := rmc.NewReader(mustCall(t, joiner, 0x32, 0x04, list.Bytes()).Body)
+	if n, err := ext.ListHeader(); err != nil || n != 1 {
+		t.Fatal("extended URL list")
+	}
+	_, group, err := ext.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := group.U32(); err != nil || id != gid {
+		t.Fatal("extended group")
+	}
+	n, err := group.ListHeader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relays := 0
+	for range n {
+		url, err := group.String()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if switchnex.Parse(url).Get("port") == "22901" {
+			relays++
+		}
+	}
+	if relays != 1 {
+		t.Fatalf("extended list has %d relay stations", relays)
+	}
 	if resp := joiner.call(ProtoMatchMaking, 0x02, u32le(gid)); resp.IsError {
 		t.Fatalf("leave: %#x", resp.ErrorCode)
 	}
@@ -265,4 +291,18 @@ func TestPairRelayProfiles(t *testing.T) {
 		})
 	}
 	t.Logf("%d peer profiles, %d Eagle profiles", count, len(eagleTitles))
+}
+
+func TestNativeDescriptorPrivateOnly(t *testing.T) {
+	_, _, svc := start(t, "mario-kart-8-deluxe")
+	cfg := `{"title":"mario-kart-8-deluxe","mode":7,"address":"127.0.0.1","port":24000,"address_type":2,"game_server_id":1234}`
+	if configureNativeProbe(svc.env, strings.Replace(cfg, "127.0.0.1", "203.0.113.1", 1)) == nil {
+		t.Fatal("public measurement accepted")
+	}
+	if err := configureNativeProbe(svc.env, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if svc.env.NativeProbe.GameServerID != 1234 {
+		t.Fatal("probe not configured")
+	}
 }

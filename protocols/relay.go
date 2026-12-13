@@ -7,6 +7,7 @@ import (
 	"time"
 
 	switchnex "github.com/openpak/switch-nex"
+	"github.com/openpak/switch-nex/internal/connectivity"
 	"github.com/openpak/switch-nex/rmc"
 )
 
@@ -30,6 +31,7 @@ type pairRelay struct {
 	pair     [2]uint64
 	endpoint string
 	expires  time.Time
+	leases   [2]string
 }
 
 // pairKey orders two PIDs so a pair maps to one entry whichever side joins.
@@ -82,7 +84,7 @@ func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 	}
 	key := pairKey(a, b)
 	if links := e.relayLinks[gid]; links != nil {
-		if link := links[key]; link != nil && time.Now().Before(link.expires) {
+		if link := links[key]; link != nil && e.linkLive(link) {
 			return
 		}
 	}
@@ -98,9 +100,15 @@ func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 	if first > second {
 		first, second = second, first
 	}
-	relay, err := e.Connectivity.AllocateRelay(first, second, relayTTLSeconds)
+	var relay connectivity.Relay
+	var err error
+	if e.RelayProbeOnly {
+		relay, err = e.Connectivity.AllocateRelay(first, second, relayTTLSeconds)
+	} else {
+		relay = e.verifiedPair(first, second)
+	}
 	if err != nil {
-		log.Printf("[%s] relay: allocate gid=%d skipped: %v", e.Name, gid, err)
+		e.Network.RelayErrors.Add(1)
 		return
 	}
 	// A fresh allocation is inactive. Never submit LAN or reported public
@@ -109,8 +117,13 @@ func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 		return
 	}
 	if !relay.Bound && !e.RelayProbeOnly {
-		_ = e.Connectivity.ReleaseRelay(relay.ID)
+		e.Network.RelayMissing.Add(1)
 		return
+	}
+	if relay.Bound {
+		e.Network.RelayBound.Add(1)
+	} else {
+		e.Network.RelayProbes.Add(1)
 	}
 	log.Printf("[%s] relay: gid=%d bound=%t endpoint=%s", e.Name, gid, relay.Bound, relay.Endpoint)
 	if e.relayLinks == nil {
@@ -119,7 +132,7 @@ func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 	if e.relayLinks[gid] == nil {
 		e.relayLinks[gid] = map[string]*pairRelay{}
 	}
-	e.relayLinks[gid][key] = &pairRelay{id: relay.ID, pair: [2]uint64{a, b}, endpoint: relay.Endpoint, expires: relay.ExpiresAt}
+	e.relayLinks[gid][key] = &pairRelay{id: relay.ID, pair: [2]uint64{a, b}, endpoint: relay.Endpoint, expires: relay.ExpiresAt, leases: relay.Participants}
 }
 
 // relayStationFor clones the peer's public station with the pair relay's
@@ -130,9 +143,20 @@ func (e *Env) relayStationFor(gid uint32, self, peer uint64) string {
 	if !e.UseRelay || self == 0 || peer == 0 || self == peer {
 		return ""
 	}
+	// Proofs can finish after the room was joined. Recheck the local
+	// snapshot when clients request stations, without allocating during reads.
+	if !e.RelayProbeOnly && e.Match != nil {
+		if g, exists := e.Match.get(gid); exists && g.participants[self] && g.participants[peer] {
+			a, _ := e.relayLeaseID(self)
+			b, _ := e.relayLeaseID(peer)
+			if e.verifiedPair(a, b).Bound {
+				e.ensurePairRelay(gid, self, peer)
+			}
+		}
+	}
 	links := e.relayLinks[gid]
 	link, ok := links[pairKey(self, peer)]
-	if !ok || !time.Now().Before(link.expires) {
+	if !ok || !e.linkLive(link) {
 		return ""
 	}
 	peerConn, connected := e.push.connection(peer)
@@ -237,4 +261,93 @@ func (e *Env) dropGatheringRelays(gid uint32) {
 		}
 	}
 	delete(e.relayLinks, gid)
+}
+
+// Poll outside the secure-stage lock. A stale snapshot cannot admit a peer.
+type relaySnapshot struct {
+	until time.Time
+	pairs map[[2]string]connectivity.Relay
+}
+
+func orderedLeases(a, b string) [2]string {
+	if a > b {
+		a, b = b, a
+	}
+	return [2]string{a, b}
+}
+func (e *Env) RefreshVerifiedRelays() {
+	snap := &relaySnapshot{until: time.Now().Add(3 * time.Second), pairs: map[[2]string]connectivity.Relay{}}
+	rows, err := e.Connectivity.BoundRelays(e.Name)
+	if err != nil {
+		e.Network.RelayErrors.Add(1)
+	}
+	for _, r := range rows {
+		snap.pairs[orderedLeases(r.Participants[0], r.Participants[1])] = r
+	}
+	e.verified.Store(snap)
+	for _, group := range e.playGroups {
+		group.verified.Store(snap)
+	}
+}
+func (e *Env) WatchVerifiedRelays() {
+	if !e.UseRelay || e.RelayProbeOnly || e.Connectivity == nil {
+		return
+	}
+	go func() {
+		for {
+			e.RefreshVerifiedRelays()
+			time.Sleep(time.Second)
+		}
+	}()
+}
+func (e *Env) verifiedPair(a, b string) connectivity.Relay {
+	snap := e.verified.Load()
+	now := time.Now()
+	if snap != nil && now.Before(snap.until) {
+		r := snap.pairs[orderedLeases(a, b)]
+		if r.Bound && now.Before(r.ExpiresAt) {
+			return r
+		}
+	}
+	return connectivity.Relay{}
+}
+func (e *Env) linkLive(l *pairRelay) bool {
+	if !time.Now().Before(l.expires) {
+		return false
+	}
+	a, ok := e.relayLeaseID(l.pair[0])
+	if !ok {
+		return false
+	}
+	b, ok := e.relayLeaseID(l.pair[1])
+	if !ok || orderedLeases(a, b) != orderedLeases(l.leases[0], l.leases[1]) {
+		return false
+	}
+	return e.RelayProbeOnly || e.verifiedPair(a, b).ID == l.id
+}
+func (e *Env) canSeat(g *gathering, pid uint64) bool {
+	if e.nat.compatibleWith(g, pid) {
+		return true
+	}
+	if e.UseRelay && !e.RelayProbeOnly && e.Connectivity != nil {
+		a, ok := e.relayLeaseID(pid)
+		if ok {
+			covered := true
+			for other := range g.participants {
+				if other == pid || natCompatible(e.nat.get(pid), e.nat.get(other)) {
+					continue
+				}
+				b, live := e.relayLeaseID(other)
+				if !live || !e.verifiedPair(a, b).Bound {
+					covered = false
+					break
+				}
+			}
+			if covered {
+				return true
+			}
+		}
+	}
+	e.Network.NATRejected.Add(1)
+	return false
 }

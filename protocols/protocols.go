@@ -66,6 +66,9 @@ type Env struct {
 	// stock client probes and uses an injected relay station is
 	// client-measured, so a relay that nobody uses must not change
 	// direct-only behaviour anywhere else.
+	Network        NetworkCounters
+	verified       atomic.Pointer[relaySnapshot]
+	NativeProbe    NativeRelayDescriptor
 	UseRelay       bool
 	RelayProbeOnly bool // controlled client measurements, no forwarding
 	relayLinks     map[uint32]map[string]*pairRelay

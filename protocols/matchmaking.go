@@ -447,6 +447,7 @@ func createSessionAs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, ses
 		sess.StartedTime = switchnex.NowDateTime()
 	}
 	gid := env.Match.create(sess)
+	env.Network.Rooms.Add(1)
 	if g, ok := env.Match.get(gid); ok {
 		g.participants[c.PID] = true
 		g.version = env.AppVersion(c.PID)
@@ -705,7 +706,7 @@ func (env *Env) fits(g *gathering, c *prudplite.Connection, sess *Session, crite
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (mode)", env.Name, candidate.GID, redact.Tag(c.PID))
 		return false
 	}
-	if !env.nat.compatibleWith(g, c.PID) {
+	if !env.canSeat(g, c.PID) {
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (NAT)", env.Name, candidate.GID, redact.Tag(c.PID))
 		return false
 	}
@@ -722,7 +723,14 @@ func (env *Env) fits(g *gathering, c *prudplite.Connection, sess *Session, crite
 // Env.HoldForOpening from the search's arrival, converges both.
 func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait bool) (resp []byte, wait uint32) {
 	var pending *gathering
-	for _, g := range env.Match.byAge() {
+	rooms := env.Match.byAge()
+	if env.UseRelay && !env.RelayProbeOnly {
+		// Preserve age order within each class. Direct-compatible rooms go first.
+		sort.SliceStable(rooms, func(i, j int) bool {
+			return env.nat.compatibleWith(rooms[i], c.PID) && !env.nat.compatibleWith(rooms[j], c.PID)
+		})
+	}
+	for _, g := range rooms {
 		candidate := g.sess
 		if !env.Match.isOpen(g) {
 			// Only a room an auto-match search made, that its host has had no
@@ -741,6 +749,10 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 		}
 		if !g.participants[c.PID] {
 			g.participants[c.PID] = true
+			env.Network.Joins.Add(1)
+			if !env.nat.compatibleWith(g, c.PID) {
+				env.Network.RelayAdmitted.Add(1)
+			}
 			candidate.ParticipationCount++
 			// The working server's shape: the joiner is announced to everyone, itself
 			// included, then gets one Participate per member already there. Pia
@@ -998,6 +1010,7 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 	was := g.participants[c.PID]
 	g.participants[c.PID] = true
 	if !was {
+		env.Network.Joins.Add(1)
 		env.ensurePairRelays(gid, c.PID)
 	}
 	if !was && env.JoinMutePushes {
@@ -1418,6 +1431,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		}
 		sess.OpenParticipation = true
 		gid := env.Match.create(sess)
+		env.Network.Rooms.Add(1)
 		if g, ok := env.Match.get(gid); ok {
 			g.participants[c.PID] = true
 			g.version = env.AppVersion(c.PID)
@@ -1460,6 +1474,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 					if !g.participants[c.PID] {
 						g.participants[c.PID] = true
 						g.sess.ParticipationCount++
+						env.Network.Joins.Add(1)
 						env.ensurePairRelays(gid, c.PID)
 						env.eagleHandoff(gid, c.PID)
 						env.notifyGathering(gid, c.PID, notificationEvent{
@@ -1687,7 +1702,7 @@ func matchMakingExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 		}())
 
 	case 0x04: // GetParticipantsURLs(list<gid>) -> list<GatheringURLs>
-		return getParticipantsURLsExt(env, msg)
+		return getParticipantsURLsExt(env, c, msg)
 
 	case 0x05: // GetGatheringRelations(gid, pid, option) -> map<u32, list<u32>>
 		return success(msg, func() []byte {
@@ -1849,7 +1864,7 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 			if len(g.participants) == 0 || g.participants[c.PID] {
 				continue // never offer the caller the session it is already in
 			}
-			if !env.nat.compatibleWith(g, c.PID) {
+			if !env.canSeat(g, c.PID) {
 				continue
 			}
 			add(g.sess.OwnerPID, g.sess)
@@ -2070,7 +2085,7 @@ func gatheringStationURLs(env *Env, g *gathering, self uint64) ([]string, error)
 // getParticipantsURLsExt implements MatchMakingExt 0x32 method 0x04:
 // GetParticipantsURLs(list<u32 gid>) -> list<GatheringURLs>.
 // GatheringURLs is a structure containing the gathering ID and a flat URL list.
-func getParticipantsURLsExt(env *Env, msg *rmc.RMCMessage) []byte {
+func getParticipantsURLsExt(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	r := rmc.NewReader(msg.Body)
 	n, err := r.ListHeader()
 	if err != nil || n > 4096 {
@@ -2091,11 +2106,18 @@ func getParticipantsURLsExt(env *Env, msg *rmc.RMCMessage) []byte {
 	w.List(len(gids))
 	for _, gid := range gids {
 		g, _ := env.Match.get(gid)
-		// No caller principal on this path: direct stations only, no
-		// relay injection (relay stations are per-caller pairs).
+		// Keep the existing extended direct list (including self). Only
+		// seated callers receive their own pair-specific candidates.
 		stations, err := gatheringStationURLs(env, g, 0)
 		if err != nil {
 			return errorResp(msg, rmc.ResultServiceUnavailable)
+		}
+		if env.UseRelay && g != nil && g.participants[c.PID] {
+			for _, peer := range participantPIDs(g) {
+				if url := env.relayStationFor(gid, c.PID, peer); url != "" {
+					stations = append(stations, url)
+				}
+			}
 		}
 		entry := rmc.NewWriter()
 		entry.U32(gid)

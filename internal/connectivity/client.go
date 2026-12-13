@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -135,6 +136,8 @@ func (c *Client) Release(id string) error {
 // Relay is one allocated native UDP pair relay: packets arriving from one
 // bound endpoint are forwarded to the other, anything else dropped.
 type Relay struct {
+	Forwarded    uint64    `json:"forwarded_bytes"`
+	Dropped      uint64    `json:"dropped_packets"`
 	ID           string    `json:"id"`
 	Endpoint     string    `json:"endpoint"`
 	Participants [2]string `json:"participants"`
@@ -183,4 +186,19 @@ func (c *Client) BindRelay(id string, first, second string) (Relay, error) {
 // the socket until expiry; release on gathering teardown and disconnect.
 func (c *Client) ReleaseRelay(id string) error {
 	return c.call("DELETE", "/v1/relays/"+url.PathEscape(id), nil, nil)
+}
+
+// BoundRelays returns only verified paths owned by this backend for one title.
+func (c *Client) BoundRelays(title string) ([]Relay, error) {
+	var rows []Relay
+	if err := c.call("GET", "/v1/relays/bound?title="+url.QueryEscape(title), nil, &rows); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		ep, err := netip.ParseAddrPort(r.Endpoint)
+		if err != nil || ep.Port() == 0 || ep.Addr().IsUnspecified() || ep.Addr().IsMulticast() || r.ID == "" || !r.Bound || r.Participants[0] == "" || r.Participants[1] == "" || r.Participants[0] == r.Participants[1] {
+			return nil, ErrUnavailable
+		}
+	}
+	return rows, nil
 }

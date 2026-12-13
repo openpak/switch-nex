@@ -9,7 +9,7 @@
 //	                                      PUSHED to every named target
 //	0x04 ReportNATTraversalResult      -> empty success
 //	0x05 ReportNATProperties           -> empty success, properties recorded
-//	0x06 GetRelaySignatureKey          -> the six-field "no relay offered" reply
+//	0x06 GetRelaySignatureKey          -> six-field descriptor (disabled by default)
 //	0x07 ReportNATTraversalResultDetail-> empty success
 //
 // Answering 0x06 with an empty body is not the same as declining a relay: the
@@ -43,7 +43,8 @@ func natTraversalHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return success(msg, nil)
 
 	case 0x06: // GetRelaySignatureKey -> relay descriptor
-		return success(msg, relaySignatureKey())
+		env.Network.RelayRequests.Add(1)
+		return success(msg, env.relaySignatureKey())
 
 	case 0x04, 0x07: // ReportNATTraversalResult(Ext): the client's own verdict
 		reportNATResult(env, c, msg)
@@ -57,20 +58,25 @@ func natTraversalHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	}
 }
 
-// relaySignatureKey answers "no relay offered", well-formed. We are not a relay
-// server: an empty address and port zero tell the game to proceed on its direct
-// mesh, which is what it does.
-//
-// Layout: relayMode i32, currentUTCTime DateTime, relay address String,
-// port u16, addressType i32, gameServerID u32.
-func relaySignatureKey() []byte {
+// NativeRelayDescriptor is the NEX method 6 response, not an OpenPak
+// socket proof. Mode and address type are specific to the measured client.
+type NativeRelayDescriptor struct {
+	Mode         int32  `json:"mode"`
+	Address      string `json:"address"`
+	Port         uint16 `json:"port"`
+	AddressType  int32  `json:"address_type"`
+	GameServerID uint32 `json:"game_server_id"`
+}
+
+func (env *Env) relaySignatureKey() []byte {
+	d := env.NativeProbe
 	w := rmc.NewWriter()
-	w.U32(0) // relayMode
+	w.U32(uint32(d.Mode))
 	w.U64(nowDateTime())
-	w.String("") // no relay address
-	w.U16(0)     // no relay port
-	w.U32(0)     // addressType
-	w.U32(0)     // gameServerID
+	w.String(d.Address)
+	w.U16(d.Port)
+	w.U32(uint32(d.AddressType))
+	w.U32(d.GameServerID)
 	return w.Bytes()
 }
 
@@ -141,9 +147,11 @@ func pushInitiateProbe(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 		}
 		req := rmc.EncodeRequest(ProtoNatTraversal, 0x02, env.push.nextCallID(), params.Bytes())
 		if err := peer.SendRMC(req); err != nil {
+			env.Network.ProbeErrors.Add(1)
 			log.Printf("[%s] nat: probe push to pid=%s failed: %v", env.Name, redact.Tag(pid), err)
 			continue
 		}
+		env.Network.Probes.Add(1)
 		log.Printf("[%s] nat: pushed InitiateProbe pid=%s -> pid=%s", env.Name, redact.Tag(c.PID), redact.Tag(pid))
 	}
 }
@@ -294,6 +302,9 @@ func reportNATResult(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	verdict := "FAILED"
 	if ok {
 		verdict = "ok"
+		env.Network.PunchOK.Add(1)
+	} else {
+		env.Network.PunchFailed.Add(1)
 	}
 	log.Printf("[%s] nat: pid=%s punch to cid=%d %s (rtt=%dms detail=%d)", env.Name, redact.Tag(c.PID), cid, verdict, rtt, detail)
 }
