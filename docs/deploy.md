@@ -440,3 +440,70 @@ the counters using a bearer token. No player identifiers are returned.
 NAT skips count candidate checks, including retries. Active relay bytes
 and drops are gauges for currently bound sockets. Shared lobby age is not
 a gameplay or race-completion claim.
+
+### Native measurement runbook
+
+Use a private test instance and one title per run. Keep the title, game
+version, network topology and player order constant. First attempt a direct
+match with the normal decline response. For the second run set the measured
+descriptor above and `SWITCH_NEX_NATIVE_LISTEN=1`. Its address must be bound
+on the lab host and reachable over the test network. Use a dedicated port
+above 1023. The listener accepts private IPv4 and loopback sources only,
+sends no replies and shuts down after ten minutes or 4096 events. Method 6
+then reverts to the decline response. Restart the test instance between runs.
+
+Save just the lines containing `] native-lab ` from one title per file.
+Compare runs with `python3 tools/native-lab-summary.py run1.log run2.log`.
+Fingerprints use an ephemeral key per run. Addresses behind a shared gateway
+can coincide. The source overlap count is only a correlation hint. RPC 6
+records a descriptor request, UDP counts indicate contact, and repeated
+datagrams may indicate retries. None of these proves a successful handshake.
+The summary deliberately excludes raw packets. If clients contact the
+listener, a separate consented protocol trace on the controlled clients is
+needed to determine the native response and authentication format.
+
+Record the client build, time, game mode, whether both players entered the
+same room, the direct-path control result and whether a whole race finished.
+Repeat with direct traffic blocked and then restored. Keep native forwarding
+disabled until both players exchange authenticated traffic and can rejoin.
+
+### Harbor lab
+
+Use a dedicated instance with identity enforcement, the connectivity backend
+and `SWITCH_NEX_RELAY_TITLES` selecting the exact title. Set
+`SWITCH_NEX_HARBOR_LAB_TITLE` to the same slug and
+`SWITCH_NEX_HARBOR_LAB_PORT` to a free port above 1023. Do not mix with
+native or probe-only mode. The broker binds IPv4 loopback only. Keep it
+private and use a trusted tunnel for remote labs. Stop the instance and
+unset both lab variables to remove it. Bind each client to this single test
+instance. Play groups use separate environments and are outside this lab.
+
+After a proven identity login the broker accepts a title-scoped credential
+for up to one hour. Only the matching account sees its own socket grants.
+The dedicated POST endpoint is /v1/harbor/routes. Credentials and responses
+are sensitive. Disable request and response logging. Never expose the
+connectivity token, grant keys or the broker through a public health route.
+Both players must poll before searching. Auto-match prefers directly
+compatible rooms. A restrictive candidate can wait up to four seconds
+for binding. The lab doesn't change native clients' UDP protocol or force
+a game to use the extra station. It doesn't handle mid-game migration.
+
+### Automated two-client test
+
+In the Switch NEX checkout, set TMPDIR to a private scratch directory and
+HARBOR_ROUTE_CLIENT to the absolute path of Harbor's harbor_relay_route_check
+binary. Use the connectivity checkout with the proof API. Run
+
+```sh
+bash tools/test-pair-relay.sh
+NEX_NETNS_LAB=1 bash tools/test-pair-relay.sh
+```
+
+The second command requires Linux user and network namespaces, iproute2,
+nftables, ping, socat, sysctl and util-linux. The wrapper creates a router
+and two ephemeral client networks, verifies direct reachability, drops
+forwarded traffic, rewrites outgoing UDP source ports, adds delay and drops each initial UDP proof.
+The synthetic accounts receive grants through separate loopback proxies.
+The test requires proof before admission, bidirectional payloads, counters
+on both translation rules and loss of eligibility on release. No host
+firewall changes or named network namespaces are needed.

@@ -1,8 +1,10 @@
 package protocols
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -100,7 +102,7 @@ func TestActualServiceRelay(t *testing.T) {
 // The local harness stands in for authenticated per-account grant delivery.
 func TestActualHarborAdmission(t *testing.T) {
 	bin := os.Getenv("HARBOR_RELAY_TEST_CLIENT")
-	if bin == "" {
+	if bin == "" && os.Getenv("HARBOR_ROUTE_CLIENT") == "" {
 		t.Skip("set HARBOR_RELAY_TEST_CLIENT for the cross-client test")
 	}
 	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -109,8 +111,12 @@ func TestActualHarborAdmission(t *testing.T) {
 	}
 	port := probe.LocalAddr().(*net.UDPAddr).Port
 	probe.Close()
+	ip := os.Getenv("LAB_RELAY_IP")
+	if ip == "" {
+		ip = "127.0.0.1"
+	}
 	token := strings.Repeat("x", 32)
-	s, err := real.New(real.Config{BackendTokens: map[string]string{"nex": token}, RelayBindIP: "127.0.0.1", RelayPublicIP: "127.0.0.1", RelayPortMin: port, RelayPortMax: port, AllowPrivateEndpoints: true})
+	s, err := real.New(real.Config{BackendTokens: map[string]string{"nex": token}, RelayBindIP: ip, RelayPublicIP: ip, RelayPortMin: port, RelayPortMax: port, AllowPrivateEndpoints: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +136,10 @@ func TestActualHarborAdmission(t *testing.T) {
 	gid := e.Match.create(&Session{OwnerPID: 101, HostPID: 101, MaxParticipants: 4, ParticipationCount: 1})
 	g, _ := e.Match.get(gid)
 	g.participants[101] = true
+	if route := os.Getenv("HARBOR_ROUTE_CLIENT"); route != "" {
+		testAutomatic(t, e, g, route, port, ip)
+		return
+	}
 	a, _ := e.relayLeaseID(101)
 	b, _ := e.relayLeaseID(202)
 	relay, err := c.AllocateRelay(a, b, 120)
@@ -169,5 +179,98 @@ func TestActualHarborAdmission(t *testing.T) {
 	e.RefreshVerifiedRelays()
 	if e.canSeat(g, 202) {
 		t.Fatal("released pair still eligible")
+	}
+}
+
+// No relay keys or lease IDs are injected into the clients. The synthetic
+// login token stands in for the already validated BAAS token on each side.
+func testAutomatic(t *testing.T, e *Env, g *gathering, bin string, port int, ip string) {
+	e.HarborLab = true
+	e.Match.setOpen(g, true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/harbor/routes", e.HarborPoll)
+	broker := httptest.NewUnstartedServer(mux)
+	if ip != "127.0.0.1" {
+		broker.Listener.Close()
+		ln, err := net.Listen("tcp4", ip+":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		broker.Listener = ln
+	}
+	broker.Start()
+	defer broker.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var procs []*exec.Cmd
+	for i, pid := range []uint64{101, 202} {
+		token := strings.Repeat(fmt.Sprint(pid), 16)
+		e.RegisterHarborLogin(pid, token)
+		cmd := exec.CommandContext(ctx, bin)
+		if ip != "127.0.0.1" {
+			ns := os.Getenv(fmt.Sprintf("LAB_CLIENT_%d", i+1))
+			proxy := exec.CommandContext(ctx, "nsenter", "-t", ns, "-n", "socat", fmt.Sprintf("TCP4-LISTEN:%d,bind=127.0.0.1,reuseaddr,fork", broker.Listener.Addr().(*net.TCPAddr).Port), "TCP4:"+broker.Listener.Addr().String())
+			proxy.Stderr = os.Stderr
+			if err := proxy.Start(); err != nil {
+				t.Fatal(err)
+			}
+			go proxy.Wait()
+			cmd = exec.CommandContext(ctx, "nsenter", "-t", ns, "-n", bin)
+		}
+		cmd.Env = append(os.Environ(), "HARBOR_RELAY_LAB_IP="+ip, "HARBOR_RELAY_LAB_TITLE="+e.Name, fmt.Sprintf("HARBOR_RELAY_LAB_PORT=%d", broker.Listener.Addr().(*net.TCPAddr).Port))
+		cmd.Stdin = strings.NewReader(fmt.Sprintf("%s %d %c\n", token, port, 'A'+i))
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		procs = append(procs, cmd)
+	}
+	for {
+		e.mu.Lock()
+		seen := !e.harborUsers[101].seen.IsZero() && !e.harborUsers[202].seen.IsZero()
+		e.mu.Unlock()
+		if seen {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("clients did not authenticate")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if e.canSeat(g, 202) {
+		t.Fatal("admitted before proof")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+				e.RefreshVerifiedRelays()
+			}
+		}
+	}()
+	autoMatchmakeWithDispatchLock(e, conn(202), request(ProtoMatchmakeExt, 0x28, nil), &Session{MaxParticipants: 4}, nil, true)
+	for _, cmd := range procs {
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}
+	cancel()
+	<-done
+	e.RefreshVerifiedRelays()
+	if !g.participants[202] || e.Network.RelayAdmitted.Load() != 1 || e.NetworkSnapshot()["forwarded_bytes"] < 2 {
+		t.Fatalf("automatic fallback failed: %v", e.NetworkSnapshot())
+	}
+	e.dropGatheringRelays(g.sess.GID)
+	if e.canSeat(g, 202) || len(e.harborPairs) != 0 {
+		t.Fatal("stale snapshot after teardown")
+	}
+	e.RefreshVerifiedRelays()
+	if e.canSeat(g, 202) {
+		t.Fatal("release retained admission")
 	}
 }

@@ -33,6 +33,9 @@ import (
 )
 
 func natTraversalHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	if c != nil {
+		env.traceNAT(c.PID, c.Host, uint32(msg.MethodID), len(msg.Body))
+	}
 	switch msg.MethodID {
 	case 0x03: // RequestProbeInitiationExt(list<StationURL> targets, StationURL self)
 		pushInitiateProbe(env, c, msg)
@@ -70,6 +73,9 @@ type NativeRelayDescriptor struct {
 
 func (env *Env) relaySignatureKey() []byte {
 	d := env.NativeProbe
+	if env.lab != nil && env.lab.closed.Load() {
+		d = NativeRelayDescriptor{}
+	}
 	w := rmc.NewWriter()
 	w.U32(uint32(d.Mode))
 	w.U64(nowDateTime())

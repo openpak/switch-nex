@@ -1318,6 +1318,11 @@ func main() {
 		if err := configureNativeProbe(svc.env, os.Getenv("SWITCH_NEX_NATIVE_PROBE")); err != nil {
 			log.Fatal(err)
 		}
+		if svc.env.NativeProbe.Mode != 0 && os.Getenv("SWITCH_NEX_NATIVE_LISTEN") == "1" {
+			if err := svc.env.StartNativeLab(); err != nil {
+				log.Fatal(err)
+			}
+		}
 		if ms := sessionMetrics(t.name, svc.env); len(ms) > 0 {
 			if svc.env.Rewards == nil {
 				svc.env.Rewards = emit.FromEnv("switch-nex-" + t.name)
@@ -1346,6 +1351,28 @@ func main() {
 			if err := svc.configurePlayGroups(t, os.Getenv("MK8D_PLAY_GROUPS_FILE")); err != nil {
 				log.Fatalf("[%s] play groups: %v", t.name, err)
 			}
+		}
+		if os.Getenv("SWITCH_NEX_HARBOR_LAB_TITLE") == t.name && t.name != "" {
+			if !*requireIdentity || !ids.enabled() || !svc.env.UseRelay || svc.env.RelayProbeOnly || svc.env.Eagle || connectivityClient == nil {
+				log.Fatal("Harbor lab requires proven identity and verified relay mode")
+			}
+			port, err := strconv.ParseUint(os.Getenv("SWITCH_NEX_HARBOR_LAB_PORT"), 10, 16)
+			if err != nil || port < 1024 {
+				log.Fatal("invalid Harbor lab port")
+			}
+			ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+			if err != nil {
+				log.Fatal(err)
+			}
+			svc.env.HarborLab = true
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/harbor/routes", svc.env.HarborPoll)
+			server := &http.Server{Handler: mux, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
+			go func() {
+				if err := server.Serve(ln); err != nil {
+					log.Printf("Harbor lab stopped: %v", err)
+				}
+			}()
 		}
 		svc.env.WatchVerifiedRelays()
 		if err := configureEagle(svc.env, tlsCfg); err != nil {
@@ -1639,6 +1666,7 @@ func resolveLogin(ids *identity, env *protocols.Env, username string, in *rmc.Re
 		return 0, rmc.ResultAppVersionOld, false
 	}
 	env = env.ForPlayer(pid)
+	env.RegisterHarborLogin(pid, token)
 	env.SetFriends(pid, p.friendPIDs())
 	env.SetAppVersion(pid, av)
 	log.Printf("[%s] login pid=%s friends=%d title=%s version=%s", env.Name, redact.Tag(pid), len(p.Friends), ai, av)

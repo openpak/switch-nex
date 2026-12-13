@@ -235,6 +235,7 @@ func (e *Env) dropPairRelays(gid uint32, leaving uint64) {
 		if link.pair[0] != leaving && link.pair[1] != leaving {
 			continue
 		}
+		delete(e.harborPairs, orderedLeases(link.leases[0], link.leases[1]))
 		if e.Connectivity != nil {
 			if err := e.Connectivity.ReleaseRelay(link.id); err != nil {
 				log.Printf("[%s] relay: release gid=%d deferred: %v", e.Name, gid, err)
@@ -254,6 +255,7 @@ func (e *Env) dropGatheringRelays(gid uint32) {
 		return
 	}
 	for _, link := range links {
+		delete(e.harborPairs, orderedLeases(link.leases[0], link.leases[1]))
 		if e.Connectivity != nil {
 			if err := e.Connectivity.ReleaseRelay(link.id); err != nil {
 				log.Printf("[%s] relay: release gid=%d deferred: %v", e.Name, gid, err)
@@ -305,6 +307,13 @@ func (e *Env) verifiedPair(a, b string) connectivity.Relay {
 	now := time.Now()
 	if snap != nil && now.Before(snap.until) {
 		r := snap.pairs[orderedLeases(a, b)]
+		if e.HarborLab && r.Bound {
+			// A released allocation may remain in the previous polling snapshot.
+			p := e.harborPairs[orderedLeases(a, b)]
+			if p == nil || p.relay.ID != r.ID || !now.Before(p.until) || !e.currentPair(p) {
+				return connectivity.Relay{}
+			}
+		}
 		if r.Bound && now.Before(r.ExpiresAt) {
 			return r
 		}

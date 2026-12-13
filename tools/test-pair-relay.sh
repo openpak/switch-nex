@@ -14,4 +14,8 @@ from pathlib import Path
 base = Path.cwd() / "protocols"
 print(json.dumps({"Replace": {str(base / "actual_service_test.go"): str(base / "testdata/actual_service_test.go")}}))
 PY
-go test -count=1 -modfile="$work/go.mod" -overlay="$work/overlay.json" ./protocols -run '^TestActual(ServiceRelay|HarborAdmission)$' -v
+args=()
+if [[ ${NEX_NETNS_LAB:-} == 1 ]]; then
+    args+=(-exec "$PWD/tools/netns-relay.sh")
+fi
+go test "${args[@]}" -count=1 -modfile="$work/go.mod" -overlay="$work/overlay.json" ./protocols -run '^TestActual(ServiceRelay|HarborAdmission)$' -v

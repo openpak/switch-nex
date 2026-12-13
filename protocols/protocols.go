@@ -69,6 +69,10 @@ type Env struct {
 	Network        NetworkCounters
 	verified       atomic.Pointer[relaySnapshot]
 	NativeProbe    NativeRelayDescriptor
+	HarborLab      bool
+	harborUsers    map[uint64]harborLogin
+	harborPairs    map[[2]string]*harborPair
+	lab            *nativeLab
 	UseRelay       bool
 	RelayProbeOnly bool // controlled client measurements, no forwarding
 	relayLinks     map[uint32]map[string]*pairRelay

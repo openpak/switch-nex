@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -43,6 +44,12 @@ func (e *Env) commitStations(c *prudplite.Connection, stations []string) error {
 		candidates = append(candidates, candidate)
 	}
 	key := connectivity.Key{Title: e.Name, Session: "rendezvous", Player: strconv.FormatUint(c.PID, 10), Generation: fmt.Sprintf("%s-%d", e.Connectivity.BootID, c.ID), Component: "pia-udp"}
+	// Register revokes socket proofs. Repeated station metadata with the
+	// same candidates on the same connection needs no new registration.
+	if lease, ok := e.connectivityLeases[c.ID]; e.HarborLab && ok && lease.Key == key && time.Until(lease.ExpiresAt) > time.Minute && slices.Equal(lease.Candidates, candidates) {
+		c.SetStations(stations)
+		return nil
+	}
 	participant, err := e.Connectivity.Register(key, candidates)
 	if err != nil {
 		return err
@@ -109,6 +116,12 @@ func (e *Env) ReleaseConnectivity(c *prudplite.Connection) {
 	e.mu.Lock()
 	lease, ok := e.connectivityLeases[c.ID]
 	delete(e.connectivityLeases, c.ID)
+	if e.HarborLab {
+		e.cleanHarbor(time.Now())
+		if _, live := e.relayLeaseID(c.PID); !live {
+			delete(e.harborUsers, c.PID)
+		}
+	}
 	e.mu.Unlock()
 	if ok {
 		if err := e.Connectivity.Release(lease.ID); err != nil {

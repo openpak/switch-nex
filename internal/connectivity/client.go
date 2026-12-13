@@ -202,3 +202,24 @@ func (c *Client) BoundRelays(title string) ([]Relay, error) {
 	}
 	return rows, nil
 }
+
+// ProofGrant belongs to exactly one participant. Never log the body.
+type ProofGrant struct {
+	Endpoint  string    `json:"endpoint"`
+	Key       string    `json:"key"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (c *Client) IssueProof(r Relay, participant string) (ProofGrant, error) {
+	var out ProofGrant
+	if participant == "" || r.Bound || (participant != r.Participants[0] && participant != r.Participants[1]) {
+		return out, ErrUnavailable
+	}
+	err := c.call("POST", "/v1/relays/"+url.PathEscape(r.ID)+"/proof", map[string]string{"participant": participant}, &out)
+	key, decodeErr := hex.DecodeString(out.Key)
+	ep, addrErr := netip.ParseAddrPort(out.Endpoint)
+	if err != nil || decodeErr != nil || len(key) != 32 || addrErr != nil || !ep.Addr().Is4() || ep.Port() == 0 || ep.Addr().IsUnspecified() || ep.Addr().IsMulticast() || out.Endpoint != r.Endpoint || !out.ExpiresAt.After(time.Now()) || out.ExpiresAt.After(r.ExpiresAt) || out.ExpiresAt.After(time.Now().Add(31*time.Second)) {
+		return ProofGrant{}, ErrUnavailable
+	}
+	return out, nil
+}

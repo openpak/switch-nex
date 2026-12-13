@@ -653,6 +653,7 @@ func autoMatchmake(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess 
 func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, dispatched bool) []byte {
 	logSessionTemplate(env, c.PID, sess)
 	deadline := time.Now().Add(env.HoldForOpening)
+	proofDeadline := time.Now().Add(4 * time.Second)
 	waited := uint32(0)
 	for {
 		// Find-or-create is one step under the store's matchmaking lock: two
@@ -670,7 +671,7 @@ func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.R
 			logSearchCriteria(env, c.PID, criteria)
 		}
 		env.Match.mm.Lock()
-		resp, wait := autoMatchmakeStep(env, c, msg, sess, criteria, time.Now().Before(deadline))
+		resp, wait := autoMatchmakeStep(env, c, msg, sess, criteria, time.Now().Before(deadline), dispatched && env.HarborLab && time.Now().Before(proofDeadline))
 		env.Match.mm.Unlock()
 		if dispatched {
 			env.mu.Unlock()
@@ -686,9 +687,9 @@ func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.R
 	}
 }
 
-// fits reports whether the searcher may be seated in g, logging why not.
+// fitsRoom checks admission policy before examining NAT compatibility.
 // Callers hold the matchmaking lock.
-func (env *Env) fits(g *gathering, c *prudplite.Connection, sess *Session, criteria []*searchCriteria) bool {
+func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, criteria []*searchCriteria) bool {
 	candidate := g.sess
 	if candidate.MaxParticipants > 0 && candidate.ParticipationCount >= uint32(candidate.MaxParticipants) {
 		return false
@@ -706,10 +707,7 @@ func (env *Env) fits(g *gathering, c *prudplite.Connection, sess *Session, crite
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (mode)", env.Name, candidate.GID, redact.Tag(c.PID))
 		return false
 	}
-	if !env.canSeat(g, c.PID) {
-		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (NAT)", env.Name, candidate.GID, redact.Tag(c.PID))
-		return false
-	}
+
 	return true
 }
 
@@ -721,7 +719,7 @@ func (env *Env) fits(g *gathering, c *prudplite.Connection, sess *Session, crite
 // placeholder station (Kirby, 2618-0502); creating a second room is the
 // two-rooms bug. Waiting for the host's OpenParticipation, at most
 // Env.HoldForOpening from the search's arrival, converges both.
-func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait bool) (resp []byte, wait uint32) {
+func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait, mayProve bool) (resp []byte, wait uint32) {
 	var pending *gathering
 	rooms := env.Match.byAge()
 	if env.UseRelay && !env.RelayProbeOnly {
@@ -739,12 +737,18 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 				time.Since(g.created) >= env.HoldForOpening {
 				continue
 			}
-			if pending == nil && env.fits(g, c, sess, criteria) {
+			if pending == nil && env.fitsRoom(g, c, sess, criteria) && env.canSeat(g, c.PID) {
 				pending = g
 			}
 			continue
 		}
-		if !env.fits(g, c, sess, criteria) {
+		if !env.fitsRoom(g, c, sess, criteria) {
+			continue
+		}
+		if !env.canSeat(g, c.PID) {
+			if mayProve && pending == nil && env.prepareHarbor(g, c.PID) {
+				return nil, candidate.GID
+			}
 			continue
 		}
 		if !g.participants[c.PID] {
