@@ -69,18 +69,11 @@ match played to the end.
 
 ### Remaining native-client blocker
 
-The current Switch NEX relay adapter selects LAN/reported-public candidates for
-BindRelay. The real shared service correctly rejects these: only an `observed`
-candidate with `destination` equal to that exact relay qualifies. The Switch NEX
-candidate type does not yet carry `destination`, and no native Pia verifier
-exists. The previous TLS relay test uses a permissive fake service; it proves
-station-list plumbing, **not a valid real-service bind or gameplay**.
-
-For a bounded Duck-only observation, `SWITCH_NEX_RELAY_PROBE_ONLY=1` advertises an
-allocated **inactive** relay station without calling BindRelay. It cannot forward
-traffic. Direct stations are retained and allocations release on leave/teardown.
-This operator canary is not production relay support and must be removed after
-the measurement. Other titles cannot enter this mode.
+Switch NEX no longer attempts to bind LAN or reported public addresses.
+The shared service requires observations toward the exact relay destination.
+Native Pia verification remains outstanding. The legacy Duck-only
+`SWITCH_NEX_RELAY_PROBE_ONLY=1` still selects an inactive measurement
+socket. See [pair relay configuration](deploy.md#pair-relay-measurements).
 
 Two local Atmosphere reports (`/tmp/duck-crash-1018.log` and
 `/tmp/duck-crash-1131.log`) contain a User Break with `nn::util::CompressZlib` on

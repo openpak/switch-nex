@@ -22,14 +22,13 @@ type relayBackend struct {
 	mu        sync.Mutex
 	leases    map[string]connectivity.Participant
 	relays    map[string]connectivity.Relay
-	bound     map[string][2]string
 	allocated int
 	released  []string
 }
 
 func startRelayBackend(t *testing.T) (*relayBackend, *connectivity.Client) {
 	t.Helper()
-	b := &relayBackend{leases: map[string]connectivity.Participant{}, relays: map[string]connectivity.Relay{}, bound: map[string][2]string{}}
+	b := &relayBackend{leases: map[string]connectivity.Participant{}, relays: map[string]connectivity.Relay{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/participants", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -70,29 +69,13 @@ func startRelayBackend(t *testing.T) (*relayBackend, *connectivity.Client) {
 			return
 		}
 		b.allocated++
-		relay := connectivity.Relay{ID: fmt.Sprintf("relay-%d", b.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
+		relay := connectivity.Relay{Bound: true, ID: fmt.Sprintf("relay-%d", b.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
 		b.relays[relay.ID] = relay
 		json.NewEncoder(w).Encode(relay)
 	})
 	mux.HandleFunc("POST /v1/relays/{id}/bind", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Endpoints [2]string `json:"endpoints"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			w.WriteHeader(400)
-			return
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		relay, ok := b.relays[r.PathValue("id")]
-		if !ok {
-			w.WriteHeader(404)
-			return
-		}
-		relay.Bound = true
-		b.relays[relay.ID] = relay
-		b.bound[relay.ID] = req.Endpoints
-		json.NewEncoder(w).Encode(relay)
+		t.Error("reported stations must never be submitted as verified mappings")
+		w.WriteHeader(http.StatusBadRequest)
 	})
 	mux.HandleFunc("DELETE /v1/relays/{id}", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
@@ -131,16 +114,26 @@ func relayStations(t *testing.T, body []byte) []string {
 	return out
 }
 
-// TestDuckGameRelayPairFlowsThroughTLS: with the shared backend attached, a
+// TestRelayPairFlowsThroughTLS: with the shared backend attached, a
 // host and joiner allocate exactly one bound pair relay on join; both
 // GetSessionURLs and GetParticipantsURLs carry the relay station alongside
 // the direct ones; leaving releases it. Direct play never depends on it.
-func TestDuckGameRelayPairFlowsThroughTLS(t *testing.T) {
-	const name = "duck-game"
+func TestRelayPairFlowsThroughTLS(t *testing.T) {
+	for _, name := range []string{"duck-game", "mario-kart-8-deluxe"} {
+		t.Run(name, func(t *testing.T) { testRelayPair(t, name) })
+	}
+}
+
+func testRelayPair(t *testing.T, name string) {
+	t.Setenv("SWITCH_NEX_RELAY_PROBE_ONLY", "")
+	t.Setenv("SWITCH_NEX_RELAY_PROBE_TITLES", "")
+	t.Setenv("SWITCH_NEX_RELAY_TITLES", name)
 	authAddr, secureAddr, svc := start(t, name)
 	backend, connClient := startRelayBackend(t)
 	svc.env.Connectivity = connClient
-	svc.env.UseRelay = true
+	if !svc.env.UseRelay {
+		t.Fatal("relay profile not applied")
+	}
 	key := titleAccessKey(t, name)
 	host := secureSession(t, authAddr, secureAddr, key, "host")
 	joiner := secureSession(t, authAddr, secureAddr, key, "joiner")
@@ -184,7 +177,12 @@ func TestDuckGameRelayPairFlowsThroughTLS(t *testing.T) {
 
 	backend.mu.Lock()
 	allocated := backend.allocated
-	bound := len(backend.bound)
+	bound := 0
+	for _, r := range backend.relays {
+		if r.Bound {
+			bound++
+		}
+	}
 	backend.mu.Unlock()
 	if allocated != 1 || bound != 1 {
 		t.Fatalf("allocated=%d bound=%d, want exactly one bound pair", allocated, bound)
@@ -237,4 +235,34 @@ func mustCall(t *testing.T, c *client, proto uint16, method uint32, body []byte)
 		t.Fatalf("call %#x/%#x: %#x", proto, method, resp.ErrorCode)
 	}
 	return resp
+}
+
+func TestPairRelayProfiles(t *testing.T) {
+	t.Setenv("SWITCH_NEX_RELAY_PROBE_ONLY", "")
+	t.Setenv("SWITCH_NEX_RELAY_PROBE_TITLES", "")
+	t.Setenv("SWITCH_NEX_RELAY_TITLES", "")
+	count := 0
+	for _, spec := range titles {
+		t.Run(spec.name, func(t *testing.T) {
+			e := newService(spec, "127.0.0.1", nil, nil).env
+			if e.UseRelay || e.RelayProbeOnly {
+				t.Fatal("unexpected default relay")
+			}
+			t.Setenv("SWITCH_NEX_RELAY_TITLES", "unknown, "+spec.name)
+			configurePairRelay(e)
+			_, eagle := eagleTitles[spec.name]
+			if e.UseRelay == eagle || e.RelayProbeOnly {
+				t.Fatal("incorrect relay policy")
+			}
+			t.Setenv("SWITCH_NEX_RELAY_PROBE_TITLES", spec.name)
+			configurePairRelay(e)
+			if e.UseRelay == eagle || e.RelayProbeOnly == eagle {
+				t.Fatal("incorrect probe policy")
+			}
+			if !eagle {
+				count++
+			}
+		})
+	}
+	t.Logf("%d peer profiles, %d Eagle profiles", count, len(eagleTitles))
 }

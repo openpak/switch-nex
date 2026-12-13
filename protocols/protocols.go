@@ -66,8 +66,9 @@ type Env struct {
 	// stock client probes and uses an injected relay station is
 	// client-measured, so a relay that nobody uses must not change
 	// direct-only behaviour anywhere else.
-	UseRelay   bool
-	relayLinks map[uint32]map[string]*pairRelay
+	UseRelay       bool
+	RelayProbeOnly bool // controlled client measurements, no forwarding
+	relayLinks     map[uint32]map[string]*pairRelay
 
 	// lanProbes records, per directed pair "caller>peer", when the caller last
 	// had its LAN station pushed to that peer. A same-LAN public push is only

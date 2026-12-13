@@ -380,3 +380,29 @@ like this lineage, but a raw PRUDP/UDP secure stage and a kerberos v0 ticket,
 neither of which this lineage provides — and it shares its NEX code, and its
 access key, with Pretendo's Monster Hunter XX server, which is on nex-go.
 
+
+### Pair relay measurements
+
+Switch NEX supports explicit per-title measurements on the shared Pia
+matchmaking path. Eagle titles retain their own transport. Both lists below
+default to empty and accept comma-separated exact title slugs. Configure
+the shared connectivity client first. Restart with both lists unset to
+return to direct stations only (also clear the legacy Duck probe switch).
+
+* On an isolated test unit, set `SWITCH_NEX_RELAY_PROBE_TITLES=mario-kart-8-deluxe`
+  to append an inactive candidate alongside direct stations. Compare traffic
+  at the logged relay destination from both clients. Probes take precedence
+  and never request forwarding. Do not enable probes on public matchmaking.
+* `SWITCH_NEX_RELAY_TITLES` accepts a pair only when connectivity already
+  reports a bound allocation for those ordered participant leases. Fresh
+  inactive allocations are released. No native Switch verifier currently
+  supplies those bindings, so setting this alone cannot fix restrictive NAT.
+  Never substitute a LAN address, a reported address or another socket's
+  STUN result for a verified observation.
+
+With TMPDIR set to a scratch directory, run
+`tools/test-pair-relay.sh /path/to/connectivity` to test rejection of
+inactive allocations and bidirectional loopback traffic using explicitly
+supplied observations. Before enabling a title, confirm both clients probe
+the candidate, verify each endpoint at that destination, and complete a
+match with the direct route unavailable.

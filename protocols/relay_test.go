@@ -18,19 +18,18 @@ import (
 // relayFixture is a fake shared-connectivity service with participant
 // leases and pair relays.
 type relayFixture struct {
-	mu         sync.Mutex
-	leases     map[string]connectivity.Participant
-	relays     map[string]connectivity.Relay
-	bound      map[string][2]string
-	allocated  int
-	released   []string
-	fail       bool
-	rejectBind bool
+	mu        sync.Mutex
+	leases    map[string]connectivity.Participant
+	relays    map[string]connectivity.Relay
+	allocated int
+	released  []string
+	fail      bool
+	prebound  bool
 }
 
 func sharedRelayFixture(t *testing.T) (*relayFixture, *connectivity.Client) {
 	t.Helper()
-	f := &relayFixture{leases: map[string]connectivity.Participant{}, relays: map[string]connectivity.Relay{}, bound: map[string][2]string{}}
+	f := &relayFixture{leases: map[string]connectivity.Participant{}, relays: map[string]connectivity.Relay{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/participants", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -76,37 +75,13 @@ func sharedRelayFixture(t *testing.T) (*relayFixture, *connectivity.Client) {
 			return
 		}
 		f.allocated++
-		relay := connectivity.Relay{ID: fmt.Sprintf("relay-%d", f.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
+		relay := connectivity.Relay{Bound: f.prebound, ID: fmt.Sprintf("relay-%d", f.allocated), Endpoint: "203.0.113.7:22901", Participants: req.Participants, ExpiresAt: time.Now().Add(time.Hour)}
 		f.relays[relay.ID] = relay
 		json.NewEncoder(w).Encode(relay)
 	})
 	mux.HandleFunc("POST /v1/relays/{id}/bind", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.rejectBind {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if f.fail {
-			w.WriteHeader(503)
-			return
-		}
-		var req struct {
-			Endpoints [2]string `json:"endpoints"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			w.WriteHeader(400)
-			return
-		}
-		relay, ok := f.relays[r.PathValue("id")]
-		if !ok {
-			w.WriteHeader(404)
-			return
-		}
-		relay.Bound = true
-		f.relays[relay.ID] = relay
-		f.bound[relay.ID] = req.Endpoints
-		json.NewEncoder(w).Encode(relay)
+		t.Error("reported stations must never be submitted as verified mappings")
+		w.WriteHeader(http.StatusBadRequest)
 	})
 	mux.HandleFunc("DELETE /v1/relays/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -160,17 +135,18 @@ func TestPairKeyOrdersPIDs(t *testing.T) {
 }
 
 func TestDuckRelayProbeOnlyNeverBinds(t *testing.T) {
-	t.Setenv("SWITCH_NEX_RELAY_PROBE_ONLY", "1")
+
 	f, client := sharedRelayFixture(t)
 	e := relayEnv(f, client)
 	e.Name = "duck-game"
+	e.RelayProbeOnly = true
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	e.ensurePairRelay(77, 101, 202)
 	e.ensurePairRelay(77, 202, 101)
 	f.mu.Lock()
-	if f.allocated != 1 || len(f.bound) != 0 || len(e.relayLinks[77]) != 1 {
-		t.Fatalf("probe allocated=%d binds=%d links=%d", f.allocated, len(f.bound), len(e.relayLinks[77]))
+	if f.allocated != 1 || len(e.relayLinks[77]) != 1 {
+		t.Fatalf("probe allocated=%d links=%d", f.allocated, len(e.relayLinks[77]))
 	}
 	f.mu.Unlock()
 	e.dropGatheringRelays(77)
@@ -181,14 +157,14 @@ func TestDuckRelayProbeOnlyNeverBinds(t *testing.T) {
 	}
 }
 
-func TestRelayRejectedBindReleasesAndStaysDirect(t *testing.T) {
+func TestInactiveRelayReleasesAndStaysDirect(t *testing.T) {
 	f, client := sharedRelayFixture(t)
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	// The real service refuses reported addresses without observations toward
 	// this exact destination. Such a refusal must not advertise a live relay.
-	f.rejectBind = true
+
 	e.ensurePairRelay(77, 101, 202)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -197,11 +173,12 @@ func TestRelayRejectedBindReleasesAndStaysDirect(t *testing.T) {
 	}
 }
 
-func TestEnsurePairRelayAllocatesAndBinds(t *testing.T) {
+func TestEnsurePairRelayAcceptsVerifiedAllocation(t *testing.T) {
 	f, client := sharedRelayFixture(t)
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
+	f.prebound = true
 	e.ensurePairRelay(77, 101, 202)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -210,11 +187,6 @@ func TestEnsurePairRelayAllocatesAndBinds(t *testing.T) {
 	}
 	if len(e.relayLinks[77]) != 1 {
 		t.Fatal("pair link not recorded")
-	}
-	for id, eps := range f.bound {
-		if eps != [2]string{"192.168.1.10:50000", "192.168.1.11:50001"} {
-			t.Fatalf("relay %s bound %v", id, eps)
-		}
 	}
 	// Idempotent: a second call for either order allocates nothing new.
 	e.ensurePairRelay(77, 202, 101)
@@ -265,6 +237,7 @@ func TestEnsurePairRelayNeedsOptIn(t *testing.T) {
 
 func TestDropPairRelaysReleasesLeaver(t *testing.T) {
 	f, client := sharedRelayFixture(t)
+	f.prebound = true
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")
@@ -281,6 +254,7 @@ func TestDropPairRelaysReleasesLeaver(t *testing.T) {
 
 func TestDropGatheringRelaysReleasesAll(t *testing.T) {
 	f, client := sharedRelayFixture(t)
+	f.prebound = true
 	e := relayEnv(f, client)
 	leaseFor(t, e, 101, "192.168.1.10:50000")
 	leaseFor(t, e, 202, "192.168.1.11:50001")

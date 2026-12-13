@@ -54,6 +54,7 @@ func (s *service) configurePlayGroups(t title, path string) error {
 		t.env(e)
 		e.StationScheme = s.env.StationScheme
 		e.Connectivity = s.env.Connectivity
+		e.UseRelay, e.RelayProbeOnly = s.env.UseRelay, s.env.RelayProbeOnly
 		// Deliberately omit public profiles, ghost storage, rewards and competitions.
 		if g.Mode == "modded" {
 			st, ok := s.env.MK8D.(*mk8dstore.Store)

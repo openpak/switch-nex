@@ -3,7 +3,6 @@ package protocols
 import (
 	"log"
 	"net/netip"
-	"os"
 	"strconv"
 	"time"
 
@@ -24,17 +23,13 @@ import (
 // transport. The only thing handed to it is one more station URL — a clone
 // of the peer's own public station with the address and port replaced by
 // the pair relay's endpoint. Whether Pia probes and uses an injected relay
-// station is client-measured per title; Duck Game is the validation vehicle.
-//
-// Relay use is opt-in per title (Env.UseRelay). Endpoints bound into a relay
-// are NEX-verified (ticket identity plus reported candidates), never guesses:
-// a wrong bind blackholes the pair, while the exact-match forwarding drops
-// anything spoofed. Leases use the same title/session/component rendezvous
-// as endpoint leases so both sides of a pair always qualify together.
+// station must be measured per title. Only the connectivity service can
+// attest a bound pair. Station reports do not prove a relay mapping.
 type pairRelay struct {
 	id       string
 	pair     [2]uint64
 	endpoint string
+	expires  time.Time
 }
 
 // pairKey orders two PIDs so a pair maps to one entry whichever side joins.
@@ -66,37 +61,7 @@ func (e *Env) relayLeaseID(pid uint64) (string, bool) {
 	return best, best != ""
 }
 
-// relayBindEndpoint picks the endpoint to bind for pid: the LAN candidate
-// first (stable, exact), else the reported public one. Anything else (or
-// nothing usable) means no relay for this pair — direct only.
-func (e *Env) relayBindEndpoint(pid uint64) (string, bool) {
-	want := strconv.FormatUint(pid, 10)
-	public := ""
-	for _, lease := range e.connectivityLeases {
-		if lease.Key.Player != want || time.Now().After(lease.ExpiresAt) {
-			continue
-		}
-		for _, candidate := range lease.Candidates {
-			ap, err := netip.ParseAddrPort(candidate.Endpoint)
-			if err != nil || !ap.IsValid() {
-				continue
-			}
-			switch candidate.Kind {
-			case "lan":
-				return candidate.Endpoint, true
-			case "reported_public":
-				if public == "" {
-					public = candidate.Endpoint
-				}
-			}
-		}
-	}
-	return public, public != ""
-}
-
-// ensurePairRelays allocates and binds pair relays between joined and every
-// other participant of gid. Idempotent per pair; silent unless UseRelay and a
-// live connectivity client. Never fails outward.
+// ensurePairRelays checks each peer once on join. Direct stations remain available.
 func (e *Env) ensurePairRelays(gid uint32, joined uint64) {
 	g, ok := e.Match.get(gid)
 	if !ok {
@@ -110,16 +75,14 @@ func (e *Env) ensurePairRelays(gid uint32, joined uint64) {
 	}
 }
 
-// ensurePairRelay builds one bound pair relay. Direct play continues on any
-// failure: a missing lease, missing endpoint, refused allocation or refused
-// bind each just logs and returns.
+// ensurePairRelay accepts an already verified allocation or an explicit probe.
 func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 	if !e.UseRelay || e.Connectivity == nil || a == 0 || b == 0 || a == b {
 		return
 	}
 	key := pairKey(a, b)
 	if links := e.relayLinks[gid]; links != nil {
-		if _, ok := links[key]; ok {
+		if link := links[key]; link != nil && time.Now().Before(link.expires) {
 			return
 		}
 	}
@@ -131,46 +94,32 @@ func (e *Env) ensurePairRelay(gid uint32, a, b uint64) {
 	if !ok {
 		return
 	}
-	epA, ok := e.relayBindEndpoint(a)
-	if !ok {
-		return
-	}
-	epB, ok := e.relayBindEndpoint(b)
-	if !ok {
-		return
+	// Allocation is idempotent for an ordered lease pair.
+	if first > second {
+		first, second = second, first
 	}
 	relay, err := e.Connectivity.AllocateRelay(first, second, relayTTLSeconds)
 	if err != nil {
 		log.Printf("[%s] relay: allocate gid=%d skipped: %v", e.Name, gid, err)
 		return
 	}
-	// Operator-only canary: an inactive socket lets us measure whether retail
-	// Pia probes an additional station. It NEVER binds reported addresses or
-	// forwards packets. Keep this restricted to Duck until a native mapping
-	// verifier exists; ordinary deployments still degrade to direct-only.
-	if e.Name == "duck-game" && os.Getenv("SWITCH_NEX_RELAY_PROBE_ONLY") == "1" {
-		e.storePairRelay(gid, key, a, b, relay.ID, relay.Endpoint)
-		log.Printf("[%s] relay: probe-only candidate gid=%d endpoint=%s (inactive)", e.Name, gid, relay.Endpoint)
+	// A fresh allocation is inactive. Never submit LAN or reported public
+	// addresses as observations. Only explicit probes may expose an inactive socket.
+	if relay.Bound && e.RelayProbeOnly {
 		return
 	}
-	bound, err := e.Connectivity.BindRelay(relay.ID, epA, epB)
-	if err != nil || !bound.Bound {
-		log.Printf("[%s] relay: bind gid=%d skipped: %v", e.Name, gid, err)
+	if !relay.Bound && !e.RelayProbeOnly {
 		_ = e.Connectivity.ReleaseRelay(relay.ID)
 		return
 	}
-	e.storePairRelay(gid, key, a, b, relay.ID, bound.Endpoint)
-	log.Printf("[%s] relay: pair gid=%d endpoint=%s bound", e.Name, gid, bound.Endpoint)
-}
-
-func (e *Env) storePairRelay(gid uint32, key string, a, b uint64, id, endpoint string) {
+	log.Printf("[%s] relay: gid=%d bound=%t endpoint=%s", e.Name, gid, relay.Bound, relay.Endpoint)
 	if e.relayLinks == nil {
 		e.relayLinks = map[uint32]map[string]*pairRelay{}
 	}
 	if e.relayLinks[gid] == nil {
 		e.relayLinks[gid] = map[string]*pairRelay{}
 	}
-	e.relayLinks[gid][key] = &pairRelay{id: id, pair: [2]uint64{a, b}, endpoint: endpoint}
+	e.relayLinks[gid][key] = &pairRelay{id: relay.ID, pair: [2]uint64{a, b}, endpoint: relay.Endpoint, expires: relay.ExpiresAt}
 }
 
 // relayStationFor clones the peer's public station with the pair relay's
@@ -183,7 +132,7 @@ func (e *Env) relayStationFor(gid uint32, self, peer uint64) string {
 	}
 	links := e.relayLinks[gid]
 	link, ok := links[pairKey(self, peer)]
-	if !ok {
+	if !ok || !time.Now().Before(link.expires) {
 		return ""
 	}
 	peerConn, connected := e.push.connection(peer)

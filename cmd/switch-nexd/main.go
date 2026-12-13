@@ -160,12 +160,6 @@ var titles = []title{
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
-		// First NEX title on the shared pair-relay leg (see
-		// protocols/relay.go): direct mesh fails on the measured paths
-		// while signalling is healthy, so pairs also get a relay
-		// candidate. Direct stations flow untouched; relay failures
-		// degrade to direct-only.
-		e.UseRelay = true
 	}},
 	{"heroes-of-hammerwatch", 23110, "", func(e *protocols.Env) {
 		// Heroes of Hammerwatch — Ultimate Edition (0100D2B00BC54000,
@@ -1415,6 +1409,7 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 	if t.env != nil {
 		t.env(env)
 	}
+	configurePairRelay(env)
 	if *loginExStruct {
 		env.LoginExStructured = true
 	}
