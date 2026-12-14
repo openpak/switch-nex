@@ -32,13 +32,16 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails are presigned GET URLs inside `CourseInfo` |
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
+| 61 `CanPostRatingAndComment` | returns both permissions disabled while submitting ratings and comments is unavailable |
+| 103 `GetDeathPositions` | empty list of death markers |
+| 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
 | 115 `GetEndlessModePlayInfo` | returns an empty collection because no saved runs are available |
 | 125 `GetNewNotification` | accepts an empty request and returns an empty list. Course World has no notification feed yet |
 | 152 `UpdateLastLoginInfo` | accepts the observed nine-byte request, updates the signed-in maker’s activity timestamp and returns an empty acknowledgement. It never creates a profile |
 | 131 `GetUserOrCourse` | compact or grouped ID, visible course first, then registered maker |
 | 47/48/49 | profiles, now durable; `UserInfo` carries the real "n/32" count |
 
-Course codes are `XXX-XXX-XXX`: a 36-bit data id plus an 8-bit checksum in base 30
+Course World formats the nine characters received in `CourseInfo` itself. On the web, course codes are `XXX-XXX-XXX`: a 36-bit data id plus an 8-bit checksum in base 30
 (`SMM2CourseCode`). They are OpenPak's own and do not match Nintendo's.
 
 Large secure responses for this title use ordered PRUDPLite DATA fragments of up to 1024 bytes. Each fragment has its own sequence number. The final fragment has ID zero. This also applies to the signed thumbnail URLs in course search results.

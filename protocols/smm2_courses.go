@@ -239,6 +239,42 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
+	case 0x86: // GetReqGetInfoHeadersInfo
+		if r.Remaining() != 1 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		// Presigned URLs carry authorization for every relation type.
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.EmptyList()
+			p.U32(uint32(smm2URLTTL / time.Second))
+		})
+		return success(msg, w.Bytes()), true
+	case 0x3D: // CanPostRatingAndComment
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 || p.Remaining() != 12 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		id, _ := p.U64()
+		// The remaining u32 is an option. No rating or comment writes are
+		// available, so neither permission is granted, regardless of mask.
+		w := rmc.NewWriter()
+		w.StructOf(0, func(result *rmc.Writer) {
+			result.U64(id)
+			for i := 0; i < 2; i++ {
+				result.Bool(false)
+				result.U32(0)
+				result.EmptyList() // empty map of per-category counts
+			}
+		})
+		return success(msg, w.Bytes()), true
+	case 0x67: // GetDeathPositions: no per-course death markers collected.
+		if r.Remaining() != 8 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		w := rmc.NewWriter()
+		w.EmptyList()
+		return success(msg, w.Bytes()), true
 	case 0x4B, 0x4C, 0x50, 0x51:
 		return smm2History(ctx, env, c.PID, msg, r), true
 	case 0x83: // GetUserOrCourse
@@ -549,7 +585,8 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course) {
 		if cr.DataID == 0 {
 			w.String("")
 		} else {
-			w.String(SMM2CourseCode(cr.DataID))
+			// The game inserts the two separators itself.
+			w.String(strings.ReplaceAll(SMM2CourseCode(cr.DataID), "-", ""))
 		}
 		w.U64(cr.Owner)
 		w.String(cr.Name)

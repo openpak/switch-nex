@@ -367,7 +367,7 @@ func TestSMM2UploadThenBrowse(t *testing.T) {
 		t.Fatalf("courses: %d", n)
 	}
 	gid, code, name, owner, _ := readCourseInfo(t, r)
-	if gid != id || code != SMM2CourseCode(id) || name != "Castle Rush" || owner != 77 {
+	if gid != id || code != strings.ReplaceAll(SMM2CourseCode(id), "-", "") || name != "Castle Rush" || owner != 77 {
 		t.Fatalf("course %d %q %q %d", gid, code, name, owner)
 	}
 	if n, _ := r.ListHeader(); n != 2 {
@@ -556,8 +556,8 @@ func TestSMM2GetUserOrCourse(t *testing.T) {
 		if pid, err := user.U64(); err != nil || pid != 0 {
 			t.Fatal("expected empty user")
 		}
-		got, _, name, owner, _ := readCourseInfo(t, r)
-		if got != id || owner != 77 || name != "Castle Rush" || r.Remaining() != 0 {
+		got, compact, name, owner, _ := readCourseInfo(t, r)
+		if compact != "S2P1925V1" || got != id || owner != 77 || name != "Castle Rush" || r.Remaining() != 0 {
 			t.Fatal("wrong course response")
 		}
 	}
@@ -611,4 +611,31 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 	call(0x98, login, "", rmc.ResultSystemError)
 	env.SMM2 = nil
 	call(0x98, login, "", 0)
+}
+
+func TestSMM2PlayRequests(t *testing.T) {
+	e, _, _ := courseEnv()
+	w := rmc.NewWriter()
+	w.StructOf(0, func(p *rmc.Writer) { p.U64(123); p.U32(7) })
+	for _, test := range []struct {
+		method uint32
+		req    []byte
+		want   string
+	}{
+		{61, w.Bytes(), "001a0000007b00000000000000" + strings.Repeat("00", 18)},
+		{134, []byte{2}, "000800000000000000100e0000"},
+		{134, []byte{3}, "000800000000000000100e0000"},
+		{103, make([]byte, 8), "00000000"},
+	} {
+		got := call(t, e, 88, test.method, test.req)
+		if fmt.Sprintf("%x", got) != test.want {
+			t.Errorf("method %d: %x", test.method, got)
+		}
+		for _, bad := range [][]byte{test.req[:len(test.req)-1], append(test.req, 0)} {
+			_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, test.method, bad)))
+			if code != rmc.ResultInvalidArgument {
+				t.Errorf("method %d accepted malformed request: %#x", test.method, code)
+			}
+		}
+	}
 }
