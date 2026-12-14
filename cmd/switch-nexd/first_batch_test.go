@@ -265,6 +265,8 @@ func TestFirstBatchBrowseAndJoin(t *testing.T) {
 		{"castle-crashers-remastered", 4},
 		{"nobody-saves-the-world", 2},
 		{"pico-park", 8},
+		// Synthetic room test only. Actual Versus and Co-op flows need two clients.
+		{"super-mario-maker-2", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			authAddr, secureAddr, _ := start(t, tc.name)
