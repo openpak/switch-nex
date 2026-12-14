@@ -594,7 +594,7 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 			t.Fatalf("method %#x: ok=%v body=%x code=%#x", method, ok, body, got)
 		}
 	}
-	call(0x73, nil, "00000000", 0)
+	call(0x73, nil, "00080000000000000000000000", 0)
 	call(0x7D, nil, "00000000", 0)
 	call(0x7D, []byte{1}, "", rmc.ResultInvalidArgument)
 	login := []byte{0, 4, 0, 0, 0, 99, 0, 0, 0}
@@ -625,6 +625,7 @@ func TestSMM2PlayRequests(t *testing.T) {
 		{61, w.Bytes(), "001a0000007b00000000000000" + strings.Repeat("00", 18)},
 		{134, []byte{2}, "000800000000000000100e0000"},
 		{134, []byte{3}, "000800000000000000100e0000"},
+		{96, make([]byte, 51), ""},
 		{103, make([]byte, 8), "00000000"},
 	} {
 		got := call(t, e, 88, test.method, test.req)

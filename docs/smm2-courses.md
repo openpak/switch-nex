@@ -33,9 +33,10 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
 | 61 `CanPostRatingAndComment` | returns both permissions disabled while submitting ratings and comments is unavailable |
+| 96 `PostPlayResult` | acknowledges the 51-byte single-course report observed at the goal. It does not award a clear or update times |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
-| 115 `GetEndlessModePlayInfo` | returns an empty collection because no saved runs are available |
+| 115 `GetEndlessModePlayInfo` | returns a versioned structure with empty collections because no saved runs are available |
 | 125 `GetNewNotification` | accepts an empty request and returns an empty list. Course World has no notification feed yet |
 | 152 `UpdateLastLoginInfo` | accepts the observed nine-byte request, updates the signed-in maker’s activity timestamp and returns an empty acknowledgement. It never creates a profile |
 | 131 `GetUserOrCourse` | compact or grouped ID, visible course first, then registered maker |
@@ -62,8 +63,7 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
   has a zero ID and blank code. Confirm the client accepts that convention,
   both option masks and DataStore::NotFound with two independent profiles.
   Test a published course, maker, unknown code and deleted test upload.
-* No hearts, plays or clears are recorded yet (the methods
-  that report them are not served), so those counters stay 0. Next: rating and play-result reporting, comments, bookmarks.
+* The game does not yet populate heart, play or clear counts. Next: rating and play-result reporting, comments, bookmarks.
 
 ## Configuration
 

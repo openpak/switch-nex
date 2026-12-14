@@ -268,6 +268,13 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			}
 		})
 		return success(msg, w.Bytes()), true
+	case 0x60: // PostPlayResult
+		// 3.0.3 reports a single play here at the goal. Acknowledge the
+		// report without treating unknown fields as authoritative scores.
+		if len(msg.Body) != 51 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		return success(msg, nil), true
 	case 0x67: // GetDeathPositions: no per-course death markers collected.
 		if r.Remaining() != 8 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
