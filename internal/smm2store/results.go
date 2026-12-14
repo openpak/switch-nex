@@ -1,0 +1,127 @@
+package smm2store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// A result describes one finished play session, not a download. The caller
+// supplies the authenticated PID and a stable, opaque retry key. Never store
+// client tokens or raw request bodies as retry keys.
+type Result struct {
+	Course, Player uint64
+	Key            [32]byte
+	Attempts       uint32
+	ClearMS        uint32 // zero for an unsuccessful run
+}
+
+const resultsSchema = `
+CREATE TABLE IF NOT EXISTS smm2.results (
+ seq bigserial PRIMARY KEY,
+ course bigint NOT NULL REFERENCES smm2.courses(data_id) ON DELETE CASCADE,
+ player bigint NOT NULL REFERENCES smm2.users(pid) ON DELETE CASCADE,
+ event_key bytea NOT NULL,
+ attempts bigint NOT NULL CHECK (attempts > 0),
+ clear_ms bigint NOT NULL CHECK (clear_ms >= 0),
+ UNIQUE (course,player,event_key)
+);
+CREATE INDEX IF NOT EXISTS smm2_results_speed ON smm2.results(course,clear_ms,seq) WHERE clear_ms>0;
+CREATE INDEX IF NOT EXISTS smm2_results_first ON smm2.results(course,seq) WHERE clear_ms>0;
+CREATE TABLE IF NOT EXISTS smm2.votes (
+ course bigint NOT NULL REFERENCES smm2.courses(data_id) ON DELETE CASCADE,
+ player bigint NOT NULL REFERENCES smm2.users(pid) ON DELETE CASCADE,
+ liked boolean NOT NULL,
+ PRIMARY KEY (course,player)
+);`
+
+var ErrInvalidResult = errors.New("invalid or ineligible course result")
+
+// RecordResult serializes publication, deletion and first-clear order per course.
+// Retried events never increment totals. Different payloads cannot reuse a key.
+func (s *Store) RecordResult(ctx context.Context, r Result) (bool, error) {
+	if r.Player == 0 || r.Course == 0 || r.Attempts == 0 || r.Key == [32]byte{} {
+		return false, ErrInvalidResult
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	id, pid := int64(r.Course), int64(r.Player)
+	var owner int64
+	err = tx.QueryRow(ctx, "SELECT owner FROM smm2.courses WHERE data_id=$1 AND status=1 FOR UPDATE", id).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner == pid) {
+		return false, ErrInvalidResult
+	}
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO smm2.results(course,player,event_key,attempts,clear_ms)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT (course,player,event_key) DO NOTHING`, id, pid, r.Key[:], int64(r.Attempts), int64(r.ClearMS))
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		var same bool
+		err = tx.QueryRow(ctx, `SELECT attempts=$4 AND clear_ms=$5 FROM smm2.results WHERE course=$1 AND player=$2 AND event_key=$3`, id, pid, r.Key[:], int64(r.Attempts), int64(r.ClearMS)).Scan(&same)
+		if err == nil && !same {
+			return false, ErrInvalidResult
+		}
+		return false, err
+	}
+	tag, err = tx.Exec(ctx, `UPDATE smm2.courses SET plays=plays+1,attempts=attempts+$2,clears=clears+$3::boolean::int,updated=clock_timestamp()
+ WHERE data_id=$1 AND attempts+$2<=4294967295 AND plays<4294967295 AND clears<4294967295`, id, int64(r.Attempts), r.ClearMS > 0)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, ErrInvalidResult
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Vote accepts a single like or boo per player who has actually played.
+// Keep boos private. Only likes contribute to the public star count.
+func (s *Store) Vote(ctx context.Context, course, player uint64, liked bool) (bool, error) {
+	if player == 0 || course == 0 {
+		return false, ErrInvalidResult
+	}
+	var eligible, added bool
+	err := s.pool.QueryRow(ctx, `WITH eligible AS (
+ SELECT data_id FROM smm2.courses WHERE data_id=$1 AND status=1 AND owner<>$2
+ AND EXISTS(SELECT 1 FROM smm2.results WHERE course=$1 AND player=$2) FOR UPDATE
+ ), added AS (
+ INSERT INTO smm2.votes(course,player,liked) SELECT data_id,$2,$3 FROM eligible
+ ON CONFLICT DO NOTHING RETURNING course,liked
+ ), bump AS (
+ UPDATE smm2.courses SET stars=stars+1,updated=clock_timestamp() FROM added WHERE data_id=added.course AND added.liked
+ ) SELECT EXISTS(SELECT FROM eligible), EXISTS(SELECT FROM added)`, int64(course), int64(player), liked).Scan(&eligible, &added)
+	if err == nil && !eligible {
+		return false, ErrInvalidResult
+	}
+	return added, err
+}
+
+type Records struct {
+	First, Fastest uint64
+	TimeMS         uint32
+}
+
+// Records resolves equal times in commit order. Erasure removes attribution
+// and promotes the next qualifying run without rewriting historical totals.
+func (s *Store) Records(ctx context.Context, course uint64) (Records, error) {
+	var first, best, ms int64
+	err := s.pool.QueryRow(ctx, `SELECT f.player,b.player,b.clear_ms FROM smm2.courses c
+ JOIN LATERAL (SELECT player FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY seq LIMIT 1) f ON true
+ JOIN LATERAL (SELECT player,clear_ms FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY clear_ms,seq LIMIT 1) b ON true
+ WHERE c.data_id=$1 AND c.status=1`, int64(course)).Scan(&first, &best, &ms)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Records{}, nil
+	}
+	return Records{uint64(first), uint64(best), uint32(ms)}, err
+}

@@ -28,7 +28,7 @@ func testStore(t *testing.T) *Store {
 		s.pool.Exec(ctx, "DROP SCHEMA smm2 CASCADE")
 		s.Close()
 	})
-	s.pool.Exec(ctx, "TRUNCATE smm2.users, smm2.courses, smm2.relations")
+	s.pool.Exec(ctx, "TRUNCATE smm2.users, smm2.courses, smm2.relations, smm2.results, smm2.votes")
 	return s
 }
 

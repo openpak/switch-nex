@@ -84,3 +84,18 @@ the `mario-maker` repo's `docs/api-contract.md`.
 * The host's container keyring quota (`kernel.keys.maxkeys`, 200) is full with 189 containers, so
   a new container fails with "create keyring: Disk quota exceeded". The OpenMaker site therefore
   runs as a user systemd service until the quota is raised (needs root).
+
+## Gameplay result storage
+
+The store accepts one completed play session with a positive attempt count,
+a clear time in milliseconds (zero for failure) and an opaque 32-byte retry
+key scoped to the authenticated player and course. A retry with different
+data fails. A single vote is allowed after play. Likes increment stars, boos
+remain private. First clear and fastest time are selected from successful
+sessions, with the earliest committed run winning a tie. Account erasure
+removes the player's result and vote rows and retains anonymous totals.
+
+These are storage semantics pending client verification. No protocol handler
+writes these rows yet. Before wiring a handler, confirm the event boundaries,
+time units, stable retry identifier, vote encoding and replay association with
+controlled client actions. A body URL request alone cannot establish gameplay.
