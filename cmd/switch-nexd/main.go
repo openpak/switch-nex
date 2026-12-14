@@ -653,6 +653,14 @@ var titles = []title{
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSSMM2
+		// Course World reads this at login. With an empty table, New Game
+		// reports the service inactive before it searches for an Endless course.
+		e.IntegerSettings = func(index uint32) (map[uint16]uint32, uint32) {
+			if index == 0 {
+				return map[uint16]uint32{0: 1}, 0
+			}
+			return nil, 0
+		}
 		// Not console-measured for this title: applied from the pattern that held
 		// on every Switch NEX title actually tested on 2026-09-25 (Risk of Rain,
 		// Risk of Rain Returns, Streets of Rage 4). Nothing here was ever measured
@@ -1515,6 +1523,9 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 		OnDisconnect: func(c *prudplite.Connection) {
 			group := env.ForPlayer(c.PID)
 			group.Disconnected(c.PID)
+			if group.DataStore == protocols.DSSMM2 {
+				group.EndSMM2Run(c)
+			}
 			group.ReleaseConnectivity(c)
 		},
 	}

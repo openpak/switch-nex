@@ -42,6 +42,7 @@ type smm2User struct {
 type smm2Store struct {
 	mu    sync.Mutex
 	users map[uint64]*smm2User
+	runs  map[*prudplite.Connection]*smm2Run
 }
 
 func (s *smm2Store) get(pid uint64) (*smm2User, bool) {

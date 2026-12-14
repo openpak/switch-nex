@@ -632,6 +632,7 @@ func TestSMM2PlayRequests(t *testing.T) {
 		{134, []byte{3}, "000800000000000000100e0000"},
 
 		{103, make([]byte, 8), "00000000"},
+		{104, append([]byte{0, 11, 0, 0, 0}, make([]byte, 11)...), ""},
 	} {
 		got := call(t, e, 88, test.method, test.req)
 		if fmt.Sprintf("%x", got) != test.want {
@@ -683,6 +684,14 @@ func TestSMM2EndlessSelection(t *testing.T) {
 			}
 		}
 	}
+	for _, id := range []uint64{1, 2, 3, 4, 5, 6} {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) { p.U8(0); p.U64(id) })
+		ok, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 110, w.Bytes())))
+		if ok != (id == 1) || (!ok && code != rmc.ResultDataStoreNotFound) {
+			t.Fatalf("start course %d: %v %#x", id, ok, code)
+		}
+	}
 	for _, method := range []uint32{79, 109} {
 		for _, bad := range [][]byte{nil, {0, 1, 0, 0, 0, 4}, {0, 9, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4}} {
 			_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, method, bad)))
@@ -718,6 +727,12 @@ func TestSMM2SinglePlay(t *testing.T) {
 		}
 		b[i] ^= 2
 	}
+	// Position data can be absent on a clean clear.
+	clear(b[27:40])
+	call(t, e, 88, 96, b)
+	if mem.result != got {
+		t.Fatal("empty position changed the result")
+	}
 	for i := 17; i < 21; i++ {
 		b[i] = 255
 	}
@@ -725,5 +740,83 @@ func TestSMM2SinglePlay(t *testing.T) {
 	call(t, e, 88, 96, b)
 	if mem.result.ClearMS != 0 {
 		t.Fatal("exit counted as clear")
+	}
+}
+
+func TestSMM2InitialLives(t *testing.T) {
+	e, _, _ := courseEnv()
+	_, status, err := rmc.NewReader(call(t, e, 88, 108, nil)).Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := status.ListHeader()
+	if n != 4 {
+		t.Fatalf("difficulties %d", n)
+	}
+	for d, want := range []byte{5, 5, 15, 30} {
+		key, _ := status.U8()
+		_, entry, err := status.Struct()
+		if key != uint8(d) || err != nil || entry.Remaining() != 24 {
+			t.Fatalf("entry %d", d)
+		}
+		for entry.Remaining() > 1 {
+			entry.U8()
+		}
+		if lives, _ := entry.U8(); lives != want {
+			t.Fatalf("difficulty %d has %d lives", d, lives)
+		}
+	}
+}
+
+func TestSMM2EndlessRun(t *testing.T) {
+	e, mem, _ := courseEnv()
+	mem.courses[42] = &SMM2Course{DataID: 42, Owner: 77, Status: SMM2Complete, BodySize: 12}
+	c := conn(88)
+	send := func(method uint32, params string, valid bool) []byte {
+		t.Helper()
+		body, err := hex.DecodeString(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, reply, _ := decodeResponse(Dispatch(e, c, request(ProtoDataStore, method, body)))
+		if ok != valid {
+			t.Fatalf("method %d success=%v", method, ok)
+		}
+		return reply
+	}
+	const init = "000100000000"
+	const start = "0009000000002a00000000000000"
+	const clear = "0011000000002a0000000000000000007e3600000300"
+	const skip = "000b000000002a000000000000000201"
+	send(109, init, true)
+	send(111, clear, false)
+	if got := fmt.Sprintf("%x", send(110, start, true)); got != "00050000000500000000" {
+		t.Fatal(got)
+	}
+	if got := fmt.Sprintf("%x", send(110, start, true)); got != "00050000000400000000" {
+		t.Fatal(got)
+	}
+	send(112, skip, true)
+	send(110, start, true)
+	send(111, clear[:len(clear)-2], false)
+	if got := fmt.Sprintf("%x", send(111, clear, true)); got != "00050000000401000000" {
+		t.Fatal(got)
+	}
+	send(111, clear, false)
+	if run := e.smm2.runs[c]; run.score != 1 || run.course != 0 {
+		t.Fatal(run)
+	}
+	send(116, "00", true)
+	send(116, "04", false)
+	send(113, init, true)
+	if len(e.smm2.runs) != 0 {
+		t.Fatal("unreleased run")
+	}
+	send(109, init, true)
+	send(114, init, true)
+	send(109, init, true)
+	e.EndSMM2Run(c)
+	if len(e.smm2.runs) != 0 {
+		t.Fatal("unreleased session")
 	}
 }

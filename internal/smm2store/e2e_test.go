@@ -3,6 +3,8 @@ package smm2store
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -211,5 +213,25 @@ func TestEndToEndAgainstMinIO(t *testing.T) {
 	tr.Body.Close()
 	if tr.StatusCode != 200 || !bytes.Equal(img, jpeg) || tr.Header.Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("thumbnail: %s %q %d bytes", tr.Status, tr.Header.Get("Content-Type"), len(img))
+	}
+
+	// Replay a 3.0.3 goal report with a local course and signed-in test player.
+	c.PID = 888
+	ctx := context.Background()
+	if err := s.PutUser(ctx, c.PID, &protocols.SMM2UserRecord{Name: "Runner"}); err != nil {
+		t.Fatal(err)
+	}
+	report, _ := hex.DecodeString("012e000000000000000000000002000000d914000001000d00000000000000000000008e005100000100000500000001010000")
+	binary.LittleEndian.PutUint64(report[5:], id)
+	binary.LittleEndian.PutUint64(report[27:], id)
+	do(96, report)
+	do(96, report)
+	got, err = s.GetCourses(ctx, []uint64{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	course := got[id]
+	if course.Plays != 1 || course.Clears != 1 || course.Attempts != 2 || course.FirstClear != 888 || course.Fastest != 888 || course.RecordMS != 5337 {
+		t.Fatalf("unexpected result %+v", course)
 	}
 }

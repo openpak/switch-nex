@@ -244,17 +244,8 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
-	case 0x6D: // InitEndlessMode: versioned difficulty byte.
-		_, p, err := r.Struct()
-		if err != nil || r.Remaining() != 0 || p.Remaining() != 1 {
-			return errorResp(msg, rmc.ResultInvalidArgument), true
-		}
-		difficulty, _ := p.U8()
-		if difficulty > 3 {
-			return errorResp(msg, rmc.ResultInvalidArgument), true
-		}
-		// New runs are unranked. Do not overwrite any maker records.
-		return success(msg, nil), true
+	case 108, 109, 110, 111, 112, 113, 114, 116:
+		return smm2Endless(ctx, env, c, msg, r), true
 	case 0x4F: // SearchCoursesEndlessMode: options, count, difficulty.
 		_, p, err := r.Struct()
 		if err != nil || r.Remaining() != 0 || p.Remaining() != 9 {
@@ -312,6 +303,13 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		return success(msg, w.Bytes()), true
 	case 0x60: // PostPlayResult
 		return smm2PostResult(ctx, env.SMM2, c, msg), true
+	case 0x68: // PostRatingInfo is also sent on an Endless skip after retrying.
+		v, p, err := r.Struct()
+		if err != nil || v != 0 || p.Remaining() != 11 || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		// No explicit vote is implied by skipping. Do not change maker stats.
+		return success(msg, nil), true
 	case 0x67: // GetDeathPositions: no per-course death markers collected.
 		if r.Remaining() != 8 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true

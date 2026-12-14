@@ -35,14 +35,14 @@ func smm2PostResult(ctx context.Context, store SMM2Backend, c *prudplite.Connect
 	attempts, _ := p.U32()
 	ms, _ := p.U32()
 	cleared, _ := p.U8()
-	// 3.0.3 includes a second copy of the course ID in its position data.
+	// 3.0.3 may omit the position (zero ID) when no death is reported.
 	v, pos, err := p.Struct()
 	if err != nil || v != 0 || pos.Remaining() != 13 {
 		return invalid()
 	}
 	other, _ := pos.U64()
 	// The final 11 bytes are opaque flags and play metadata.
-	if p.Remaining() != 11 || id == 0 || id != other || c.PID == 0 || attempts == 0 || attempts > math.MaxUint16 {
+	if p.Remaining() != 11 || id == 0 || (other != 0 && id != other) || c.PID == 0 || attempts == 0 || attempts > math.MaxUint16 {
 		return invalid()
 	}
 	switch {

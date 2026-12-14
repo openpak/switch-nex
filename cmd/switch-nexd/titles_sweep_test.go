@@ -66,3 +66,15 @@ func TestMakerTwoBootsThroughGetUsers(t *testing.T) {
 		t.Fatalf("GetUsers for a new maker: users=%d results=%d code=%#x", users, results, code)
 	}
 }
+
+func TestSMM2EndlessSetting(t *testing.T) {
+	const name = "super-mario-maker-2"
+	authAddr, secureAddr, _ := start(t, name)
+	s := secureSession(t, authAddr, secureAddr, titleAccessKey(t, name), "player")
+	for index, want := range []string{"\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00", "\x00\x00\x00\x00"} {
+		resp := s.call(ProtoUtility, 7, u32le(uint32(index)))
+		if resp.IsError || string(resp.Body) != want {
+			t.Fatalf("settings %d: %x", index, resp.Body)
+		}
+	}
+}

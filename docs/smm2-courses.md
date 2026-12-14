@@ -36,6 +36,10 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result. An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
+| 104 `PostRatingInfo` | accepts the report sent when skipping after a retry. It does not infer a vote |
+| 108 `GetEndlessModeStatus` | supplies the initial lives for each difficulty |
+| 110–114 | checks the course on start, tracks clears and skips on the connection, and releases the unranked run on quit or game over |
+| 116 `GetEndlessModeRank` | returns an unranked response |
 | 109 `InitEndlessMode` | accepts one of the four difficulties for an unranked start. No durable run or high score is created |
 | 79 `SearchCoursesEndlessMode` | up to 100 published courses with a recorded body size and matching difficulty, excluding the caller’s uploads. An empty pool returns no courses |
 | 115 `GetEndlessModePlayInfo` | returns a versioned structure with empty collections because no saved runs are available |
@@ -49,7 +53,13 @@ Course World formats the nine characters received in `CourseInfo` itself. On the
 
 Large secure responses for this title use ordered PRUDPLite DATA fragments of up to 1024 bytes. Each fragment has its own sequence number. The final fragment has ID zero. This also applies to the signed thumbnail URLs in course search results.
 
-The saved-run and notification reply shapes are inferred. Method 152 treats its payload as opaque and uses the server clock. Endless selection uses the stored difficulty, which defaults to Easy on uploads without a measured difficulty. Continuation and scores are unverified.
+### Endless Challenge
+
+The title reads Utility integer settings at login. Index 0, key 0 set to 1 enables course selection. Returning an empty table causes New Game to report that the service is inactive. The menu uses two difficulty maps. Active course replies carry a versioned life count (u8) and clear count (u32). Starting the same course again without a skip or clear consumes one life. An empty acknowledgement on start fails as the level loads.
+
+Runs are unranked and connection-local. Progress cannot be resumed after quitting or disconnecting. The regular single-course report records the play independently, so the Endless clear message never increments course totals a second time.
+
+The saved-run and notification reply shapes are inferred. Method 152 treats its payload as opaque and uses the server clock. Endless selection uses the stored difficulty, which defaults to Easy on uploads without a measured difficulty. An empty pool cannot start a playable run.
 
 ## Inferred, not console-measured
 
@@ -69,7 +79,7 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
 
 ## Single-course results
 
-Version 3.0.3 sends a 51-byte version 1 report. A clear has a positive time in milliseconds and a set clear flag. An exit has a cleared flag of zero and an all-ones time. Both course IDs must match. The server takes the player ID from the authenticated connection and ignores the remaining play metadata. These are client-reported times. Repeating an RMC call on the same connection cannot increment totals twice. The game supplies no confirmed cross-session retry identifier. Own uploads and unpublished courses do not earn records. Earlier plays cannot be reconstructed.
+Version 3.0.3 sends a 51-byte version 1 report. A clear has a positive time in milliseconds and a set clear flag. An exit has a cleared flag of zero and an all-ones time. A nonzero course ID in the optional position must match the played course. The server takes the player ID from the authenticated connection and ignores the remaining play metadata. These are client-reported times. Repeating an RMC call on the same connection cannot increment totals twice. The game supplies no confirmed cross-session retry identifier. Own uploads and unpublished courses do not earn records. Earlier plays cannot be reconstructed.
 
 ## Configuration
 
@@ -117,10 +127,8 @@ remain private. First clear and fastest time are selected from successful
 sessions, with the earliest committed run winning a tie. Account erasure
 removes the player's result and vote rows and retains anonymous totals.
 
-These are storage semantics pending client verification. No protocol handler
-writes these rows yet. Before wiring a handler, confirm the event boundaries,
-time units, stable retry identifier, vote encoding and replay association with
-controlled client actions. A body URL request alone cannot establish gameplay.
+Method 96 writes play results. A body download alone never counts as a play.
+Votes and replay association still need separate verification.
 
 ## Private Library lookup
 
