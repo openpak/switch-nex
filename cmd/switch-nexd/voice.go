@@ -97,3 +97,43 @@ func (v *voiceIndex) gathering(w http.ResponseWriter, r *http.Request) {
 	}
 	http.Error(w, "not in a gathering", http.StatusNotFound)
 }
+
+// lobbies exposes only the counts and verified identities needed by the
+// website. No console identifiers, invite material or connection metadata.
+func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !v.ids.enabled() || v.ids.key == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Key")), []byte(v.ids.key)) != 1 {
+		http.Error(w, "unauthorized", 401)
+		return
+	}
+	v.mu.Lock()
+	envs := append([]*protocols.Env(nil), v.envs...)
+	v.mu.Unlock()
+	type room struct {
+		Capacity uint16   `json:"capacity"`
+		Players  []string `json:"players"`
+	}
+	games := map[string][]room{}
+	for _, env := range envs {
+		switch env.Name {
+		case "mario-kart-8-deluxe", "splatoon-2", "arms":
+		default:
+			continue
+		}
+		games[env.Name] = []room{}
+		for _, g := range env.PublicLobbies() {
+			row := room{Capacity: g.Capacity}
+			for _, pid := range g.Participants {
+				value, _ := v.ids.members.Load(pid)
+				who, _ := value.(member)
+				row.Players = append(row.Players, who.AccountID)
+			}
+			games[env.Name] = append(games[env.Name], row)
+			if len(games[env.Name]) == 100 {
+				break
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(games)
+}

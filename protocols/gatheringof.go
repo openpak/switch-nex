@@ -8,6 +8,7 @@ package protocols
 // GatheringView is a copy of one live gathering's identity and members, safe
 // to hold after the title's lock is released.
 type GatheringView struct {
+	Capacity     uint16
 	GID          uint32
 	Participants []uint64
 }

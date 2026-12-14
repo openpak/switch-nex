@@ -126,3 +126,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 - Super Mario Odyssey balloon DataStore methods 0x2F-0x35 (openpak/prds#115).
 - Splatoon 2 Splatfest GetEventMatchResult and methods 0x18/0x1A (openpak/prds#116).
 - Mario Kart 8 Deluxe object bodies need the S3 store configured; without it the body endpoint answers 501.
+
+## Community lobby directory
+
+The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. Mario Kart 8 Deluxe, Splatoon 2 and ARMS expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. It carries no join material, console IDs or nicknames.
