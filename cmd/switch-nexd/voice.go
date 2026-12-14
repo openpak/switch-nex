@@ -115,9 +115,7 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	}
 	games := map[string][]room{}
 	for _, env := range envs {
-		switch env.Name {
-		case "mario-kart-8-deluxe", "splatoon-2", "arms":
-		default:
+		if env.Name == "" {
 			continue
 		}
 		games[env.Name] = []room{}

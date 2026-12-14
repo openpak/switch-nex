@@ -3,7 +3,7 @@ package protocols
 import "testing"
 
 func TestPublicLobbies(t *testing.T) {
-	e := NewEnv("mario-kart-8-deluxe", "127.0.0.1", 22150)
+	e := NewEnv("new-game", "127.0.0.1", 22150)
 	e.Match = NewMatchmakingStore()
 	e.ForceOpenParticipation = true
 	for _, pid := range []uint64{1, 2} {

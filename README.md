@@ -129,4 +129,4 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 
 ## Community lobby directory
 
-The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. Mario Kart 8 Deluxe, Splatoon 2 and ARMS expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. It carries no join material, console IDs or nicknames.
+The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. It carries no join material, console IDs or nicknames.
