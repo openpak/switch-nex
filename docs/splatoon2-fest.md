@@ -28,6 +28,19 @@ scores add up. State is in memory (`protocols/splatoon2_fest.go`), reset on rest
 All of this is gated on the title name `splatoon-2`: the same method ids mean other things on other
 titles (0x12 GetCompetitionInfo, 0x13 SubmitTime).
 
+## Read-only HTTP tally (`GET /api/v1/fests.json`)
+
+When running as `splatoon-2`, the health listener (`:22322`) also serves a read-only JSON
+view of all recorded Splatfest tallies for Pakka and companion dashboards:
+
+```json
+{"game":"s2","fests":[{"id":9,"participants":1,"team_participants":[0,1,0],"team_scores":[0,500,0],"leader":1}]}
+```
+
+`leader` is the 0-based winning team index when strictly leading with non-zero score, else `null`.
+Scheduling/publishing a new Splatoon 2 Splatfest through Pakka stays unsupported until a
+native `fesdata/` BCAT pack generator exists.
+
 ## What a capture must show (the gaps)
 
 1. 0x19 GetEventMatchResult: request body (expect an event id and maybe a tag/region) and what the

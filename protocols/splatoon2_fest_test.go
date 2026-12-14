@@ -55,4 +55,28 @@ func TestSplatoon2Festival(t *testing.T) {
 	if _, ok := call(0x19, nil); ok {
 		t.Fatal("GetEventMatchResult must stay unhandled")
 	}
+
+	// FestivalViews sorts newest first, tracks leader, and clears leader on ties.
+	if views := env.FestivalViews(); len(views) != 1 || views[0].ID != 9 || views[0].Leader == nil || *views[0].Leader != 1 || views[0].Participants != 1 {
+		t.Fatalf("views: %+v", views)
+	}
+	tie := rmc.NewWriter()
+	tie.StructOf(0, func(w *rmc.Writer) {
+		w.U64(1)
+		w.U8(0)
+		w.U32(9)
+		w.U8(0)
+		w.U32(500)
+		w.U32(0)
+		w.U32(0)
+		w.QBuffer(nil)
+	})
+	call(methodRankingS2UploadFestivalScore, tie.Bytes())
+	other := rmc.NewWriter()
+	other.StructOf(0, func(w *rmc.Writer) { w.U32(12); w.U8(2) })
+	call(methodRankingS2UploadFestivalVote, other.Bytes())
+	views := env.FestivalViews()
+	if len(views) != 2 || views[0].ID != 12 || views[0].Leader != nil || views[1].ID != 9 || views[1].Leader != nil {
+		t.Fatalf("sorted/tie views: %+v", views)
+	}
 }

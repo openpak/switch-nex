@@ -1563,15 +1563,28 @@ func serveHealth(addr string, s *service, voice *voiceIndex) {
 		log.Printf("[%s] healthz listen %s: %v", s.env.Name, addr, err)
 		return
 	}
+	srv := &http.Server{Handler: s.healthMux(voice), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+}
+
+func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /internal/network", s.networkStats)
+	if s.env.Name == "splatoon-2" {
+		mux.HandleFunc("GET /api/v1/fests.json", s.splatoon2Fests)
+	}
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)
 	}
 	s.erase.register(mux)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	return mux
+}
+
+func (s *service) splatoon2Fests(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "fests": s.env.FestivalViews()})
 }
 
 // handleAuthRMC answers the auth-connection RMCs: TicketGranting 0x0A methods

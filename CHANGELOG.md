@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.20.0 - 2026-12-14
+
+- Expose read-only `GET /api/v1/fests.json` on the `splatoon-2` health listener (`:22322`) so Pakka can monitor recorded Splatoon 2 Splatfest votes, team scores, and current leader (`openpak/prds#268`).
+
 ## v0.16.0 - 2026-12-13
 
 - Add optional [MK8D play groups](docs/mk8d-rankings.md#optional-private-and-modded-play-groups)

@@ -31,6 +31,7 @@ package protocols
 import (
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 
 	emit "github.com/openpak/rewards-emit"
@@ -39,6 +40,52 @@ import (
 	"github.com/openpak/switch-nex/redact"
 	"github.com/openpak/switch-nex/rmc"
 )
+
+// FestivalView is the read-only JSON summary of one recorded Splatoon 2 Splatfest.
+type FestivalView struct {
+	ID               uint32             `json:"id"`
+	Participants     uint32             `json:"participants"`
+	TeamParticipants [fest2Teams]uint32 `json:"team_participants"`
+	TeamScores       [fest2Teams]uint64 `json:"team_scores"`
+	Leader           *int               `json:"leader"`
+}
+
+// FestivalViews returns all recorded Splatoon 2 Splatfest tallies, newest ID first.
+func (e *Env) FestivalViews() []FestivalView {
+	e.hydrate()
+	st := &e.festivals
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := make([]FestivalView, 0, len(st.fests))
+	for id, t := range st.fests {
+		v := FestivalView{ID: id, TeamScores: t.scores}
+		for _, team := range t.votes {
+			if team < fest2Teams {
+				v.TeamParticipants[team]++
+				v.Participants++
+			}
+		}
+		var bestScore uint64
+		bestIdx := -1
+		tied := false
+		for i, sc := range v.TeamScores {
+			if sc > bestScore {
+				bestScore = sc
+				bestIdx = i
+				tied = false
+			} else if sc > 0 && sc == bestScore {
+				tied = true
+			}
+		}
+		if bestScore > 0 && !tied && bestIdx >= 0 {
+			idx := bestIdx
+			v.Leader = &idx
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out
+}
 
 const (
 	methodRankingS2GetFestivalResult   uint32 = 0x12
