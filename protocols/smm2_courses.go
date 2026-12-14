@@ -94,6 +94,7 @@ type SMM2Maker struct {
 type SMM2Backend interface {
 	History(ctx context.Context, kind SMM2History, pid uint64, offset, limit int) ([]SMM2Course, error)
 	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
+	TouchUser(ctx context.Context, pid uint64) error
 	PutUser(ctx context.Context, pid uint64, u *SMM2UserRecord) error
 	GetUser(ctx context.Context, pid uint64) (*SMM2UserRecord, bool, error)
 	// NewCourse allocates a data id and stores a pending course.

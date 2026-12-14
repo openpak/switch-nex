@@ -81,6 +81,13 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 // Close releases the pool.
 func (s *Store) Close() { s.pool.Close() }
 
+// TouchUser records activity without replacing a profile or creating a maker
+// before the player has completed registration.
+func (s *Store) TouchUser(ctx context.Context, pid uint64) error {
+	_, err := s.pool.Exec(ctx, "UPDATE smm2.users SET updated=now() WHERE pid=$1", int64(pid))
+	return err
+}
+
 func (s *Store) PutUser(ctx context.Context, pid uint64, u *protocols.SMM2UserRecord) error {
 	cl := []int32{int32(u.Clothes[0]), int32(u.Clothes[1]), int32(u.Clothes[2]), int32(u.Clothes[3])}
 	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.users (pid, name, clothes, mii, region, country, device, code)

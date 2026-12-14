@@ -13,14 +13,23 @@ import (
 )
 
 type memBackend struct {
-	mu      sync.Mutex
-	users   map[uint64]*smm2User
-	courses map[uint64]*SMM2Course
-	next    uint64
+	mu       sync.Mutex
+	users    map[uint64]*smm2User
+	courses  map[uint64]*SMM2Course
+	next     uint64
+	touched  uint64
+	touchErr error
 }
 
 func newMem() *memBackend {
 	return &memBackend{users: map[uint64]*smm2User{}, courses: map[uint64]*SMM2Course{}, next: 1000000}
+}
+
+func (m *memBackend) TouchUser(_ context.Context, pid uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.touched = pid
+	return m.touchErr
 }
 
 func (m *memBackend) PutUser(_ context.Context, pid uint64, u *smm2User) error {
@@ -573,4 +582,32 @@ func TestSMM2GetUserOrCourse(t *testing.T) {
 		mem.courses[id].Status = status
 		reject(param(SMM2CourseCode(id)), rmc.ResultDataStoreNotFound)
 	}
+}
+
+func TestSMM2HubNotificationsAndLogin(t *testing.T) {
+	env, store := smm2Env(), newMem()
+	env.SMM2 = store
+	call := func(method uint32, req []byte, want string, code uint32) {
+		t.Helper()
+		ok, body, got := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, method, req)))
+		if ok != (code == 0) || got != code || fmt.Sprintf("%x", body) != want {
+			t.Fatalf("method %#x: ok=%v body=%x code=%#x", method, ok, body, got)
+		}
+	}
+	call(0x7D, nil, "00000000", 0)
+	call(0x7D, []byte{1}, "", rmc.ResultInvalidArgument)
+	login := []byte{0, 4, 0, 0, 0, 99, 0, 0, 0}
+	call(0x98, login[:8], "", rmc.ResultInvalidArgument)
+	call(0x98, append(login, 0), "", rmc.ResultInvalidArgument)
+	if store.touched != 0 {
+		t.Fatal("invalid request changed activity")
+	}
+	call(0x98, login, "", 0)
+	if store.touched != 77 {
+		t.Fatalf("updated pid %d", store.touched)
+	}
+	store.touchErr = fmt.Errorf("offline")
+	call(0x98, login, "", rmc.ResultSystemError)
+	env.SMM2 = nil
+	call(0x98, login, "", 0)
 }

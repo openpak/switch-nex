@@ -84,6 +84,28 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 	}
 	r := rmc.NewReader(msg.Body)
 	switch msg.MethodID {
+	case 0x7D: // GetNewNotification: no pending Course World notifications.
+		if r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		w := rmc.NewWriter()
+		w.EmptyList()
+		return success(msg, w.Bytes()), true
+
+	case 0x98: // UpdateLastLoginInfo: the 3.0.3 request carries nine opaque bytes.
+		// Never use client-supplied data to identify a maker or set the clock.
+		if r.Remaining() != 9 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if env.SMM2 != nil {
+			ctx, cancel := ctxDB()
+			defer cancel()
+			if err := env.SMM2.TouchUser(ctx, c.PID); err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		}
+		return success(msg, nil), true
+
 	case 0x19: // PrepareGetObject: no objects stored, so nothing to fetch
 		return errorResp(msg, rmc.ResultDataStoreNotFound), true
 
