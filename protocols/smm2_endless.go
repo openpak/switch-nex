@@ -75,7 +75,8 @@ func smm2Endless(ctx context.Context, env *Env, c *prudplite.Connection, msg *rm
 			return invalid()
 		}
 		w := rmc.NewWriter()
-		w.Struct(0, make([]byte, 16))
+		// Method 116 is a bare rank. A v0 header with length 16 displays as 4096.
+		w.U32(0)
 		return success(msg, w.Bytes())
 	}
 	v, p, err := r.Struct()

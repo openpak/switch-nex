@@ -39,7 +39,7 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 104 `PostRatingInfo` | accepts the report sent when skipping after a retry. It does not infer a vote |
 | 108 `GetEndlessModeStatus` | supplies the initial lives for each difficulty |
 | 110–114 | checks the course on start, tracks clears and skips on the connection, and releases the unranked run on quit or game over |
-| 116 `GetEndlessModeRank` | returns an unranked response |
+| 116 `GetEndlessModeRank` | returns a bare u32 zero for an unranked run. The game interprets the first four bytes as the rank |
 | 109 `InitEndlessMode` | accepts one of the four difficulties for an unranked start. No durable run or high score is created |
 | 79 `SearchCoursesEndlessMode` | up to 100 published courses with a recorded body size and matching difficulty, excluding the caller’s uploads. An empty pool returns no courses |
 | 115 `GetEndlessModePlayInfo` | returns a versioned structure with empty collections because no saved runs are available |

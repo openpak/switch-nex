@@ -806,7 +806,9 @@ func TestSMM2EndlessRun(t *testing.T) {
 	if run := e.smm2.runs[c]; run.score != 1 || run.course != 0 {
 		t.Fatal(run)
 	}
-	send(116, "00", true)
+	if rank := send(116, "00", true); string(rank) != "\x00\x00\x00\x00" {
+		t.Fatalf("unranked reply %x", rank)
+	}
 	send(116, "04", false)
 	send(113, init, true)
 	if len(e.smm2.runs) != 0 {
