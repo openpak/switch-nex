@@ -98,8 +98,10 @@ const (
 )
 
 type festTally struct {
-	votes  map[uint64]uint8 // pid -> team voted for (one vote per player)
-	scores [fest2Teams]uint64
+	votes      map[uint64]uint8  // pid -> team voted for (one vote per player)
+	scoreTeams map[uint64]uint8  // pid -> latest team from score upload
+	matches    map[uint64]uint64 // pid -> number of accepted score uploads
+	scores     [fest2Teams]uint64
 }
 
 type festivalStore struct {
@@ -194,7 +196,7 @@ func rankingSplatoon2(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (r
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		_, e0 := in.U64()
+		uniq, e0 := in.U64()
 		_, e1 := in.U8()
 		id, e2 := in.U32()
 		team, e3 := in.U8()
@@ -203,17 +205,46 @@ func rankingSplatoon2(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (r
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
 		var sums [fest2Teams]uint64
+		var matchNum uint64
 		st.mu.Lock()
 		if t := st.tally(id, true); t != nil {
 			t.scores[team] += uint64(score)
 			sums = t.scores
+			if c.PID != 0 {
+				if t.scoreTeams == nil {
+					t.scoreTeams = map[uint64]uint8{}
+				}
+				if t.matches == nil {
+					t.matches = map[uint64]uint64{}
+				}
+				t.scoreTeams[c.PID] = team
+				t.matches[c.PID]++
+				matchNum = t.matches[c.PID]
+			}
 		}
 		st.mu.Unlock()
 		env.keepFestSum(id, sums)
 		keepFestivalScore(env, c.PID, id, score)
-		// One Splatfest joined per (festival, player); the distinct key is the festival id.
-		env.Rewards.Event(emit.Event{ID: fmt.Sprintf("s2:fest:%d:%d", id, c.PID), Metric: "splatfests_joined",
-			Player: &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", c.PID)}, Keys: []string{fmt.Sprint(id)}})
+		// One Splatfest joined per (festival, player); the distinct key is namespaced s2:<id>.
+		if env.Rewards != nil && c.PID != 0 {
+			who := &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", c.PID)}
+			env.Rewards.Event(emit.Event{
+				ID:     fmt.Sprintf("s2:fest:%d:%d", id, c.PID),
+				Metric: "splatfests_joined",
+				Player: who,
+				Keys:   []string{fmt.Sprintf("s2:%d", id)},
+			})
+			matchEventID := fmt.Sprintf("s2:fest:%d:%d:match:%d", id, c.PID, uniq)
+			if uniq == 0 {
+				matchEventID = fmt.Sprintf("s2:fest:%d:%d:match:n%d", id, c.PID, matchNum)
+			}
+			env.Rewards.Event(emit.Event{
+				ID:     matchEventID,
+				Metric: "splatfest_matches.s2",
+				Player: who,
+				Delta:  1,
+			})
+		}
 		log.Printf("[%s] ranking: pid=%s festival %d score team=%d +%d", env.Name, redact.Tag(c.PID), id, team, score)
 		return success(msg, nil), true
 

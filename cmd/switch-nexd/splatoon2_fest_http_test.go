@@ -8,10 +8,13 @@ import (
 	"testing"
 
 	"github.com/openpak/switch-nex/protocols"
+	"github.com/openpak/switch-nex/prudplite"
+	"github.com/openpak/switch-nex/rmc"
 )
 
 func TestSplatoon2FestsEndpoint(t *testing.T) {
-	s2 := &service{env: protocols.NewEnv("splatoon-2", "127.0.0.1", 22320)}
+	s2 := &service{env: protocols.NewEnv("splatoon-2", "127.0.0.1", 22320), ids: &identity{key: "secret"}}
+	s2.env.Ranking = true
 	rec := httptest.NewRecorder()
 	s2.healthMux(nil).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/fests.json", nil))
 	if rec.Code != http.StatusOK {
@@ -26,6 +29,56 @@ func TestSplatoon2FestsEndpoint(t *testing.T) {
 	}
 	if body.Game != "s2" || len(body.Fests) != 0 {
 		t.Fatalf("unexpected body: %+v", body)
+	}
+
+	// Internal participants endpoint: auth + validation + payload.
+	noKeySvc := &service{env: protocols.NewEnv("splatoon-2", "127.0.0.1", 22320)}
+	recNoKey := httptest.NewRecorder()
+	noKeySvc.healthMux(nil).ServeHTTP(recNoKey, httptest.NewRequest("GET", "/internal/v1/fests/9/participants", nil))
+	if recNoKey.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing key: want 503, got %d", recNoKey.Code)
+	}
+
+	mux := s2.healthMux(nil)
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest("GET", "/internal/v1/fests/9/participants", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("missing header: want 401, got %d", recUnauth.Code)
+	}
+
+	badReq := httptest.NewRequest("GET", "/internal/v1/fests/notanumber/participants", nil)
+	badReq.Header.Set("X-Internal-Key", "secret")
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, badReq)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: want 400, got %d", recBad.Code)
+	}
+
+	w := rmc.NewWriter()
+	w.StructOf(0, func(w *rmc.Writer) { w.U32(9); w.U8(1) })
+	protocols.Dispatch(s2.env, &prudplite.Connection{PID: 0xab}, &rmc.RMCMessage{Protocol: 0x70, MethodID: 0x13, Body: w.Bytes()})
+
+	okReq := httptest.NewRequest("GET", "/internal/v1/fests/9/participants", nil)
+	okReq.Header.Set("X-Internal-Key", "secret")
+	recOK := httptest.NewRecorder()
+	mux.ServeHTTP(recOK, okReq)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("participants: want 200, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+	if recOK.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("cache-control: %q", recOK.Header().Get("Cache-Control"))
+	}
+	var pbody struct {
+		Game         string                          `json:"game"`
+		FestID       uint32                          `json:"fest_id"`
+		Namespace    string                          `json:"namespace"`
+		Participants []protocols.FestivalParticipant `json:"participants"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &pbody); err != nil {
+		t.Fatal(err)
+	}
+	if pbody.Game != "s2" || pbody.FestID != 9 || pbody.Namespace != "switch" || len(pbody.Participants) != 1 || pbody.Participants[0].Subject != "00000000000000ab" {
+		t.Fatalf("unexpected participants body: %+v", pbody)
 	}
 
 	other := &service{env: protocols.NewEnv("mario-kart-8-deluxe", "127.0.0.1", 22150)}

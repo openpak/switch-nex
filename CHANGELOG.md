@@ -8,6 +8,12 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.22.0 - 2026-12-14
+
+- Splatoon 2 Splatfest Rewards & participant export (`protocols/splatoon2_fest.go`, `cmd/switch-nexd/`):
+  - Namespace `splatfests_joined` distinct keys as `s2:<id>` and emit `splatfest_matches.s2` on `UploadFestivalScore` (`0x70/0x14`), keyed by match `uniqueId` when nonzero.
+  - Track per-player Splatfest match counts and mount `GET /internal/v1/fests/{id}/participants` (`NX_INTERNAL_KEY`, `Cache-Control: no-store`) on the `splatoon-2` health listener for Pakka Rewards badge grants.
+
 ## v0.20.0 - 2026-12-14
 
 - Expose read-only `GET /api/v1/fests.json` on the `splatoon-2` health listener (`:22322`) so Pakka can monitor recorded Splatoon 2 Splatfest votes, team scores, and current leader (`openpak/prds#268`).

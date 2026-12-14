@@ -181,16 +181,24 @@ func TestSplatfestScoreEmitsAndPersists(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	evs := sink.events()
-	keys := map[string]bool{}
+	joinedKeys := map[string]bool{}
+	matchKeys := map[string]bool{}
 	for _, ev := range evs {
-		if ev["metric"] != "splatfests_joined" || ev["identity"].(map[string]any)["namespace"] != "switch" {
+		if ev["identity"].(map[string]any)["namespace"] != "switch" {
 			t.Fatalf("%v", ev)
 		}
-		keys[ev["event_id"].(string)] = true
+		switch ev["metric"] {
+		case "splatfests_joined":
+			joinedKeys[ev["event_id"].(string)] = true
+		case "splatfest_matches.s2":
+			matchKeys[ev["event_id"].(string)] = true
+		default:
+			t.Fatalf("unexpected metric %v", ev)
+		}
 	}
-	// every upload carries the same event id for a (festival, player): rewards dedupes them
-	if len(keys) != 3 {
-		t.Fatalf("event ids %v", keys)
+	// every upload carries the same event id for a (festival, player) join and per uniqueId match: rewards dedupes them
+	if len(joinedKeys) != 3 || len(matchKeys) != 3 {
+		t.Fatalf("event ids joined=%v match=%v", joinedKeys, matchKeys)
 	}
 }
 

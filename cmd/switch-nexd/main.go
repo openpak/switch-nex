@@ -1573,6 +1573,7 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	mux.HandleFunc("GET /internal/network", s.networkStats)
 	if s.env.Name == "splatoon-2" {
 		mux.HandleFunc("GET /api/v1/fests.json", s.splatoon2Fests)
+		mux.HandleFunc("GET /internal/v1/fests/{id}/participants", s.splatoon2FestParticipants)
 	}
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)

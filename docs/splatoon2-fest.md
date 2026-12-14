@@ -38,8 +38,23 @@ view of all recorded Splatfest tallies for Pakka and companion dashboards:
 ```
 
 `leader` is the 0-based winning team index when strictly leading with non-zero score, else `null`.
-Scheduling/publishing a new Splatoon 2 Splatfest through Pakka stays unsupported until a
-native `fesdata/` BCAT pack generator exists.
+Scheduling/publishing a new Splatoon 2 Splatfest (`fesdata/Festival.byaml` BCAT pack + reload) lives in `openpak/news` (`bcatserve`) and is driven by Pakka.
+
+## Rewards & participant export
+
+On accepted `UploadFestivalScore` (`0x70/0x14`), the server emits two OpenPak Rewards events for `namespace: "switch"`, `subject: "%016x"` PID:
+- `splatfests_joined` (`event_id` `s2:fest:<id>:<pid>`, key `s2:<id>`, distinct count per festival)
+- `splatfest_matches.s2` (`event_id` `s2:fest:<id>:<pid>:match:<uniqueId>`, or sequential fallback when `uniqueId == 0`, delta `1`)
+
+When running as `splatoon-2`, the health listener also serves:
+
+```
+GET /internal/v1/fests/{id}/participants
+X-Internal-Key: <NX_INTERNAL_KEY>
+-> 200 {"game":"s2","fest_id":9,"namespace":"switch","participants":[{"subject":"0000000000000007","team":1,"matches":1,"voted":true}]}
+```
+
+Answers `Cache-Control: no-store`, `503` when `NX_INTERNAL_KEY` is unset, `401` on bad/missing key, and `400` on invalid festival id.
 
 ## What a capture must show (the gaps)
 
