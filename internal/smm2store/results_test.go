@@ -84,7 +84,7 @@ func TestCourseResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := got[id]; c.Plays != 4 || c.Attempts != 5 || c.Clears != 3 || c.Stars != 1 {
+	if c := got[id]; c.FirstClear != 88 || c.Fastest != 99 || c.RecordMS != 6500 || c.Plays != 4 || c.Attempts != 5 || c.Clears != 3 || c.Stars != 1 {
 		t.Fatalf("totals %+v", c)
 	}
 	check := func(want Records) {

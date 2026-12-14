@@ -2,6 +2,7 @@ package protocols
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ type memBackend struct {
 	next     uint64
 	touched  uint64
 	touchErr error
+	result   SMM2Result
 }
 
 func newMem() *memBackend {
@@ -628,7 +630,7 @@ func TestSMM2PlayRequests(t *testing.T) {
 		{61, w.Bytes(), "001a0000007b00000000000000" + strings.Repeat("00", 18)},
 		{134, []byte{2}, "000800000000000000100e0000"},
 		{134, []byte{3}, "000800000000000000100e0000"},
-		{96, make([]byte, 51), ""},
+
 		{103, make([]byte, 8), "00000000"},
 	} {
 		got := call(t, e, 88, test.method, test.req)
@@ -688,5 +690,40 @@ func TestSMM2EndlessSelection(t *testing.T) {
 				t.Fatalf("method %d: %#x", method, code)
 			}
 		}
+	}
+}
+
+func (m *memBackend) RecordResult(_ context.Context, r SMM2Result) (bool, error) {
+	m.result = r
+	return true, nil
+}
+
+func TestSMM2SinglePlay(t *testing.T) {
+	e, mem, _ := courseEnv()
+	b, _ := hex.DecodeString("012e0000007b0000000000000002000000d914000001000d0000007b000000000000008e005100000100000500000001010000")
+	call(t, e, 88, 96, b)
+	got := mem.result
+	if got.Player != 88 || got.Course != 123 || got.Attempts != 2 || got.ClearMS != 5337 || got.Key == [32]byte{} {
+		t.Fatal(got)
+	}
+	call(t, e, 88, 96, b)
+	if mem.result != got {
+		t.Fatal("unstable retry key")
+	}
+	for _, i := range []int{0, 1, 5, 13, 21, 22, 27} {
+		b[i] ^= 2
+		_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 96, b)))
+		if code != rmc.ResultInvalidArgument {
+			t.Errorf("accepted invalid field at %d", i)
+		}
+		b[i] ^= 2
+	}
+	for i := 17; i < 21; i++ {
+		b[i] = 255
+	}
+	b[21] = 0
+	call(t, e, 88, 96, b)
+	if mem.result.ClearMS != 0 {
+		t.Fatal("exit counted as clear")
 	}
 }

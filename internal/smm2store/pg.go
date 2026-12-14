@@ -171,21 +171,25 @@ WHERE data_id=$1 AND owner=$2 AND status<>2`, int64(dataID), int64(owner))
 
 const courseCols = `c.data_id, c.owner, c.name, c.description, c.style, c.theme, c.difficulty, c.tag1, c.tag2,
 c.clear_condition, c.clear_magnitude, c.status, c.created, c.updated, c.plays, c.clears, c.attempts, c.stars,
-c.body_size, COALESCE((SELECT jsonb_object_agg(r.typ::text, r.size) FROM smm2.relations r WHERE r.data_id=c.data_id), '{}'::jsonb)`
+c.body_size, COALESCE((SELECT jsonb_object_agg(r.typ::text, r.size) FROM smm2.relations r WHERE r.data_id=c.data_id), '{}'::jsonb),
+COALESCE((SELECT player FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY seq LIMIT 1),0),
+COALESCE((SELECT player FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY clear_ms,seq LIMIT 1),0),
+COALESCE((SELECT min(clear_ms) FROM smm2.results WHERE course=c.data_id AND clear_ms>0),0)`
 
 func scanCourse(row pgx.Row) (protocols.SMM2Course, error) {
 	var (
-		c                                 protocols.SMM2Course
-		id, owner, cc, pl, cl, at, st, bs int64
-		sty, th, di, t1, t2, status, mag  int32
-		created, updated                  time.Time
-		rel                               map[string]int64
+		c                                              protocols.SMM2Course
+		id, owner, cc, pl, cl, at, st, bs, first, best int64
+		sty, th, di, t1, t2, status, mag               int32
+		created, updated                               time.Time
+		rel                                            map[string]int64
 	)
 	err := row.Scan(&id, &owner, &c.Name, &c.Description, &sty, &th, &di, &t1, &t2, &cc, &mag, &status,
-		&created, &updated, &pl, &cl, &at, &st, &bs, &rel)
+		&created, &updated, &pl, &cl, &at, &st, &bs, &rel, &first, &best, &c.RecordMS)
 	if err != nil {
 		return c, err
 	}
+	c.FirstClear, c.Fastest = uint64(first), uint64(best)
 	c.DataID, c.Owner = uint64(id), uint64(owner)
 	c.Style, c.Theme, c.Difficulty, c.Tag1, c.Tag2 = uint8(sty), uint8(th), uint8(di), uint8(t1), uint8(t2)
 	c.ClearCondition, c.ClearMagnitude, c.Status = uint32(cc), uint16(mag), int(status)

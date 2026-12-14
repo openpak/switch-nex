@@ -48,26 +48,28 @@ const (
 
 // SMM2Course is one uploaded course as the store keeps it.
 type SMM2Course struct {
-	DataID         uint64
-	Owner          uint64
-	Name           string
-	Description    string
-	Style          uint8
-	Theme          uint8
-	Difficulty     uint8
-	Tag1, Tag2     uint8
-	ClearCondition uint32
-	ClearMagnitude uint16
-	Status         int
-	Created        time.Time
-	Updated        time.Time
-	Plays          uint32
-	Clears         uint32
-	Attempts       uint32
-	Stars          uint32 // hearts
-	BodySize       uint32
-	Rel            map[uint8]uint32 // relation type -> uploaded size
-	Raw            []byte           // PreparePostCourseParam as received
+	DataID              uint64
+	Owner               uint64
+	Name                string
+	Description         string
+	Style               uint8
+	Theme               uint8
+	Difficulty          uint8
+	Tag1, Tag2          uint8
+	ClearCondition      uint32
+	ClearMagnitude      uint16
+	Status              int
+	Created             time.Time
+	Updated             time.Time
+	FirstClear, Fastest uint64
+	RecordMS            uint32
+	Plays               uint32
+	Clears              uint32
+	Attempts            uint32
+	Stars               uint32 // hearts
+	BodySize            uint32
+	Rel                 map[uint8]uint32 // relation type -> uploaded size
+	Raw                 []byte           // PreparePostCourseParam as received
 }
 
 // SMM2Query selects courses for a search method.
@@ -94,6 +96,7 @@ type SMM2Maker struct {
 
 // SMM2Backend is the durable half of the SMM2 title.
 type SMM2Backend interface {
+	RecordResult(context.Context, SMM2Result) (bool, error)
 	History(ctx context.Context, kind SMM2History, pid uint64, offset, limit int) ([]SMM2Course, error)
 	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
 	TouchUser(ctx context.Context, pid uint64) error
@@ -308,12 +311,7 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		})
 		return success(msg, w.Bytes()), true
 	case 0x60: // PostPlayResult
-		// 3.0.3 reports a single play here at the goal. Acknowledge the
-		// report without treating unknown fields as authoritative scores.
-		if len(msg.Body) != 51 {
-			return errorResp(msg, rmc.ResultInvalidArgument), true
-		}
-		return success(msg, nil), true
+		return smm2PostResult(ctx, env.SMM2, c, msg), true
 	case 0x67: // GetDeathPositions: no per-course death markers collected.
 		if r.Remaining() != 8 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
@@ -653,9 +651,9 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course) {
 		u8u32Map(w, cr.Stars, 0, 0)         // ratings: 0 hearts
 		u8u32Map(w, 0)                      // unknown
 		w.StructOf(0, func(w *rmc.Writer) { // time stats
-			w.U64(0)
-			w.U64(0)
-			w.U32(0)
+			w.U64(cr.FirstClear)
+			w.U64(cr.Fastest)
+			w.U32(cr.RecordMS)
 			w.U32(0)
 		})
 		u8u32Map(w, 0) // comment stats: 0 comments

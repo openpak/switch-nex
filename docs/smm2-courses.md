@@ -33,7 +33,7 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
 | 61 `CanPostRatingAndComment` | returns both permissions disabled while submitting ratings and comments is unavailable |
-| 96 `PostPlayResult` | acknowledges the 51-byte single-course report observed at the goal. It does not award a clear or update times |
+| 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result. An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
 | 109 `InitEndlessMode` | accepts one of the four difficulties for an unranked start. No durable run or high score is created |
@@ -65,7 +65,11 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
   has a zero ID and blank code. Confirm the client accepts that convention,
   both option masks and DataStore::NotFound with two independent profiles.
   Test a published course, maker, unknown code and deleted test upload.
-* The game does not yet populate heart, play or clear counts. Next: rating and play-result reporting, comments, bookmarks.
+* Ratings, comments and bookmarks are still unavailable.
+
+## Single-course results
+
+Version 3.0.3 sends a 51-byte version 1 report. A clear has a positive time in milliseconds and a set clear flag. An exit has a cleared flag of zero and an all-ones time. Both course IDs must match. The server takes the player ID from the authenticated connection and ignores the remaining play metadata. These are client-reported times. Repeating an RMC call on the same connection cannot increment totals twice. The game supplies no confirmed cross-session retry identifier. Own uploads and unpublished courses do not earn records. Earlier plays cannot be reconstructed.
 
 ## Configuration
 

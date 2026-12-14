@@ -11,12 +11,7 @@ import (
 // A result describes one finished play session, not a download. The caller
 // supplies the authenticated PID and a stable, opaque retry key. Never store
 // client tokens or raw request bodies as retry keys.
-type Result struct {
-	Course, Player uint64
-	Key            [32]byte
-	Attempts       uint32
-	ClearMS        uint32 // zero for an unsuccessful run
-}
+type Result = protocols.SMM2Result
 
 const resultsSchema = `
 CREATE TABLE IF NOT EXISTS smm2.results (
@@ -40,7 +35,7 @@ CREATE TABLE IF NOT EXISTS smm2.votes (
 ALTER TABLE smm2.votes ADD COLUMN IF NOT EXISTS seq bigint GENERATED ALWAYS AS IDENTITY;
 CREATE INDEX IF NOT EXISTS smm2_player_votes ON smm2.votes(player,seq);`
 
-var ErrInvalidResult = errors.New("invalid or ineligible course result")
+var ErrInvalidResult = protocols.ErrInvalidSMM2Result
 
 // RecordResult serializes publication, deletion and first-clear order per course.
 // Retried events never increment totals. Different payloads cannot reuse a key.
