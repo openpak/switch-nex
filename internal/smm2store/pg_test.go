@@ -76,6 +76,14 @@ func TestStoreCourseLifecycleAndAPI(t *testing.T) {
 		t.Fatalf("stars sort: %+v", list)
 	}
 
+	easy := uint8(0)
+	for owner, want := range map[uint64]int{77: 0, 88: 2} {
+		got, total, err := s.Search(ctx, protocols.SMM2Query{EndlessDifficulty: &easy, ExcludeOwner: owner, Limit: 1})
+		if err != nil || total != want || len(got) != min(1, want) {
+			t.Fatalf("Endless owner=%d total=%d len=%d err=%v", owner, total, len(got), err)
+		}
+	}
+
 	api := &API{Store: s, Key: "k"}
 	srv := httptest.NewServer(api.Handler())
 	defer srv.Close()

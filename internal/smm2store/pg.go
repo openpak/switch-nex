@@ -234,6 +234,13 @@ func (s *Store) Search(ctx context.Context, q protocols.SMM2Query) ([]protocols.
 		args = append(args, v)
 		where = append(where, strings.ReplaceAll(cond, "?", "$"+itoa(len(args))))
 	}
+	if q.EndlessDifficulty != nil {
+		add("c.difficulty = ?", int16(*q.EndlessDifficulty))
+		where = append(where, "c.body_size > 0")
+	}
+	if q.ExcludeOwner != 0 {
+		add("c.owner <> ?", int64(q.ExcludeOwner))
+	}
 	if len(q.Owners) > 0 {
 		o := make([]int64, len(q.Owners))
 		for i, p := range q.Owners {
@@ -249,6 +256,9 @@ func (s *Store) Search(ctx context.Context, q protocols.SMM2Query) ([]protocols.
 	}
 	w := strings.Join(where, " AND ")
 	order := "c.created DESC, c.data_id DESC"
+	if q.EndlessDifficulty != nil {
+		order = "random()"
+	}
 	switch q.Sort {
 	case "stars":
 		order = "c.stars DESC, c.created DESC"

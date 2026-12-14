@@ -129,6 +129,9 @@ func (m *memBackend) Search(_ context.Context, q SMM2Query) ([]SMM2Course, int, 
 		if c.Status != SMM2Complete {
 			continue
 		}
+		if q.EndlessDifficulty != nil && (c.Difficulty != *q.EndlessDifficulty || c.BodySize == 0) || q.ExcludeOwner != 0 && c.Owner == q.ExcludeOwner {
+			continue
+		}
 		if len(q.Owners) > 0 {
 			hit := false
 			for _, o := range q.Owners {
@@ -636,6 +639,53 @@ func TestSMM2PlayRequests(t *testing.T) {
 			_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, test.method, bad)))
 			if code != rmc.ResultInvalidArgument {
 				t.Errorf("method %d accepted malformed request: %#x", test.method, code)
+			}
+		}
+	}
+}
+
+func TestSMM2EndlessSelection(t *testing.T) {
+	e, m, _ := courseEnv()
+	for i := 1; i <= 5; i++ {
+		m.courses[uint64(i)] = &SMM2Course{DataID: uint64(i), Owner: 77, Status: SMM2Complete, BodySize: 12}
+	}
+	m.courses[2].Owner = 88
+	m.courses[3].Status = SMM2Deleted
+	m.courses[4].BodySize = 0
+	m.courses[5].Difficulty = 1
+	for d := uint8(0); d < 4; d++ {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) { p.U8(d) })
+		call(t, e, 88, 109, w.Bytes())
+		for _, count := range []uint32{0, 1, 1000} {
+			w = rmc.NewWriter()
+			w.StructOf(0, func(p *rmc.Writer) { p.U32(0); p.U32(count); p.U8(d) })
+			r := rmc.NewReader(call(t, e, 88, 79, w.Bytes()))
+			n, err := r.ListHeader()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d < 2 && count != 0 {
+				if n != 1 {
+					t.Fatalf("difficulty %d: %d courses", d, n)
+				}
+				id, _, _, _, _ := readCourseInfo(t, r)
+				if id != []uint64{1, 5}[d] {
+					t.Fatalf("wrong course %d", id)
+				}
+			} else if n != 0 {
+				t.Fatal("expected empty list")
+			}
+			if r.Remaining() != 0 {
+				t.Fatal("unexpected trailing data")
+			}
+		}
+	}
+	for _, method := range []uint32{79, 109} {
+		for _, bad := range [][]byte{nil, {0, 1, 0, 0, 0, 4}, {0, 9, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4}} {
+			_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, method, bad)))
+			if code != rmc.ResultInvalidArgument {
+				t.Fatalf("method %d: %#x", method, code)
 			}
 		}
 	}

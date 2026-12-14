@@ -36,6 +36,8 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 96 `PostPlayResult` | acknowledges the 51-byte single-course report observed at the goal. It does not award a clear or update times |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
+| 109 `InitEndlessMode` | accepts one of the four difficulties for an unranked start. No durable run or high score is created |
+| 79 `SearchCoursesEndlessMode` | up to 100 published courses with a recorded body size and matching difficulty, excluding the caller’s uploads. An empty pool returns no courses |
 | 115 `GetEndlessModePlayInfo` | returns a versioned structure with empty collections because no saved runs are available |
 | 125 `GetNewNotification` | accepts an empty request and returns an empty list. Course World has no notification feed yet |
 | 152 `UpdateLastLoginInfo` | accepts the observed nine-byte request, updates the signed-in maker’s activity timestamp and returns an empty acknowledgement. It never creates a profile |
@@ -47,7 +49,7 @@ Course World formats the nine characters received in `CourseInfo` itself. On the
 
 Large secure responses for this title use ordered PRUDPLite DATA fragments of up to 1024 bytes. Each fragment has its own sequence number. The final fragment has ID zero. This also applies to the signed thumbnail URLs in course search results.
 
-The saved-run and notification reply shapes are inferred. Method 152 treats its payload as opaque and uses the server clock. Neither method supplies courses for Endless Challenge.
+The saved-run and notification reply shapes are inferred. Method 152 treats its payload as opaque and uses the server clock. Endless selection uses the stored difficulty, which defaults to Easy on uploads without a measured difficulty. Continuation and scores are unverified.
 
 ## Inferred, not console-measured
 

@@ -72,12 +72,14 @@ type SMM2Course struct {
 
 // SMM2Query selects courses for a search method.
 type SMM2Query struct {
-	Owners []uint64 // empty: every maker
-	Sort   string   // "newest" (default), "stars", "plays"
-	Text   string   // name/description substring, read API only
-	Offset int
-	Limit  int
-	Since  time.Time // updated at or after, read API only
+	Owners            []uint64 // empty: every maker
+	EndlessDifficulty *uint8   // nil outside Endless, 0 is Easy
+	ExcludeOwner      uint64
+	Sort              string // "newest" (default), "stars", "plays"
+	Text              string // name/description substring, read API only
+	Offset            int
+	Limit             int
+	Since             time.Time // updated at or after, read API only
 }
 
 // SMM2Maker is a registered maker with the totals the read API shows.
@@ -239,6 +241,43 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
+	case 0x6D: // InitEndlessMode: versioned difficulty byte.
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 || p.Remaining() != 1 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		difficulty, _ := p.U8()
+		if difficulty > 3 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		// New runs are unranked. Do not overwrite any maker records.
+		return success(msg, nil), true
+	case 0x4F: // SearchCoursesEndlessMode: options, count, difficulty.
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 || p.Remaining() != 9 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		_, _ = p.U32()
+		count, _ := p.U32()
+		difficulty, _ := p.U8()
+		if difficulty > 3 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		var courses []SMM2Course
+		if count != 0 {
+			courses, _, err = env.SMM2.Search(ctx, SMM2Query{
+				EndlessDifficulty: &difficulty, ExcludeOwner: c.PID, Limit: int(min(count, 100)),
+			})
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		}
+		w := rmc.NewWriter()
+		w.List(len(courses))
+		for _, course := range courses {
+			writeSMM2CourseInfo(w, env, course)
+		}
+		return success(msg, w.Bytes()), true
 	case 0x86: // GetReqGetInfoHeadersInfo
 		if r.Remaining() != 1 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
