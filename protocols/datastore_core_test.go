@@ -529,7 +529,7 @@ func TestSmashOnlineDataStore(t *testing.T) {
 		for _, tc := range []struct {
 			method uint32
 			size   int
-		}{{0x3D, 0}, {0x53, 36}, {0x53, 60}} {
+		}{{0x3D, 0}, {0x53, 36}, {0x53, 60}, {0x5F, 0}, {0x54, 0}, {0x3C, 0}} {
 			body := dsCall(t, e, 7, tc.method, make([]byte, tc.size))
 			if !bytes.Equal(body, []byte{0, 0, 0, 0}) {
 				t.Fatalf("method %#x: expected empty list, got %x", tc.method, body)
@@ -542,7 +542,7 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	for _, tc := range []struct {
 		title  string
 		method uint32
-	}{{title, 0x61}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
+	}{{title, 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x54}, {"monopoly", 0x3C}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
 		e.Name = tc.title
 		if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, tc.method, nil))); code != rmc.ResultNotImplemented {
 			t.Fatalf("%s method %#x: unexpected fallback %#x", tc.title, tc.method, code)
@@ -775,5 +775,29 @@ func TestCoreDataStoreRMCBatchAndPersistenceMethods(t *testing.T) {
 		if res, _ := dosr.U32(); res != resultSuccess {
 			t.Fatalf("DeleteObjects result=0x%X, want success", res)
 		}
+	}
+}
+
+func TestSmashOnlineUtility(t *testing.T) {
+	e := testEnv()
+	e.Name = "super-smash-bros-ultimate"
+	for _, size := range []int{14, 17, 18} {
+		ok, body, _ := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 11, make([]byte, size))))
+		if !ok || !bytes.Equal(body, make([]byte, 4)) {
+			t.Errorf("events size %d: ok=%v body=%x", size, ok, body)
+		}
+	}
+	w := rmc.NewWriter()
+	w.StructOf(1, func(w *rmc.Writer) { w.U32(1); w.U32(2); w.String("en") })
+	ok, body, _ := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 9, w.Bytes())))
+	if !ok || len(body) != 17 || body[1] != 12 || !bytes.Equal(body[5:], make([]byte, 12)) {
+		t.Errorf("utility 9: ok=%v body=%x", ok, body)
+	}
+	e.Name = "monopoly"
+	if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 11, nil))); code != rmc.ResultNotImplemented {
+		t.Errorf("non-Smash events code=%x", code)
+	}
+	if _, body, _ := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 9, nil))); len(body) != 8 {
+		t.Errorf("non-Smash tag=%x", body)
 	}
 }

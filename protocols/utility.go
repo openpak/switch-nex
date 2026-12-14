@@ -52,6 +52,22 @@ func writeUniqueIDInfo(pid uint64) []byte {
 const uniqueIDPasswordSalt uint64 = 0x4E45585F50574421
 
 func utilityHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	// Smash overloads the generic tag methods. See NintendoClients wiki,
+	// Utility Protocol (SSBU). The three fields of method 9 are unknown.
+	if env.Name == "super-smash-bros-ultimate" {
+		switch msg.MethodID {
+		case 9:
+			w := rmc.NewWriter()
+			w.StructOf(1, func(w *rmc.Writer) {
+				w.U32(0)
+				w.U32(0)
+				w.U32(0)
+			})
+			return success(msg, w.Bytes())
+		case 11: // GetGameEvents
+			return emptyList(msg)
+		}
+	}
 	r := rmc.NewReader(msg.Body)
 	switch msg.MethodID {
 	case 0x01: // AcquireNexUniqueID -> u64

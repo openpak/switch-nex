@@ -109,10 +109,13 @@ func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 // dataStoreTitleMethods serves the per-title DataStore extensions.
 func dataStoreTitleMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	switch {
-	case env.Name == "super-smash-bros-ultimate" && (msg.MethodID == 0x3D || msg.MethodID == 0x53):
-		// Preserve Smash's legacy empty-list replies during Online startup.
-		// Standard methods have already gone through core storage above.
-		return emptyList(msg)
+	case env.Name == "super-smash-bros-ultimate":
+		switch msg.MethodID {
+		case 0x3D, 0x53, 0x5F, 0x54, 0x3C:
+			// Preserve Smash's legacy empty-list replies during Online startup.
+			// Standard methods have already gone through core storage above.
+			return emptyList(msg)
+		}
 	case env.DataStore == DSBalloonErrors && msg.MethodID >= 0x2F && msg.MethodID <= 0x35:
 		// SMO balloon world: AddToBufferQueue(s), GetBufferQueue(s),
 		// ClearBufferQueues, SearchBalloon, FetchMyInfos. NotImplemented until
