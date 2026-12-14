@@ -326,6 +326,7 @@ var smm2EmptyAnswers = func() map[uint32][]byte {
 		0x6C: empty(func(w *rmc.Writer) { // GetEndlessModeStatus
 			w.StructOf(0, func(w *rmc.Writer) { w.EmptyList(); w.EmptyList() })
 		}),
+		0x73: list,                                                               // GetEndlessModePlayInfo: no saved runs
 		0x75: empty(func(w *rmc.Writer) { w.Bool(false); rating(w); rating(w) }), // GetBattleModeRating
 		0x99: list,                                                               // GetEventCourseStamp
 		0x9A: empty(func(w *rmc.Writer) { // GetEventCourseStatus

@@ -177,3 +177,48 @@ func TestDataSequenceWindow(t *testing.T) {
 		t.Fatal("sequence shared between connections")
 	}
 }
+
+func TestOutboundFragments(t *testing.T) {
+	for _, size := range []int{1, 1024, 1025, 2048, 2654, 256 * fragmentSize} {
+		wire := &ackRecorder{}
+		c := &Connection{conn: wire, Endpoint: &Endpoint{FragmentData: true}, SendSeq: 65534}
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = byte(i % 251)
+		}
+		if err := c.sendData(data); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; len(data) > 0; i++ {
+			p, n, err := Decode(wire.frames.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire.frames.Next(n)
+			id := uint8(0)
+			if len(data) > fragmentSize {
+				id = uint8(i)
+			}
+			k := min(len(data), fragmentSize)
+			if p.Type != Data || p.Flags != FlagReliable|FlagNeedsAck || p.FragmentID != id || p.SequenceID != uint16(65534+i) || !bytes.Equal(p.Payload, data[:k]) {
+				t.Fatalf("size %d fragment %d", size, i)
+			}
+			data = data[k:]
+		}
+		if wire.frames.Len() != 0 {
+			t.Fatal("extra fragment")
+		}
+	}
+	wire := &ackRecorder{}
+	c := &Connection{conn: wire, Endpoint: &Endpoint{FragmentData: true}}
+	if c.sendData(make([]byte, 256*fragmentSize+1)) == nil || wire.frames.Len() != 0 {
+		t.Fatal("oversized message was partially written")
+	}
+	c.Endpoint.FragmentData = false
+	if err := c.sendData(make([]byte, 2654)); err != nil {
+		t.Fatal(err)
+	}
+	if p, n, err := Decode(wire.frames.Bytes()); err != nil || n != wire.frames.Len() || p.FragmentID != 0 {
+		t.Fatal("unexpected fragmentation on other titles")
+	}
+}

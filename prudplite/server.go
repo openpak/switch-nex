@@ -41,6 +41,8 @@ type Endpoint struct {
 	Name     string
 	StreamID uint8
 	IsSecure bool
+	// FragmentData splits large messages for clients with small receive buffers.
+	FragmentData bool
 	// AccessKey is the title's PRUDP access key. When set, CONNECT frames
 	// are required to carry a valid Lite signature (HMAC over the
 	// connection signature keyed with md5(accessKey)).
@@ -269,7 +271,7 @@ func (c *Connection) SendRMC(payload []byte) error {
 	if c.State != StateConnected {
 		return fmt.Errorf("prudplite: push to a connection that is not connected")
 	}
-	return c.sendData(payload, 0)
+	return c.sendData(payload)
 }
 
 // Connection states.
@@ -312,13 +314,30 @@ func (c *Connection) ack(p *Packet) {
 	_ = c.send(ack)
 }
 
-// sendData sends one reliable DATA frame on the learned virtual ports. The
-// sequence number is taken under the write lock: a push from another
-// connection's handler and this connection's own reply can race here, and two
-// frames must never share a sequence or go out of order.
-func (c *Connection) sendData(payload []byte, fragmentID uint8) error {
+// Keep each fragment below a single transport packet. The lock covers the
+// whole RMC so a concurrent notification cannot enter the reassembly buffer.
+const fragmentSize = 1024
+
+func (c *Connection) sendData(payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.Endpoint != nil && c.Endpoint.FragmentData {
+		// IDs 1..255 precede a final zero, including exact multiples.
+		if len(payload) > 256*fragmentSize {
+			return fmt.Errorf("prudplite: message too large to fragment: %d bytes", len(payload))
+		}
+		for id := uint8(1); len(payload) > fragmentSize; id++ {
+			if err := c.writeData(payload[:fragmentSize], id); err != nil {
+				return err
+			}
+			payload = payload[fragmentSize:]
+		}
+	}
+	return c.writeData(payload, 0)
+}
+
+// writeData writes one frame while the caller holds writeMu.
+func (c *Connection) writeData(payload []byte, fragmentID uint8) error {
 	c.SendSeq++
 	p := &Packet{
 		Type:       Data,
@@ -675,7 +694,7 @@ func (c *Connection) handleData(p *Packet) {
 	if response == nil {
 		return
 	}
-	if err := c.sendData(response, 0); err != nil {
+	if err := c.sendData(response); err != nil {
 		log.Printf("[%s] rmc pid=%s call=%d answer not delivered: %v", c.Endpoint.Name, redact.Tag(c.PID), msg.CallID, err)
 	}
 }

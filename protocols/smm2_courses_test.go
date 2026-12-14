@@ -594,6 +594,7 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 			t.Fatalf("method %#x: ok=%v body=%x code=%#x", method, ok, body, got)
 		}
 	}
+	call(0x73, nil, "00000000", 0)
 	call(0x7D, nil, "00000000", 0)
 	call(0x7D, []byte{1}, "", rmc.ResultInvalidArgument)
 	login := []byte{0, 4, 0, 0, 0, 99, 0, 0, 0}
