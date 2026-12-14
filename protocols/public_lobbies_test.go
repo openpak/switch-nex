@@ -30,3 +30,48 @@ func TestPublicLobbies(t *testing.T) {
 		t.Fatal("direct session")
 	}
 }
+
+func TestDuckGameWorldMatch(t *testing.T) {
+	e := NewEnv("duck-game", "127.0.0.1", 23100)
+	e.Match = NewMatchmakingStore()
+	autoMatchmake(e, conn(1), request(ProtoMatchmakeExt, 0x28, nil), &Session{MaxParticipants: 4, OpenParticipation: true, ParticipationPolicy: 95}, nil)
+	v := e.PublicLobbies()
+	if len(v) != 1 || v[0].Capacity != 4 || len(v[0].Participants) != 1 {
+		t.Fatal(v)
+	}
+	g, _ := e.Match.get(v[0].GID)
+	e.Name = "other"
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("unverified title")
+	}
+	e.Name = "duck-game"
+	g.sess.PolicyArgument = 1
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("policy argument")
+	}
+	g.sess.PolicyArgument = 0
+	g.auto = false
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("manual session")
+	}
+}
+
+func TestPicoPilotCounts(t *testing.T) {
+	e := testEnv()
+	e.Name = "pico-park"
+	s := &Session{HostPID: 17, MaxParticipants: 2, OpenParticipation: true, CodeWord: "1234567"}
+	gid := e.Match.create(s)
+	g, _ := e.Match.get(gid)
+	g.participants[17] = true
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("code room leaked")
+	}
+	v := e.DirectoryLobbies(true)
+	if len(v) != 1 || !v[0].Private || v[0].GID != 0 || len(v[0].Participants) != 1 || v[0].Participants[0] != 0 {
+		t.Fatal(v)
+	}
+	s.CodeWord = ""
+	if len(e.PublicLobbies()) != 1 {
+		t.Fatal("missing public browse room")
+	}
+}

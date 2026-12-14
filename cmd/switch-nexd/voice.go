@@ -110,6 +110,7 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	envs := append([]*protocols.Env(nil), v.envs...)
 	v.mu.Unlock()
 	type room struct {
+		Private  bool     `json:"private,omitempty"`
 		Capacity uint16   `json:"capacity"`
 		Players  []string `json:"players"`
 	}
@@ -119,9 +120,13 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		games[env.Name] = []room{}
-		for _, g := range env.PublicLobbies() {
-			row := room{Capacity: g.Capacity}
+		for _, g := range env.DirectoryLobbies(r.Header.Get("X-Community-Scope") == "pilot-counts") {
+			row := room{Capacity: g.Capacity, Private: g.Private}
 			for _, pid := range g.Participants {
+				if g.Private {
+					row.Players = append(row.Players, "")
+					continue
+				}
 				value, _ := v.ids.members.Load(pid)
 				who, _ := value.(member)
 				row.Players = append(row.Players, who.AccountID)

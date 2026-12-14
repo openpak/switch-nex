@@ -130,3 +130,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 ## Community lobby directory
 
 The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. It carries no join material, console IDs or nicknames.
+
+Duck Game 1.0.4 uses participation policy 95 for Play World → Find Game. The public directory accepts this value only for automatic Duck Game matchmaking with an open, unrestricted session. Manual games remain excluded.
+
+PICO PARK supports public browse rooms with an empty codeword. The internal pilot scope X-Community-Scope=pilot-counts adds occupancy for non-public rooms. These rows set private=true and contain anonymous slots only. They never include the host, player identities, console identifiers or room codes. Keep this listener internal and restrict pilot counts to a single enrolled test account.
