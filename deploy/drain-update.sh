@@ -55,12 +55,26 @@ for f in "$UNITDIR"/openpak-switch-*.container; do
     ports=$(sed -n 's/^# openpak-ports=//p' "$f")
     [ -n "$ports" ] || { echo "$title: no openpak-ports marker, skipped"; continue; }
     filter=""
-    for p in $ports; do
+    # The third port of a title is its HTTP health listener. Persistent
+    # monitoring connections there must not pin an idle game indefinitely.
+    # Keep auth, secure and any additional Eagle game ports in the check.
+    set -- $ports
+    health=""
+    if [ "$#" -ge 3 ] && [ "$2" = "$(($1+1))" ] && [ "$3" = "$(($1+2))" ]; then
+        health=$3
+    fi
+    for p in "$@"; do
+        [ "$p" = "$health" ] && continue
         [ -n "$filter" ] && filter="$filter or "
         filter="${filter}sport = :$p"
     done
 
-    busy=$(ss -tnH state established "$filter" 2>/dev/null | grep -vc "$PROBE_IP" || true)
+    if ! peers=$(ss -tnH state established "$filter" 2>/dev/null); then
+        echo "$title: connection check failed, deferred"
+        deferred=$((deferred + 1))
+        continue
+    fi
+    busy=$(printf '%s\n' "$peers" | grep -Fv "$PROBE_IP" | grep -c . || true)
     if [ "${busy:-0}" -gt 0 ]; then
         echo "$title: $busy connection(s), deferred"
         deferred=$((deferred + 1))
