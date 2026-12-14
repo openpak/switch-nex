@@ -4,7 +4,7 @@
 #
 # The rootless host maps container UID 0 to the owner of the mounted certs and
 # writable recall state. Keep that mapping until the host mounts are migrated.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETOS TARGETARCH
 # git so Go can stamp vcs.revision/vcs.modified into the binary: docs/deploy.md
 # treats that stamp as the answer to "what is running in production?".
@@ -16,7 +16,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -o /out/switch-nexd ./cmd/switch-nexd
 
-FROM gcr.io/distroless/static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # Links the GHCR package to this repository, which is what lets the repo's
 # Actions token push to it. Without the link GITHUB_TOKEN gets a 403 on the
 # blob check, even with packages:write — the package this repo had was created
