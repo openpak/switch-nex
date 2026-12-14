@@ -53,6 +53,22 @@ One container serves every title. Each Module is a registry entry in
 | --- | --- | --- |
 | `g<8 hex>-lp1.s.n.srv.nintendo.net` | NEX auth and secure stages (the hex is the game server ID) | `switch-nexd` |
 
+## PICO PARK matchmaking
+
+A public lobby search returns rooms without a code. A private search requires
+the matching lobby ID. The server checks that the room is open, the host is
+connected and seated, the versions are compatible and a slot is available.
+It checks again before seating a new player. Repeating an accepted join
+returns the same session key.
+
+To investigate “Not Found”, compare the tagged player’s `browse`, `private result`
+and `joined` lines. A matching result followed by no join means the server
+received no join request. Check the game’s color selection screen before
+investigating peer connectivity. The logs include room age, occupancy,
+a per-process tag for the attributes, response size, station counts and NAT
+classes. They omit the private code and station addresses.
+See [player troubleshooting](https://docs.openpak.org/players/troubleshooting/#pico-park-shows-not-found).
+
 ## Run
 
 ```sh

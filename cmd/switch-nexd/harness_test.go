@@ -504,6 +504,10 @@ func titleAccessKey(t *testing.T, name string) string {
 
 // sessionHolderBytes frames a CreateMatchmakeSession request.
 func sessionHolderBytes(maxParticipants uint16, gameMode, attr0 uint32) []byte {
+	return sessionHolderWithCode(maxParticipants, gameMode, attr0, "")
+}
+
+func sessionHolderWithCode(maxParticipants uint16, gameMode, attr0 uint32, code string) []byte {
 	inner := rmc.NewWriter()
 	// Parent and child travel as siblings, each under its own header — the
 	// shape a console sends (SPEC.md), not one nested in the other.
@@ -536,7 +540,7 @@ func sessionHolderBytes(maxParticipants uint16, gameMode, attr0 uint32) []byte {
 		w.U32(0)                                         // refer gid
 		w.Bool(false)
 		w.Bool(false)
-		w.String("") // codeword
+		w.String(code) // codeword
 	})
 	body := inner.Bytes()
 

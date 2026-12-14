@@ -526,7 +526,9 @@ func (c *Connection) handleConnect(p *Packet, raw []byte) {
 	}
 	c.mirror(ack)
 	_ = c.send(ack)
+	c.Endpoint.mu.Lock()
 	c.State = StateConnected
+	c.Endpoint.mu.Unlock()
 	if c.Endpoint.OnConnect != nil {
 		c.Endpoint.OnConnect(c)
 	}
@@ -546,6 +548,14 @@ func (c *Connection) rejectConnect(p *Packet) {
 	c.conn.Close()
 }
 
+// The endpoint lists a connection before CONNECT finishes. A lobby lookup
+// can scan that list while another player is still signing in.
+func (c *Connection) setPID(pid uint64) {
+	c.Endpoint.mu.Lock()
+	c.PID = pid
+	c.Endpoint.mu.Unlock()
+}
+
 // processConnectPayload validates a CONNECT payload. On the secure endpoint
 // it is [buffer ticket][buffer check-data]: the ticket decrypts with our
 // secure key to the session, the check-data decrypts with the session key to
@@ -553,7 +563,7 @@ func (c *Connection) rejectConnect(p *Packet) {
 // for an empty response (auth endpoint, or ticketless recall).
 func (c *Connection) processConnectPayload(payload []byte) ([]byte, error) {
 	if !c.Endpoint.IsSecure {
-		c.PID = 0
+		c.setPID(0)
 		return nil, nil
 	}
 	if len(payload) == 0 {
@@ -567,7 +577,7 @@ func (c *Connection) processConnectPayload(payload []byte) ([]byte, error) {
 		if !ok {
 			return nil, fmt.Errorf("ticketless CONNECT not bound to a login")
 		}
-		c.PID = pid
+		c.setPID(pid)
 		return nil, nil
 	}
 	if len(c.Endpoint.KerberosKey) == 0 {
@@ -597,7 +607,7 @@ func (c *Connection) processConnectPayload(payload []byte) ([]byte, error) {
 	if pid != st.SourcePID {
 		return nil, fmt.Errorf("pid %d != ticket source %d", pid, st.SourcePID)
 	}
-	c.PID = pid
+	c.setPID(pid)
 	c.CID = binary.LittleEndian.Uint32(dec[8:12])
 	c.SessionKey = st.SessionKey
 

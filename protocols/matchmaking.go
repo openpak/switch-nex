@@ -160,7 +160,14 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		// other browse variants answer with was the 2306-0116 on this call.
 		// A code names the island the visitor is allowed into, so the
 		// session key stays (the visit needs it, as with find-by-participant).
-		code := criteriaCodeword(r)
+		code, valid := criteriaCodeword(r)
+		if env.Name == "pico-park" {
+			if !valid && len(msg.Body) != 0 {
+				log.Printf("[pico-park] matchmake: invalid browse criteria pid=%s", redact.Tag(c.PID))
+				return success(msg, sessionList(nil))
+			}
+			return success(msg, env.picoBrowse(c, code))
+		}
 		var sessions []*Session
 		for _, s := range env.sameVersionOpen(c.PID) {
 			if code == "" || s.CodeWord == code {
@@ -1034,6 +1041,14 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
+	// A room may have filled or lost its host since the browse. Do not evict
+	// the caller from their existing room on a refused PICO PARK join.
+	if env.Name == "pico-park" && !g.participants[c.PID] {
+		if _, reason := env.picoRoom(g, c.PID); reason != "" {
+			log.Printf("[pico-park] matchmake: join gid=%d refused pid=%s reason=%s", gid, redact.Tag(c.PID), reason)
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+	}
 	leaveOtherGatherings(env, c.PID, gid)
 	if !g.participants[c.PID] && !env.versionFits(g, c.PID) {
 		// Another version's session does not exist for this player: the same
@@ -1777,53 +1792,53 @@ func sessionList(sessions []*Session) []byte {
 // criteriaCodeword reads one MatchmakeSessionSearchCriteria (NEX 4.0.0
 // layout: attribs, gameMode, min, max, system, three bools, selection
 // method, vacant participants, param map, two bools, refer gid, codeword,
-// result range) and returns its codeword; anything unreadable is "".
-func criteriaCodeword(r *rmc.Reader) string {
+// result range). The bool distinguishes a parse failure from a public search.
+func criteriaCodeword(r *rmc.Reader) (string, bool) {
 	_, cr, err := r.Struct()
 	if err != nil {
-		return ""
+		return "", false
 	}
 	n, err := cr.ListHeader()
 	if err != nil {
-		return ""
+		return "", false
 	}
 	for i := uint32(0); i < n; i++ {
 		if _, err := cr.String(); err != nil {
-			return ""
+			return "", false
 		}
 	}
 	for i := 0; i < 4; i++ { // gameMode, min, max, system
 		if _, err := cr.String(); err != nil {
-			return ""
+			return "", false
 		}
 	}
 	for i := 0; i < 3; i++ { // vacantOnly, excludeLocked, excludeNonHostPID
 		if _, err := cr.Bool(); err != nil {
-			return ""
+			return "", false
 		}
 	}
 	if _, err := cr.U32(); err != nil { // selection method
-		return ""
+		return "", false
 	}
 	if _, err := cr.U16(); err != nil { // vacant participants
-		return ""
+		return "", false
 	}
 	if _, err := readStringVariantMap(cr); err != nil {
-		return ""
+		return "", false
 	}
 	for i := 0; i < 2; i++ { // excludeUserPassword, excludeSystemPassword
 		if _, err := cr.Bool(); err != nil {
-			return ""
+			return "", false
 		}
 	}
 	if _, err := cr.U32(); err != nil { // refer gid
-		return ""
+		return "", false
 	}
 	code, err := cr.String()
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return code
+	return code, true
 }
 
 // browseResponse: BrowseMatchmakeSession*(criteria, resultRange) ->
