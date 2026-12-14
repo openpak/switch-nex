@@ -29,7 +29,7 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 132 `PreparePostRelationObject` | S3 POST form for a thumbnail or replay |
 | 25 `PrepareGetObject` | presigned GET for a visible course body |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
-| 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails are presigned GET URLs inside `CourseInfo` |
+| 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails use signed GET URLs inside `CourseInfo` |
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
 | 61 `CanPostRatingAndComment` | returns both permissions disabled while submitting ratings and comments is unavailable |
@@ -72,6 +72,10 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
 `SMM2_DATABASE_URL`, `SMM2_S3_ENDPOINT` (dialled by this process), `SMM2_S3_PUBLIC_URL`
 (told to consoles), `SMM2_S3_BUCKET` (default `nex-smm2`), `SMM2_S3_ACCESS_KEY`,
 `SMM2_S3_SECRET_KEY`, `SMM2_API_ADDR` and `SMM2_API_KEY` (read API).
+
+### Console previews
+
+Course World truncates thumbnail URLs at 255 bytes. Set `SMM2_PREVIEW_URL` to a short public origin and route only GET requests under `/preview/` there to the title’s `SMM2_API_ADDR` listener. Keep the internal `/v1/` routes private. The preview handler verifies the expiry and HMAC before fetching a one-screen or entire thumbnail from storage. It returns the original JPEG bytes with a content length. Course bodies still use direct S3 downloads. With no preview origin or listener, the server falls back to direct signed S3 URLs for thumbnails, which can exceed the game’s limit.
 
 ## Read API (for the course site)
 

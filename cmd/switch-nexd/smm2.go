@@ -52,8 +52,12 @@ func configureSMM2(env *protocols.Env, ids *identity, links pidLister) {
 	if bucket == "" {
 		bucket = "nex-smm2"
 	}
+	preview := getenv("SMM2_PREVIEW_URL")
+	if getenv("SMM2_API_ADDR") == "" {
+		preview = ""
+	}
 	blobs := smm2store.NewBlobs(smm2store.S3Config{
-		Endpoint: getenv("SMM2_S3_ENDPOINT"), PublicURL: pub, Bucket: bucket,
+		Endpoint: getenv("SMM2_S3_ENDPOINT"), PublicURL: pub, PreviewURL: preview, Bucket: bucket,
 		Access: getenv("SMM2_S3_ACCESS_KEY"), Secret: getenv("SMM2_S3_SECRET_KEY"),
 	})
 	if err := blobs.EnsureBucket(); err != nil {

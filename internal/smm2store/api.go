@@ -102,6 +102,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // /v1/makers and /v1/makers/{id}.
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if a.Blobs != nil && a.Blobs.cfg.PreviewURL != "" && a.Blobs.cfg.Secret != "" {
+		mux.HandleFunc("GET /preview/{expires}/relation/{course}/{kind}/{signature}", a.preview)
+	}
 	mux.HandleFunc("GET /v1/courses", a.auth(a.listCourses))
 	mux.HandleFunc("GET /v1/courses/{id}", a.auth(a.getCourse))
 	mux.HandleFunc("GET /v1/courses/{id}/thumbnail", a.auth(a.thumbnail))

@@ -21,12 +21,13 @@ import (
 // is the base the console is told (the signature binds the host, so a URL for
 // the console is signed for PublicURL, not Endpoint).
 type S3Config struct {
-	Endpoint  string // e.g. http://127.0.0.1:19000
-	PublicURL string // e.g. https://smm2-ds.openpak.org
-	Bucket    string
-	Access    string
-	Secret    string
-	Region    string // default us-east-1
+	Endpoint   string // e.g. http://127.0.0.1:19000
+	PublicURL  string // e.g. https://smm2-ds.openpak.org
+	PreviewURL string // optional base pointing at the console preview handler
+	Bucket     string
+	Access     string
+	Secret     string
+	Region     string // default us-east-1
 }
 
 // Blobs implements protocols.SMM2Blobs over S3 with hand-rolled SigV4, so the
@@ -112,6 +113,10 @@ func (b *Blobs) presignPath(method, base, path string, ttl time.Duration) string
 
 // GetURL is a presigned GET the console can fetch.
 func (b *Blobs) GetURL(key string, ttl time.Duration) string {
+	if b.cfg.PreviewURL != "" && b.cfg.Secret != "" && strings.HasPrefix(key, "relation/") {
+		path := fmt.Sprintf("/preview/%d/%s", b.now().Add(ttl).Unix(), key)
+		return strings.TrimRight(b.cfg.PreviewURL, "/") + path + "/" + b.previewSignature(path)
+	}
 	return b.presign("GET", b.cfg.PublicURL, key, ttl)
 }
 
