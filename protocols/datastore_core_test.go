@@ -519,6 +519,37 @@ func TestCoreDataStoreRMCRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSmashOnlineDataStore(t *testing.T) {
+	const title = "super-smash-bros-ultimate"
+	store, _ := newWireCoreDS(t, title, mapID{7: "acct-7"})
+	e := testEnv()
+	e.Name, e.DataStore = title, DSEmptyList
+	for _, backend := range []*coredatastore.Store{nil, store} {
+		e.CoreDataStore = backend
+		for _, tc := range []struct {
+			method uint32
+			size   int
+		}{{0x3D, 0}, {0x53, 36}, {0x53, 60}} {
+			body := dsCall(t, e, 7, tc.method, make([]byte, tc.size))
+			if !bytes.Equal(body, []byte{0, 0, 0, 0}) {
+				t.Fatalf("method %#x: expected empty list, got %x", tc.method, body)
+			}
+		}
+	}
+	if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, 0x18, nil))); code != rmc.ResultDataStoreInvalidArg {
+		t.Fatalf("standard method bypassed core: %#x", code)
+	}
+	for _, tc := range []struct {
+		title  string
+		method uint32
+	}{{title, 0x61}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
+		e.Name = tc.title
+		if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, tc.method, nil))); code != rmc.ResultNotImplemented {
+			t.Fatalf("%s method %#x: unexpected fallback %#x", tc.title, tc.method, code)
+		}
+	}
+}
+
 func TestCoreDataStorePreservesTitleExtensions(t *testing.T) {
 	ids := mapID{7: "acct-7"}
 	store, _ := newWireCoreDS(t, "test-title", ids)

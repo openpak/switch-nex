@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.1 - 2026-12-14
+
+- Restore Smash Ultimate's empty-list replies for DataStore methods `0x3D` and `0x53` when core storage is enabled. Online startup still needs verification on a console.
+
 ## v0.23.0 - 2026-12-14
 
 - **Mario Kart 8 Deluxe Weekend Cups (`protocols/mk8d.go`, `matchmaking*.go`, `internal/mk8dstore/`)**:

@@ -53,7 +53,9 @@ All 17 `switch-nex` titles that serve DataStore (`0x73`) are wired for env-only 
   `kirbys-dream-buffet`, `mario-party-superstars`, `mario-strikers-battle-league`,
   `mario-tennis-aces`, `monopoly`, `risk-of-rain`, `risk-of-rain-2`, `risk-of-rain-returns`,
   `splatoon-2`, `super-mario-odyssey`, `super-smash-bros-ultimate` — standard DataStore (`0x73`)
-  methods route to `title-storage`. Super Mario Odyssey's unmapped balloon extension methods
+  methods route to `title-storage`. Smash Ultimate keeps the legacy empty-list replies
+  for Online startup calls `0x3D` and `0x53`. These compatibility replies do not implement
+  replay sharing. Super Mario Odyssey's unmapped balloon extension methods
   (`0x2F`-`0x35`) continue to answer `Core::NotImplemented`.
 - `super-mario-maker-2` — standard generic DataStore methods route to `title-storage`, while SMM2's
   custom Course World / maker profile methods (`0x2F`-`0xA2`, `smm2store`) remain intact.
