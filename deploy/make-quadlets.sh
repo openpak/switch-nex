@@ -43,6 +43,10 @@ Description=OpenPak Switch NEX title $title (switch-nex, ports $base/$((base+1))
 # openpak-ports=$ports
 
 [Container]
+UserNS=keep-id:uid=10001,gid=10001
+User=10001:10001
+NoNewPrivileges=true
+DropCapability=all
 ContainerName=switch-$title
 Image=ghcr.io/openpak/switch-nex:$VERSION
 # Network=host, not PublishPort: rootless podman's forwarder rewrote every source

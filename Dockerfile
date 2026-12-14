@@ -1,9 +1,6 @@
 # The image CI publishes. Multi-stage and cross-compiled: the build stage runs on
 # the runner's native arch and Go emits the target arch, so linux/arm64 needs no
 # QEMU — the same property Dockerfile.deploy got by shipping a prebuilt binary.
-#
-# The rootless host maps container UID 0 to the owner of the mounted certs and
-# writable recall state. Keep that mapping until the host mounts are migrated.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETOS TARGETARCH
 # git so Go can stamp vcs.revision/vcs.modified into the binary: docs/deploy.md
@@ -26,5 +23,5 @@ WORKDIR /app
 COPY --from=build /out/switch-nexd /app/switch-nexd
 COPY licenses/websocket-ISC.txt /usr/share/licenses/switch-nex/websocket-ISC.txt
 COPY licenses/pgx-MIT.txt /usr/share/licenses/switch-nex/pgx-MIT.txt
-USER 0:0
+USER 10001:10001
 ENTRYPOINT ["/app/switch-nexd"]

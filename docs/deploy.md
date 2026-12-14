@@ -507,3 +507,21 @@ The synthetic accounts receive grants through separate loopback proxies.
 The test requires proof before admission, bidirectional payloads, counters
 on both translation rules and loss of eligibility on release. No host
 firewall changes or named network namespaces are needed.
+
+## Rootless container user
+
+The image runs as UID and GID 10001. Before updating an existing deployment,
+check that the service account owns the certificate and recall state mounts and can access
+the required files. For rootless Podman, use these settings in the Quadlet
+`[Container]` section to map that account to the image user.
+
+```ini
+UserNS=keep-id:uid=10001,gid=10001
+User=10001:10001
+NoNewPrivileges=true
+DropCapability=all
+```
+
+Test with disposable data first. Verify startup, access to the mounted files
+and restart persistence. Keep the old image and unit together for rollback.
+Other runtimes need equivalent access for the image UID.
