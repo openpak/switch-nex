@@ -30,6 +30,8 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | 25 `PrepareGetObject` | presigned GET for a visible course body |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
 | 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails are presigned GET URLs inside `CourseInfo` |
+| 75/76 Liked and played | caller-only lists of published courses, newest activity first |
+| 80/81 First clear and best time | paginated published courses where the requested player holds the record |
 | 131 `GetUserOrCourse` | compact or grouped ID, visible course first, then registered maker |
 | 47/48/49 | profiles, now durable; `UserInfo` carries the real "n/32" count |
 

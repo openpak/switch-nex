@@ -92,6 +92,7 @@ type SMM2Maker struct {
 
 // SMM2Backend is the durable half of the SMM2 title.
 type SMM2Backend interface {
+	History(ctx context.Context, kind SMM2History, pid uint64, offset, limit int) ([]SMM2Course, error)
 	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
 	PutUser(ctx context.Context, pid uint64, u *SMM2UserRecord) error
 	GetUser(ctx context.Context, pid uint64) (*SMM2UserRecord, bool, error)
@@ -237,6 +238,8 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
+	case 0x4B, 0x4C, 0x50, 0x51:
+		return smm2History(ctx, env, c.PID, msg, r), true
 	case 0x83: // GetUserOrCourse
 		return lookupSMM2(ctx, env, msg, r), true
 	case 0x42: // PreparePostObjectCourse(PreparePostCourseParam) -> DataStoreReqPostInfo

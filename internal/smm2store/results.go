@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openpak/switch-nex/protocols"
 )
 
 // A result describes one finished play session, not a download. The caller
@@ -29,12 +30,15 @@ CREATE TABLE IF NOT EXISTS smm2.results (
 );
 CREATE INDEX IF NOT EXISTS smm2_results_speed ON smm2.results(course,clear_ms,seq) WHERE clear_ms>0;
 CREATE INDEX IF NOT EXISTS smm2_results_first ON smm2.results(course,seq) WHERE clear_ms>0;
+CREATE INDEX IF NOT EXISTS smm2_player_results ON smm2.results(player,course,seq);
 CREATE TABLE IF NOT EXISTS smm2.votes (
  course bigint NOT NULL REFERENCES smm2.courses(data_id) ON DELETE CASCADE,
  player bigint NOT NULL REFERENCES smm2.users(pid) ON DELETE CASCADE,
  liked boolean NOT NULL,
  PRIMARY KEY (course,player)
-);`
+);
+ALTER TABLE smm2.votes ADD COLUMN IF NOT EXISTS seq bigint GENERATED ALWAYS AS IDENTITY;
+CREATE INDEX IF NOT EXISTS smm2_player_votes ON smm2.votes(player,seq);`
 
 var ErrInvalidResult = errors.New("invalid or ineligible course result")
 
@@ -124,4 +128,37 @@ func (s *Store) Records(ctx context.Context, course uint64) (Records, error) {
 		return Records{}, nil
 	}
 	return Records{uint64(first), uint64(best), uint32(ms)}, err
+}
+
+// History selects winners globally before filtering by player. A later faster
+// clear must remove the previous record holder from the best-time list.
+func (s *Store) History(ctx context.Context, kind protocols.SMM2History, pid uint64, offset, limit int) ([]protocols.SMM2Course, error) {
+	var source string
+	switch kind {
+	case protocols.SMM2Liked:
+		source = `SELECT course,player,seq FROM smm2.votes WHERE liked AND player=$1`
+	case protocols.SMM2Played:
+		source = `SELECT course,player,max(seq) AS seq FROM smm2.results WHERE player=$1 GROUP BY course,player`
+	case protocols.SMM2FirstClear:
+		source = `SELECT DISTINCT ON (course) course,player,seq FROM smm2.results WHERE clear_ms>0 ORDER BY course,seq`
+	case protocols.SMM2BestTime:
+		source = `SELECT DISTINCT ON (course) course,player,seq FROM smm2.results WHERE clear_ms>0 ORDER BY course,clear_ms,seq`
+	default:
+		return nil, ErrInvalidResult
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+courseCols+` FROM smm2.courses c JOIN (`+source+`) h ON h.course=c.data_id
+ WHERE c.status=1 AND h.player=$1 ORDER BY h.seq DESC,c.data_id DESC LIMIT $2 OFFSET $3`, int64(pid), min(max(limit, 0), 100), max(0, offset))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocols.SMM2Course
+	for rows.Next() {
+		c, err := scanCourse(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

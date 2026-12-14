@@ -3,8 +3,10 @@ package smm2store
 import (
 	"context"
 	"errors"
-	"github.com/openpak/switch-nex/protocols"
+	"os"
 	"testing"
+
+	"github.com/openpak/switch-nex/protocols"
 )
 
 func TestCourseResults(t *testing.T) {
@@ -92,13 +94,35 @@ func TestCourseResults(t *testing.T) {
 		}
 	}
 	check(Records{88, 99, 6500})
+	// Reopening re-applies startup migrations against populated tables.
+	reopened, err := Open(ctx, os.Getenv("SMM2_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	history := func(kind protocols.SMM2History, player uint64, n int) {
+		t.Helper()
+		courses, err := reopened.History(ctx, kind, player, 0, 50)
+		if err != nil || len(courses) != n || (n == 1 && courses[0].DataID != id) {
+			t.Fatalf("history %d: %+v %v", kind, courses, err)
+		}
+	}
+	history(protocols.SMM2Liked, 88, 1)
+	history(protocols.SMM2Liked, 99, 0)
+	history(protocols.SMM2Played, 88, 1)
+	history(protocols.SMM2FirstClear, 88, 1)
+	history(protocols.SMM2FirstClear, 99, 0)
+	history(protocols.SMM2BestTime, 99, 1)
+	history(protocols.SMM2BestTime, 88, 0)
 	if _, err := s.ErasePIDs(ctx, []uint64{99}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(Records{88, 88, 6500})
+	history(protocols.SMM2BestTime, 88, 1)
 	if ok, err := s.DeleteCourse(ctx, 77, id); !ok || err != nil {
 		t.Fatal(err)
 	}
 	check(Records{})
+	history(protocols.SMM2Played, 88, 0)
 	reject(r)
 }
