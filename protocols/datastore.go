@@ -24,6 +24,11 @@ import (
 )
 
 func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	if env.Name == "arms" {
+		if body, ok := armsDataStore(env, c, msg); ok {
+			return body
+		}
+	}
 	if env.CoreDataStore != nil {
 		if env.DataStore == DSSMM2 {
 			if body, ok := smm2DataStore(env, c, msg); ok {

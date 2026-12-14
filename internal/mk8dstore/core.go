@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"sync"
@@ -351,6 +352,60 @@ func (s *Scores) Season(ctx context.Context, comp, season uint32, top int) ([]pr
 		out[i].Rank = uint32(i + 1)
 	}
 	return out, total, nil
+}
+
+// SeasonTeamScores sums each player's score per team (0..3) in one tournament season.
+func (s *Scores) SeasonTeamScores(ctx context.Context, comp, season uint32) ([]uint32, error) {
+	totals := make([]uint32, 4)
+	es, _, err := s.C.All(ctx, s.T.Ref(tournamentID(comp, season)), 2000)
+	if err != nil {
+		return totals, err
+	}
+	var sums [4]uint64
+	for _, e := range es {
+		team := e.Columns["team"]
+		if team < 0 || team >= 4 || e.Score <= 0 {
+			continue
+		}
+		sums[team] += uint64(e.Score)
+	}
+	for i, v := range sums {
+		if v > math.MaxUint32 {
+			v = math.MaxUint32
+		}
+		totals[i] = uint32(v)
+	}
+	return totals, nil
+}
+
+// SeasonParticipants returns all score entries in one tournament season together
+// with how many entries lacked an account->Switch PID link.
+func (s *Scores) SeasonParticipants(ctx context.Context, comp, season uint32) ([]protocols.CompetitionScore, int, error) {
+	es, _, err := s.C.All(ctx, s.T.Ref(tournamentID(comp, season)), 2000)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]protocols.CompetitionScore, 0, len(es))
+	unlinked := 0
+	for _, e := range es {
+		pid, err := s.C.ID.PID(ctx, e.Account)
+		if err != nil {
+			unlinked++
+			continue
+		}
+		out = append(out, protocols.CompetitionScore{
+			Rank:     uint32(e.Position),
+			PID:      pid,
+			Score:    uint32(e.Score),
+			Updated:  time.UnixMilli(e.UpdatedUnixMs),
+			TeamID:   uint8(e.Columns["team"]),
+			Metadata: e.Info,
+		})
+	}
+	for i := range out {
+		out[i].Rank = uint32(i + 1)
+	}
+	return out, unlinked, nil
 }
 
 // Participants is the number of distinct players across seasons 1..cur of a tournament. The count

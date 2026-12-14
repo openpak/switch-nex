@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -40,6 +41,44 @@ func TestParseMetadataNameAndDescription(t *testing.T) {
 func TestParseDescriptorGarbage(t *testing.T) {
 	if d := ParseDescriptor([]byte{1, 2}); d.Name != "" || d.Attributes == nil {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestEncodeAndParseTournamentDescriptorRoundTrip(t *testing.T) {
+	start := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	in := Descriptor{
+		Name:         "Weekend Cup DX",
+		Description:  "150cc All Items",
+		Code:         "123456789012",
+		CommunityID:  987654321,
+		Attributes:   []int64{1, 0, 0, 1, 2},
+		StartDaytime: 60120,
+		EndDaytime:   72340,
+		StartTime:    1000,
+		EndTime:      2200,
+		Start:        &start,
+		End:          &end,
+		Revision:     1,
+		Version:      2,
+		IconType:     5,
+		RepeatType:   1,
+		GamesetNum:   12,
+		RedTeam:      "Fire",
+		BlueTeam:     "Ice",
+		BattleTime:   180,
+		UpdateDate:   20261219,
+	}
+	blob := EncodeSimpleSearchObject(77, 1, in)
+	got := ParseDescriptor(blob)
+	if got.ID != 77 || got.Owner != 1 || got.Name != in.Name || got.Description != in.Description ||
+		got.Code != in.Code || got.CommunityID != in.CommunityID || len(got.Attributes) != 5 ||
+		got.StartDaytime != in.StartDaytime || got.EndDaytime != in.EndDaytime ||
+		got.StartTime != in.StartTime || got.EndTime != in.EndTime ||
+		got.IconType != in.IconType || got.RepeatType != in.RepeatType || got.GamesetNum != in.GamesetNum ||
+		got.RedTeam != in.RedTeam || got.BlueTeam != in.BlueTeam || got.BattleTime != in.BattleTime ||
+		got.Start == nil || !got.Start.Equal(start) || got.End == nil || !got.End.Equal(end) {
+		t.Fatalf("round-trip mismatch: %+v", got)
 	}
 }
 

@@ -8,6 +8,17 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.0 - 2026-12-14
+
+- **Mario Kart 8 Deluxe Weekend Cups (`protocols/mk8d.go`, `matchmaking*.go`, `internal/mk8dstore/`)**:
+  - Title-gated MK8D `MatchmakeExtension` (`0x6D`) handlers `0x36`..`0x41` (`Create/Update/DeleteSimpleSearchObject`, `SearchSimpleSearchObject` with `SimpleSearchParam` filtering, `SearchSimpleSearchObjectByObjectIds`, `Register/Unregister/GetFavoriteCompetition`) on `env.MK8D != nil`, keeping Smash Ultimate room codes (`0x37`/`0x38`) and probes (`0x3A`) unchanged.
+  - Added full `0x5a5a` tournament metadata & `SimpleSearchObject` encoder/parser (`EncodeTournamentMetadata`, `EncodeSimpleSearchObject`), `mk8d.tournaments.official` mutation locks, `mk8d.favorite_tournaments` with account erasure, real per-season `TeamScores` aggregation, public-only filtering on `GetCompetitionInfo`, extended `/api/v1/tournaments` (`?official=true`), and `MK8D_TOURNAMENT_ADMIN_KEY`-gated `/internal/v1/tournaments/{validate,,{id},{id}/participants}` routes.
+  - Namespaced MK8D `kart_tournaments_entered` Rewards keys per season (`mk8d:<id>:<season>`).
+- **ARMS Party Crash (`protocols/arms_festa.go`, `datastore*.go`, `cmd/switch-nexd/arms_festa_http.go`)**:
+  - Added binary-verified `Utility::GetIntegerSettings(2)` schedule delivery (keys `0..9`, decimal `YYMMDDHHMM` start, optional `1070`), `DataStore::RateObjectWithPosting` (`0x2B`/`0x2C`) & `GetRating`/`GetRatings` interception for `900000 + FestaID`, durable `scores.blobs` tallies/player records, Rewards emissions (`arms_party_crash_joined`, `arms_party_crash_points` capped `<= 500`), account erasure, `GET /api/v1/fests.json`, and `ARMS_FESTA_ADMIN_KEY`-gated `/internal/v1/fests/*`.
+- **Tetris 99 Maximus Cup Referee Tracking (`protocols/t99_events.go`, `ranking2.go`, `cmd/switch-nexd/t99_events_http.go`)**:
+  - Recorded `MatchmakeReferee::StartRound` Eagle `eventID > 0` participants in `scores.blobs` (`t99_event_player`), emitted `tetris99_maximus_cups_joined` (`t99:<event_id>`), wired account erasure, and mounted `NX_INTERNAL_KEY`-gated `GET /internal/v1/events/{id}/participants` on `:23152`.
+
 ## v0.22.0 - 2026-12-14
 
 - Splatoon 2 Splatfest Rewards & participant export (`protocols/splatoon2_fest.go`, `cmd/switch-nexd/`):

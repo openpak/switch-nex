@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/prudplite"
 	"github.com/openpak/switch-nex/redact"
 	"github.com/openpak/switch-nex/rmc"
@@ -149,6 +150,25 @@ func resolveRoomCode(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 // The request shape is the only thing that tells them apart.
 func probeOrTournaments(env *Env, msg *rmc.RMCMessage) []byte {
 	if isTournamentIDList(msg.Body) {
+		if env.mk8dReady() {
+			ids, err := readTournamentIDList(msg.Body)
+			if err != nil {
+				return errorResp(msg, rmc.ResultInvalidArgument)
+			}
+			if len(ids) > 0 {
+				ctx, cancel := ctxDB()
+				stored, err := env.MK8D.GetTournamentsByIDs(ctx, ids)
+				cancel()
+				if err == nil {
+					w := rmc.NewWriter()
+					w.List(len(stored))
+					for _, t := range stored {
+						w.Struct(t.Version, TournamentWithID(t.Blob, t.ID))
+					}
+					return success(msg, w.Bytes())
+				}
+			}
+		}
 		return emptyList(msg)
 	}
 	w := rmc.NewWriter()
@@ -164,10 +184,27 @@ func isTournamentIDList(body []byte) bool {
 	}
 	r := rmc.NewReader(body)
 	n, err := r.ListHeader()
-	if err != nil {
+	if err != nil || n > 256 {
 		return false
 	}
 	return len(body) == 4+4*int(n)
+}
+
+func readTournamentIDList(body []byte) ([]uint32, error) {
+	r := rmc.NewReader(body)
+	n, err := r.ListHeader()
+	if err != nil || n > 256 {
+		return nil, errBadList
+	}
+	out := make([]uint32, 0, n)
+	for range n {
+		id, err := r.U32()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -284,13 +321,84 @@ func createTournament(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 	return success(msg, w.Bytes())
 }
 
+// createTournamentMK8D handles 0x6D/0x36 CreateSimpleSearchObject -> u32 id.
+func createTournamentMK8D(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	r := rmc.NewReader(msg.Body)
+	version, blob, err := readTournamentBlob(r)
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	logHex(env, c.PID, "CreateSimpleSearchObject", blob)
+	ctx, cancel := ctxDB()
+	id, err := env.MK8D.SaveTournament(ctx, c.PID, version, blob)
+	cancel()
+	if err != nil {
+		log.Printf("[%s] mk8d: create tournament: %v", env.Name, err)
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	w := rmc.NewWriter()
+	w.U32(id)
+	return success(msg, w.Bytes())
+}
+
+// updateTournamentMK8D handles 0x6D/0x37 UpdateSimpleSearchObject(id, obj) -> void.
+func updateTournamentMK8D(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	r := rmc.NewReader(msg.Body)
+	id, err := r.U32()
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	version, blob, err := readTournamentBlob(r)
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	ctx, cancel := ctxDB()
+	ok, err := env.MK8D.UpdateTournament(ctx, id, c.PID, version, blob)
+	cancel()
+	if err != nil {
+		log.Printf("[%s] mk8d: update tournament %d: %v", env.Name, id, err)
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	if !ok {
+		return errorResp(msg, rmc.ResultPermissionDenied)
+	}
+	return success(msg, nil)
+}
+
+func readTournamentBlob(r *rmc.Reader) (uint8, []byte, error) {
+	version, length, err := r.StructHeader()
+	if err != nil || length == 0 || int(length) > r.Remaining() {
+		return 0, nil, errBadList
+	}
+	blob := make([]byte, length)
+	for i := range blob {
+		b, err := r.U8()
+		if err != nil {
+			return 0, nil, err
+		}
+		blob[i] = b
+	}
+	return version, blob, nil
+}
+
 // searchTournaments answers the list: u32 count, then each entry framed.
 func searchTournaments(env *Env, msg *rmc.RMCMessage) []byte {
 	env.hydrate()
 	all := env.tournaments.all()
 	if env.mk8dReady() {
+		var stored []MK8DTournament
+		var err error
 		ctx, cancel := ctxDB()
-		stored, err := env.MK8D.ListTournaments(ctx, maxTournaments)
+		if len(msg.Body) > 0 {
+			q, perr := readMK8DSearchParam(msg.Body)
+			if perr != nil {
+				cancel()
+				return errorResp(msg, rmc.ResultInvalidArgument)
+			}
+			stored, err = env.MK8D.SearchTournaments(ctx, q)
+		} else {
+			stored, err = env.MK8D.ListTournaments(ctx, maxTournaments)
+		}
 		cancel()
 		if err == nil {
 			all = all[:0]
@@ -304,6 +412,92 @@ func searchTournaments(env *Env, msg *rmc.RMCMessage) []byte {
 	for _, t := range all {
 		w.Struct(t.version, t.blob)
 	}
+	return success(msg, w.Bytes())
+}
+
+func readMK8DSearchParam(body []byte) (MK8DTournamentSearch, error) {
+	var q MK8DTournamentSearch
+	_, s, err := rmc.NewReader(body).Struct()
+	if err != nil {
+		return q, err
+	}
+	if q.ID, err = s.U32(); err != nil {
+		return q, err
+	}
+	if q.Owner, err = s.U64(); err != nil {
+		return q, err
+	}
+	n, err := s.ListHeader()
+	if err != nil || n > 64 {
+		return q, errBadList
+	}
+	for range n {
+		_, c, err := s.Struct()
+		if err != nil {
+			return q, err
+		}
+		val, err := c.U32()
+		if err != nil {
+			return q, err
+		}
+		op, err := c.U32()
+		if err != nil {
+			return q, err
+		}
+		q.Conditions = append(q.Conditions, MK8DSearchCondition{Value: val, Operator: op})
+	}
+	if q.Code, err = s.String(); err != nil {
+		return q, err
+	}
+	q.Offset, q.Limit, err = readResultRange(s)
+	if err != nil {
+		return q, err
+	}
+	if s.Remaining() >= 8 {
+		if dt, err := s.U64(); err == nil && dt != 0 {
+			q.DateTime = switchnex.ParseDateTime(dt)
+		}
+	}
+	return q, nil
+}
+
+func registerFavoriteTournament(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	id, err := rmc.NewReader(msg.Body).U32()
+	if err != nil || id == 0 {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	ctx, cancel := ctxDB()
+	err = env.MK8D.RegisterFavoriteTournament(ctx, c.PID, id)
+	cancel()
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	return success(msg, nil)
+}
+
+func unregisterFavoriteTournament(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	id, err := rmc.NewReader(msg.Body).U32()
+	if err != nil || id == 0 {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	ctx, cancel := ctxDB()
+	err = env.MK8D.UnregisterFavoriteTournament(ctx, c.PID, id)
+	cancel()
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	return success(msg, nil)
+}
+
+func getFavoriteTournaments(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	ctx, cancel := ctxDB()
+	ids, err := env.MK8D.FavoriteTournaments(ctx, c.PID)
+	cancel()
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	w := rmc.NewWriter()
+	writeU32List(w, ids)
 	return success(msg, w.Bytes())
 }
 

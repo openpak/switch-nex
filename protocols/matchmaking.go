@@ -400,13 +400,34 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		}
 		return success(msg, simplePlayingSessionList(env, pids))
 
-	case 0x41: // CustomFriendsQuery -> empty list
-		return emptyList(msg)
+	case 0x41:
+		if env.mk8dReady() {
+			return getFavoriteTournaments(env, c, msg)
+		}
+		return emptyList(msg) // CustomFriendsQuery -> empty list
 
-	case 0x37, 0x44: // arena / private-room code create -> (String code, DateTime)
+	case 0x36:
+		if env.mk8dReady() {
+			return createTournamentMK8D(env, c, msg)
+		}
+		return notImplemented(env, msg)
+
+	case 0x37:
+		if env.mk8dReady() {
+			return updateTournamentMK8D(env, c, msg)
+		}
+		return createRoomCode(env, c, msg) // Smash arena code create
+
+	case 0x44: // private-room code create -> (String code, DateTime)
 		return createRoomCode(env, c, msg)
 
-	case 0x38, 0x45: // arena / private-room code resolve -> u32 gid
+	case 0x38:
+		if env.mk8dReady() {
+			return deleteTournament(env, c, msg, r)
+		}
+		return resolveRoomCode(env, msg, r) // Smash arena code resolve
+
+	case 0x45: // private-room code resolve -> u32 gid
 		return resolveRoomCode(env, msg, r)
 
 	case 0x3A: // one number, two meanings — see probeOrTournaments
@@ -415,8 +436,17 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	case 0x39: // TournamentSearch -> list of tournament descriptors
 		return searchTournaments(env, msg)
 
-	case 0x3F: // TournamentJoin -> empty success
+	case 0x3F: // MK8D RegisterFavoriteCompetition / TournamentJoin -> empty success
+		if env.mk8dReady() {
+			return registerFavoriteTournament(env, c, msg)
+		}
 		return success(msg, nil)
+
+	case 0x40: // MK8D UnregisterFavoriteCompetition
+		if env.mk8dReady() {
+			return unregisterFavoriteTournament(env, c, msg)
+		}
+		return notImplemented(env, msg)
 
 	default:
 		return notImplemented(env, msg)

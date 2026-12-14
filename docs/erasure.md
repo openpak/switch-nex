@@ -26,13 +26,14 @@ Authorization: Bearer $ACCOUNT_ERASE_KEY
 | Where | What | Decision |
 | --- | --- | --- |
 | `scores.entries` | every score row of the PIDs, all titles, including rows queued for import into the core | deleted |
-| `scores.blobs` `r2board`, `r2common`, `rkcommon`, `festvote` | Ranking2 boards and profiles, Ranking common data, Splatfest votes (key ends in the PID in hex) | deleted |
-| `scores.blobs` `festsum` | Splatfest team sums | kept: an aggregate with no player in it |
+| `scores.blobs` `r2board`, `r2common`, `rkcommon`, `festvote`, `arms_fest_player`, `t99_event_player` | Ranking2 boards and profiles, Ranking common data, Splatfest votes, ARMS Party Crash and Tetris 99 player records (key ends in the PID in hex) | deleted |
+| `scores.blobs` `festsum`, `arms_fest_sum` | Splatfest and ARMS Party Crash team sums | kept: an aggregate with no player in it |
+| `scores.blobs` `arms_fests` | Operator Party Crash schedule definitions | kept: no player identity in it |
 | `scores.blobs` `recall` | address to PID reconnect table (24 h) | the PID is removed from the unit's table, memory and database copy |
 | `smm2.users` | the maker profile (name, Mii, clothes) | deleted |
 | `smm2.courses` unpublished/deleted + `smm2.relations` + bucket `course/<id>.bcd`, `relation/<id>/<typ>` | | deleted |
 | `smm2.courses` published (status 1) | | **kept**, owner set to 0, credited to nobody (other players have them saved) |
-| `mk8d.common_data`, `score_packs`, `scores`, `competition_scores` | profile and the legacy score rows | deleted |
+| `mk8d.common_data`, `score_packs`, `scores`, `competition_scores`, `favorite_tournaments` | profile, legacy score rows, and favorite tournaments | deleted |
 | `mk8d.objects` + bucket `ghost/<id>.bin` | ghosts and data objects | deleted |
 | `mk8d.tournaments` | tournaments the player created | **kept**, owner 0 (players joined them) |
 | process memory | friends, notification data, title version, NAT class, Ranking records, Splatfest votes, SMM2 profile cache, tournaments, nx-baas proof and voice records | dropped |

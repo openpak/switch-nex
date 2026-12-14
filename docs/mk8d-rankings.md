@@ -117,8 +117,17 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 | `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (replay finish time) |
 | `GET /api/v1/objects/{id}` / `/body` | one ghost / its bytes as an attachment (501 without a bucket) |
 | `GET /api/v1/players/{pid}/rankings` | `{items: [{course, rank, of, time_ms, time}]}` |
-| `GET /api/v1/tournaments` | tournaments, newest first |
+| `GET /api/v1/tournaments` | tournaments, official/newest first (`?official=true` filters to operator Weekend Cups; includes `repeat_type`, `gameset_num`, `icon_type`, `battle_time`, `red_team`, `blue_team`, `start_daytime..end_time`, `team_scores`) |
 | `GET /api/v1/tournaments/{id}?season=` | one tournament with the top 100 of a season (current by default) |
+
+Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-Internal-Key`, `Cache-Control: no-store`):
+
+- `POST /internal/v1/tournaments/validate` — validate an official cup payload (`SimpleSearchObject` + `0x5a5a` metadata round-trip) without writing.
+- `PUT /internal/v1/tournaments` — create/update an official cup (`official = true`; players cannot modify or delete official cups via NEX).
+- `DELETE /internal/v1/tournaments/{id}` — soft-delete an official cup.
+- `GET /internal/v1/tournaments/{id}/participants?season=` — export Switch subject hex PIDs, scores, and teams for Rewards grants.
+
+MK8D NEX MatchmakeExtension (`0x6D`) handlers `0x36..0x41` (`CreateSimpleSearchObject`, `UpdateSimpleSearchObject`, `DeleteSimpleSearchObject`, `SearchSimpleSearchObject` with `SimpleSearchParam`, `SearchSimpleSearchObjectByObjectIds`, `Register/Unregister/GetFavoriteCompetition`) are gated on `env.MK8D != nil` so non-MK8D titles keep room codes and probes unchanged. Competition score uploads emit `kart_tournaments_entered` keyed per season as `mk8d:<tournament_id>:<season>` and aggregate real `TeamScores`. Note that MK8D live tournament/cup flows (`0x36..0x41` and `0x70/0x10..0x12`) still await end-to-end Switch/Harbor capture.
 
 Only finished, public (permission 0) ghosts are listed or served.
 

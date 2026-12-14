@@ -263,7 +263,9 @@ type Env struct {
 	tournaments tournamentStore
 	referee     roundStore
 	ranking     rankingStore
-	festivals   festivalStore // Splatoon 2 Splatfest tallies (splatoon2_fest.go)
+	festivals   festivalStore  // Splatoon 2 Splatfest tallies (splatoon2_fest.go)
+	armsFests   armsFestaStore // ARMS Party Crash schedules & DataStore ratings (arms_festa.go)
+	t99Events   t99EventStore  // Tetris 99 Maximus Cup round participants (t99_events.go)
 	r2common    r2CommonStore
 	persistOnce sync.Once // loads the durable copies of the stores above (persist.go)
 	smm2        smm2Store

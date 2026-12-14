@@ -19,3 +19,9 @@ Tetris 99 (`010040600C5CE000`, update 2.6.0) is registered in `cmd/switch-nexd` 
   `Tetris99` profile can log the client's login fields (`TETRIS99_EAGLE_URL`,
   `TETRIS99_EAGLE_LISTEN`); readiness and routing still use the 2.x framing until the wire
   is measured. Overrides: `TETRIS99_SOURCE_KEY_BYTES`, `TETRIS99_INTEGER_SETTINGS`.
+
+## Maximus Cups & Referee Tracking
+
+- **BCAT delivery**: Event metadata and assets (`event_info_02/event.dat`, `event_asset_02/event.dat`, `theme_data_03/*`) are served by `openpak/news` (`bcatserve`) + `openpak/nx-bcat`, not `switch-nex`.
+- **MatchmakeReferee (`0x78`) round tracking**: When `StartRound` carries an Eagle `eventID > 0`, `switch-nex` persists per-player round counts in `scores.blobs` (`t99_event_player`), emits Rewards `tetris99_maximus_cups_joined` (`Keys: ["t99:<event_id>"]`), and exposes `GET /internal/v1/events/{id}/participants` on `:23152` gated by `NX_INTERNAL_KEY` (`Cache-Control: no-store`).
+- **Verification status**: Automated unit tests cover `StartRound` parsing, persistence, Rewards emission, account erasure, and the HTTP participants endpoint. End-to-end Eagle 2.6.1 multiplayer and Maximus Cup console verification remain unmeasured on retail hardware / Harbor.

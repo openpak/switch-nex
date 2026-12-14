@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,13 +61,43 @@ CREATE TABLE IF NOT EXISTS mk8d.tournaments (
   name text NOT NULL DEFAULT '',
   description text NOT NULL DEFAULT '',
   community_code text NOT NULL DEFAULT '',
+  community_id bigint NOT NULL DEFAULT 0,
   attributes bigint[] NOT NULL DEFAULT '{}',
   starts timestamptz,
   ends timestamptz,
+  start_daytime bigint NOT NULL DEFAULT 0,
+  end_daytime bigint NOT NULL DEFAULT 0,
+  start_time bigint NOT NULL DEFAULT 0,
+  end_time bigint NOT NULL DEFAULT 0,
+  repeat_type integer NOT NULL DEFAULT 0,
+  gameset_num integer NOT NULL DEFAULT 0,
+  icon_type integer NOT NULL DEFAULT 0,
+  battle_time integer NOT NULL DEFAULT 0,
+  red_team text NOT NULL DEFAULT '',
+  blue_team text NOT NULL DEFAULT '',
+  official boolean NOT NULL DEFAULT false,
   season bigint NOT NULL DEFAULT 1,
   deleted boolean NOT NULL DEFAULT false,
   created timestamptz NOT NULL DEFAULT now(),
   updated timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS official boolean NOT NULL DEFAULT false;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS community_id bigint NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS start_daytime bigint NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS end_daytime bigint NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS start_time bigint NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS end_time bigint NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS repeat_type integer NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS gameset_num integer NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS icon_type integer NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS battle_time integer NOT NULL DEFAULT 0;
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS red_team text NOT NULL DEFAULT '';
+ALTER TABLE mk8d.tournaments ADD COLUMN IF NOT EXISTS blue_team text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS mk8d.favorite_tournaments (
+  pid bigint NOT NULL,
+  tournament_id bigint NOT NULL,
+  created timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (pid, tournament_id)
 );
 CREATE TABLE IF NOT EXISTS mk8d.competition_scores (
   competition bigint NOT NULL,
@@ -271,17 +302,23 @@ func (s *Store) CompetitionScores(ctx context.Context, id uint32, n uint32, top 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, protocols.CompetitionSeason{Season: uint32(season), TeamScores: make([]uint32, 4), Scores: scores, Participants: uint32(total)})
+		ts, err := s.Core.SeasonTeamScores(ctx, id, uint32(season))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, protocols.CompetitionSeason{Season: uint32(season), TeamScores: ts, Scores: scores, Participants: uint32(total)})
 	}
 	return out, nil
 }
 
-// CompetitionList lists the tournaments, most players first (players of the current season).
+// CompetitionList lists the public tournaments, most players first (players of the current season).
 func (s *Store) CompetitionList(ctx context.Context, offset, limit int) ([]protocols.CompetitionSummary, error) {
 	if s.Core == nil {
 		return nil, errNoCore
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, season FROM mk8d.tournaments WHERE NOT deleted ORDER BY id LIMIT 500`)
+	rows, err := s.pool.Query(ctx, `SELECT id, season FROM mk8d.tournaments
+WHERE NOT deleted AND (array_length(attributes, 1) IS NULL OR (attributes[1] = 1 AND COALESCE(attributes[13], 0) <> 2 AND COALESCE(attributes[14], 0) <> 2))
+ORDER BY official DESC, id LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +343,11 @@ func (s *Store) CompetitionList(ctx context.Context, offset, limit int) ([]proto
 			return nil, err
 		}
 		all[i].Participants = uint32(n)
+		ts, err := s.Core.SeasonTeamScores(ctx, all[i].ID, uint32(seasons[i]))
+		if err != nil {
+			return nil, err
+		}
+		all[i].TeamScores = ts
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Participants > all[j].Participants })
 	if offset >= len(all) {
@@ -324,20 +366,36 @@ func (s *Store) SaveTournament(ctx context.Context, owner uint64, version uint8,
 	// A console that sent its own object id keeps it only when free; ours wins.
 	blob = protocols.TournamentWithID(blob, uint32(id))
 	d := ParseDescriptor(blob)
-	_, err := s.pool.Exec(ctx, `INSERT INTO mk8d.tournaments (id, owner, version, blob, name, description, community_code, attributes, starts, ends)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-ON CONFLICT (id) DO UPDATE SET owner=$2, version=$3, blob=$4, name=$5, description=$6, community_code=$7, attributes=$8,
-  starts=$9, ends=$10, deleted=false, updated=now()`,
-		id, i64(owner), int16(version), blob, d.Name, d.Description, d.Code, d.Attributes, d.Start, d.End)
+	_, err := s.pool.Exec(ctx, `INSERT INTO mk8d.tournaments (
+  id, owner, version, blob, name, description, community_code, community_id, attributes,
+  starts, ends, start_daytime, end_daytime, start_time, end_time,
+  repeat_type, gameset_num, icon_type, battle_time, red_team, blue_team
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+ON CONFLICT (id) DO UPDATE SET owner=$2, version=$3, blob=$4, name=$5, description=$6, community_code=$7, community_id=$8,
+  attributes=$9, starts=$10, ends=$11, start_daytime=$12, end_daytime=$13, start_time=$14, end_time=$15,
+  repeat_type=$16, gameset_num=$17, icon_type=$18, battle_time=$19, red_team=$20, blue_team=$21,
+  deleted=false, updated=now()
+WHERE NOT mk8d.tournaments.official`,
+		id, i64(owner), int16(version), blob, d.Name, d.Description, d.Code, int64(d.CommunityID), d.Attributes,
+		d.Start, d.End, int64(d.StartDaytime), int64(d.EndDaytime), int64(d.StartTime), int64(d.EndTime),
+		int(d.RepeatType), int(d.GamesetNum), int(d.IconType), int(d.BattleTime), d.RedTeam, d.BlueTeam)
 	return uint32(id), err
 }
 
-func (s *Store) ListTournaments(ctx context.Context, limit int) ([]protocols.MK8DTournament, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob FROM mk8d.tournaments
-WHERE NOT deleted AND blob IS NOT NULL ORDER BY id DESC LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) UpdateTournament(ctx context.Context, id uint32, owner uint64, version uint8, blob []byte) (bool, error) {
+	blob = protocols.TournamentWithID(blob, id)
+	d := ParseDescriptor(blob)
+	t, err := s.pool.Exec(ctx, `UPDATE mk8d.tournaments SET version=$3, blob=$4, name=$5, description=$6, community_code=$7,
+  community_id=$8, attributes=$9, starts=$10, ends=$11, start_daytime=$12, end_daytime=$13, start_time=$14, end_time=$15,
+  repeat_type=$16, gameset_num=$17, icon_type=$18, battle_time=$19, red_team=$20, blue_team=$21, updated=now()
+WHERE id=$1 AND owner=$2 AND NOT deleted AND NOT official`,
+		int64(id), i64(owner), int16(version), blob, d.Name, d.Description, d.Code,
+		int64(d.CommunityID), d.Attributes, d.Start, d.End, int64(d.StartDaytime), int64(d.EndDaytime), int64(d.StartTime), int64(d.EndTime),
+		int(d.RepeatType), int(d.GamesetNum), int(d.IconType), int(d.BattleTime), d.RedTeam, d.BlueTeam)
+	return t.RowsAffected() > 0, err
+}
+
+func scanMK8DTournaments(rows pgx.Rows) ([]protocols.MK8DTournament, error) {
 	defer rows.Close()
 	var out []protocols.MK8DTournament
 	for rows.Next() {
@@ -353,10 +411,117 @@ WHERE NOT deleted AND blob IS NOT NULL ORDER BY id DESC LIMIT $1`, limit)
 	return out, rows.Err()
 }
 
+func (s *Store) ListTournaments(ctx context.Context, limit int) ([]protocols.MK8DTournament, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob FROM mk8d.tournaments
+WHERE NOT deleted AND blob IS NOT NULL ORDER BY official DESC, id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanMK8DTournaments(rows)
+}
+
+func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamentSearch) ([]protocols.MK8DTournament, error) {
+	where, args := []string{"NOT deleted", "blob IS NOT NULL"}, []any{}
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, fmt.Sprintf(cond, len(args)))
+	}
+	if q.ID != 0 {
+		add("id = $%d", int64(q.ID))
+	}
+	if q.Owner != 0 {
+		add("owner = $%d", i64(q.Owner))
+	}
+	if q.Code != "" {
+		add("community_code = $%d", q.Code)
+	}
+	if !q.DateTime.IsZero() {
+		add("(starts IS NULL OR starts <= $%d)", q.DateTime.UTC())
+		add("(ends IS NULL OR ends >= $%d)", q.DateTime.UTC())
+	}
+	ops := map[uint32]string{1: "=", 2: ">", 3: "<", 4: ">=", 5: "<="}
+	for i, c := range q.Conditions {
+		if i >= 20 {
+			break
+		}
+		if c.Operator == 0 {
+			continue
+		}
+		op, ok := ops[c.Operator]
+		if !ok {
+			return nil, fmt.Errorf("unknown search operator %d", c.Operator)
+		}
+		args = append(args, int64(c.Value))
+		where = append(where, fmt.Sprintf("attributes[%d] %s $%d", i+1, op, len(args)))
+	}
+	limit := int(q.Limit)
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	offset := int(q.Offset)
+	if offset < 0 {
+		offset = 0
+	}
+	args = append(args, limit, offset)
+	sql := fmt.Sprintf(`SELECT id, owner, version, blob FROM mk8d.tournaments WHERE %s ORDER BY official DESC, id DESC LIMIT $%d OFFSET $%d`,
+		strings.Join(where, " AND "), len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanMK8DTournaments(rows)
+}
+
+func (s *Store) GetTournamentsByIDs(ctx context.Context, ids []uint32) ([]protocols.MK8DTournament, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	in := make([]int64, len(ids))
+	for i, id := range ids {
+		in[i] = int64(id)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob FROM mk8d.tournaments
+WHERE id = ANY($1) AND NOT deleted AND blob IS NOT NULL ORDER BY official DESC, id DESC`, in)
+	if err != nil {
+		return nil, err
+	}
+	return scanMK8DTournaments(rows)
+}
+
 func (s *Store) DeleteTournament(ctx context.Context, id uint32, owner uint64) (bool, error) {
-	t, err := s.pool.Exec(ctx, `UPDATE mk8d.tournaments SET deleted=true, updated=now() WHERE id=$1 AND owner=$2 AND NOT deleted`,
+	t, err := s.pool.Exec(ctx, `UPDATE mk8d.tournaments SET deleted=true, updated=now() WHERE id=$1 AND owner=$2 AND NOT deleted AND NOT official`,
 		int64(id), i64(owner))
 	return t.RowsAffected() > 0, err
+}
+
+func (s *Store) RegisterFavoriteTournament(ctx context.Context, pid uint64, id uint32) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO mk8d.favorite_tournaments (pid, tournament_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		i64(pid), int64(id))
+	return err
+}
+
+func (s *Store) UnregisterFavoriteTournament(ctx context.Context, pid uint64, id uint32) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM mk8d.favorite_tournaments WHERE pid=$1 AND tournament_id=$2`, i64(pid), int64(id))
+	return err
+}
+
+func (s *Store) FavoriteTournaments(ctx context.Context, pid uint64) ([]uint32, error) {
+	rows, err := s.pool.Query(ctx, `SELECT f.tournament_id FROM mk8d.favorite_tournaments f
+JOIN mk8d.tournaments t ON t.id = f.tournament_id
+WHERE f.pid=$1 AND NOT t.deleted ORDER BY f.created ASC, f.tournament_id ASC`, i64(pid))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uint32
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, uint32(id))
+	}
+	return out, rows.Err()
 }
 
 // --- ghosts ---------------------------------------------------------------

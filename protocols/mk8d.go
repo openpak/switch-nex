@@ -107,6 +107,24 @@ type CompetitionSummary struct {
 	TeamScores   []uint32
 }
 
+// MK8DSearchCondition filters one tournament attribute column.
+// Operators follow NEX SimpleSearchCondition: 1(=), 2(>), 3(<), 4(>=), 5(<=).
+type MK8DSearchCondition struct {
+	Value    uint32
+	Operator uint32
+}
+
+// MK8DTournamentSearch mirrors NEX SimpleSearchParam for 0x6D/0x39.
+type MK8DTournamentSearch struct {
+	ID         uint32
+	Owner      uint64
+	Conditions []MK8DSearchCondition
+	Code       string
+	DateTime   time.Time
+	Offset     uint32
+	Limit      uint32
+}
+
 // MK8DTournament is a stored SimpleSearchObject descriptor.
 type MK8DTournament struct {
 	ID      uint32
@@ -167,8 +185,14 @@ type MK8DBackend interface {
 	CompetitionList(ctx context.Context, offset, limit int) ([]CompetitionSummary, error)
 
 	SaveTournament(ctx context.Context, owner uint64, version uint8, blob []byte) (uint32, error)
+	UpdateTournament(ctx context.Context, id uint32, owner uint64, version uint8, blob []byte) (bool, error)
 	ListTournaments(ctx context.Context, limit int) ([]MK8DTournament, error)
+	SearchTournaments(ctx context.Context, q MK8DTournamentSearch) ([]MK8DTournament, error)
+	GetTournamentsByIDs(ctx context.Context, ids []uint32) ([]MK8DTournament, error)
 	DeleteTournament(ctx context.Context, id uint32, owner uint64) (bool, error)
+	RegisterFavoriteTournament(ctx context.Context, pid uint64, id uint32) error
+	UnregisterFavoriteTournament(ctx context.Context, pid uint64, id uint32) error
+	FavoriteTournaments(ctx context.Context, pid uint64) ([]uint32, error)
 
 	NewObject(ctx context.Context, o MK8DObject) (uint64, error)
 	CompleteObject(ctx context.Context, owner, id uint64, size uint32) (bool, error)

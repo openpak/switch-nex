@@ -53,6 +53,7 @@ func (s *Store) ErasePIDs(ctx context.Context, pids []uint64, blobs *Blobs) (int
 		{`DELETE FROM mk8d.objects WHERE owner = ANY($1)`, ids},
 		{`DELETE FROM mk8d.scores WHERE pid = ANY($1)`, ids},
 		{`DELETE FROM mk8d.competition_scores WHERE pid = ANY($1)`, ids},
+		{`DELETE FROM mk8d.favorite_tournaments WHERE pid = ANY($1)`, ids},
 		{`DELETE FROM mk8d.common_data WHERE pid = ANY($1)`, ids},
 		{`DELETE FROM mk8d.score_packs WHERE pid = ANY($1)`, ids},
 		{`UPDATE mk8d.tournaments SET owner = 0 WHERE owner = ANY($1)`, ids},

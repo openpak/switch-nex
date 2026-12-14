@@ -204,7 +204,7 @@ func competitionUpload(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	// One tournament entered per (tournament, season, player): a better score re-uploaded
 	// never counts twice. The distinct key is the tournament id.
 	env.Rewards.Event(emit.Event{ID: fmt.Sprintf("mk8d:tour:%d:%d:%d:entered", u.ID, u.Season, c.PID), Metric: "kart_tournaments_entered",
-		Player: &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", c.PID)}, Keys: []string{fmt.Sprint(u.ID)}})
+		Player: &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", c.PID)}, Keys: []string{fmt.Sprintf("mk8d:%d:%d", u.ID, u.Season)}})
 }
 
 // competitionRanking answers GetCompetitionRankingScore: the last N+1 seasons.

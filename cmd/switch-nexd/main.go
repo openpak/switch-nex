@@ -507,6 +507,9 @@ var titles = []title{
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
+		if e.IntegerSettings == nil {
+			e.IntegerSettings = e.ArmsIntegerSettings
+		}
 	}},
 	{"mario-kart-8-deluxe", 22150, "", func(e *protocols.Env) {
 		// SecureStream is selected by the station scheme. Advertising prudp
@@ -1574,6 +1577,12 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	if s.env.Name == "splatoon-2" {
 		mux.HandleFunc("GET /api/v1/fests.json", s.splatoon2Fests)
 		mux.HandleFunc("GET /internal/v1/fests/{id}/participants", s.splatoon2FestParticipants)
+	}
+	if s.env.Name == "arms" {
+		s.registerArmsFestaRoutes(mux)
+	}
+	if s.env.Name == "tetris-99" {
+		s.registerT99EventRoutes(mux)
 	}
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)

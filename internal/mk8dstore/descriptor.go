@@ -5,28 +5,56 @@ import (
 	"time"
 	"unicode/utf16"
 
+	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/rmc"
 )
 
 // Descriptor is what the site shows of a tournament, read best-effort from a
 // SimpleSearchObject (NintendoClients wiki, "Matchmake Extension Protocol
-// (MK8D)"): object id, owner, attributes, metadata, community id, code,
-// datetime attribute. A descriptor that does not parse leaves the fields empty;
-// the raw blob is always stored.
+// (MK8D)") and packed back into SimpleSearchObject + 0x5a5a metadata when
+// publishing official Weekend Cups. A descriptor that does not parse leaves
+// the fields empty; the raw blob is always stored.
 type Descriptor struct {
-	Name, Description, Code string
-	Attributes              []int64
-	Start, End              *time.Time
+	ID                       uint32
+	Owner                    uint64
+	Name, Description, Code  string
+	CommunityID              uint32
+	Attributes               []int64
+	StartDaytime, EndDaytime uint32
+	StartTime, EndTime       uint32
+	Start, End               *time.Time
+	Revision                 uint8
+	Version                  uint32
+	IconType                 uint8
+	RepeatType               uint32
+	GamesetNum               uint32
+	RedTeam, BlueTeam        string
+	BattleTime, UpdateDate   uint32
+}
+
+type tournamentMeta struct {
+	Revision   uint8
+	Version    uint32
+	Name       string
+	IconType   uint8
+	Desc       string
+	RepeatType uint32
+	GamesetNum uint32
+	RedTeam    string
+	BlueTeam   string
+	BattleTime uint32
+	UpdateDate uint32
 }
 
 // ParseDescriptor reads the structure contents (no header) of a SimpleSearchObject.
 func ParseDescriptor(blob []byte) (d Descriptor) {
 	d.Attributes = []int64{}
 	r := rmc.NewReader(blob)
-	if _, err := r.U32(); err != nil { // object id
+	var err error
+	if d.ID, err = r.U32(); err != nil { // object id
 		return
 	}
-	if _, err := r.U64(); err != nil { // owner
+	if d.Owner, err = r.U64(); err != nil { // owner
 		return
 	}
 	n, err := r.ListHeader()
@@ -44,8 +72,13 @@ func ParseDescriptor(blob []byte) (d Descriptor) {
 	if err != nil {
 		return
 	}
-	d.Name, d.Description = parseMetadata(meta)
-	if _, err = r.U32(); err != nil { // community id
+	tm := parseTournamentMeta(meta)
+	d.Name, d.Description = tm.Name, tm.Desc
+	d.Revision, d.Version, d.IconType = tm.Revision, tm.Version, tm.IconType
+	d.RepeatType, d.GamesetNum = tm.RepeatType, tm.GamesetNum
+	d.RedTeam, d.BlueTeam = tm.RedTeam, tm.BlueTeam
+	d.BattleTime, d.UpdateDate = tm.BattleTime, tm.UpdateDate
+	if d.CommunityID, err = r.U32(); err != nil {
 		return
 	}
 	if d.Code, err = r.String(); err != nil {
@@ -55,10 +88,17 @@ func ParseDescriptor(blob []byte) (d Descriptor) {
 	if err != nil {
 		return
 	}
-	for range 4 {
-		if _, err = dt.U32(); err != nil {
-			return
-		}
+	if d.StartDaytime, err = dt.U32(); err != nil {
+		return
+	}
+	if d.EndDaytime, err = dt.U32(); err != nil {
+		return
+	}
+	if d.StartTime, err = dt.U32(); err != nil {
+		return
+	}
+	if d.EndTime, err = dt.U32(); err != nil {
+		return
 	}
 	if v, err := dt.U64(); err == nil {
 		d.Start = unpackDateTime(v)
@@ -73,12 +113,86 @@ func unpackDateTime(v uint64) *time.Time {
 	if v == 0 {
 		return nil
 	}
-	y, mo, dd := int(v>>26), int(v>>22&0xF), int(v>>17&0x1F)
-	if y < 2000 || y > 2100 || mo < 1 || mo > 12 || dd < 1 {
+	t := switchnex.ParseDateTime(v)
+	if t.IsZero() {
 		return nil
 	}
-	t := time.Date(y, time.Month(mo), dd, int(v>>12&0x1F), int(v>>6&0x3F), int(v&0x3F), 0, time.UTC)
 	return &t
+}
+
+func packDateTime(t *time.Time) uint64 {
+	if t == nil || t.IsZero() {
+		return 0
+	}
+	return switchnex.MakeDateTime(t.UTC())
+}
+
+// EncodeTournamentMetadata packs d's title/rules metadata into the 0x5a5a big-endian chunk format.
+func EncodeTournamentMetadata(d Descriptor) []byte {
+	encStr := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.BigEndian.AppendUint16(b, u)
+		}
+		return append(b, 0, 0)
+	}
+	u32 := func(v uint32) []byte {
+		return binary.BigEndian.AppendUint32(nil, v)
+	}
+	blob := []byte{0x5a, 0x5a}
+	chunk := func(id byte, data []byte) {
+		blob = append(blob, id)
+		blob = binary.BigEndian.AppendUint16(blob, uint16(len(data)))
+		blob = append(blob, data...)
+	}
+	ver := d.Version
+	if ver == 0 {
+		ver = 1
+	}
+	chunk(0, []byte{d.Revision})
+	chunk(1, u32(ver))
+	chunk(2, encStr(d.Name))
+	chunk(3, []byte{d.IconType})
+	chunk(4, encStr(d.Description))
+	chunk(5, u32(d.RepeatType))
+	chunk(6, u32(d.GamesetNum))
+	if d.RedTeam != "" {
+		chunk(7, encStr(d.RedTeam))
+	}
+	if d.BlueTeam != "" {
+		chunk(8, encStr(d.BlueTeam))
+	}
+	chunk(9, u32(d.BattleTime))
+	chunk(11, u32(d.UpdateDate))
+	return append(blob, 255)
+}
+
+// EncodeSimpleSearchObject builds the wire contents (no outer structure header)
+// of a SimpleSearchObject descriptor for id and owner.
+func EncodeSimpleSearchObject(id uint32, owner uint64, d Descriptor) []byte {
+	w := rmc.NewWriter()
+	w.U32(id)
+	w.U64(owner)
+	attrs := d.Attributes
+	if len(attrs) > 64 {
+		attrs = attrs[:64]
+	}
+	w.List(len(attrs))
+	for _, a := range attrs {
+		w.U32(uint32(a))
+	}
+	w.QBuffer(EncodeTournamentMetadata(d))
+	w.U32(d.CommunityID)
+	w.String(d.Code)
+	w.StructOf(0, func(w *rmc.Writer) {
+		w.U32(d.StartDaytime)
+		w.U32(d.EndDaytime)
+		w.U32(d.StartTime)
+		w.U32(d.EndTime)
+		w.U64(packDateTime(d.Start))
+		w.U64(packDateTime(d.End))
+	})
+	return w.Bytes()
 }
 
 // parseMetadata reads the game's chunked metadata blob: big-endian chunks
@@ -86,6 +200,11 @@ func unpackDateTime(v uint64) *time.Time {
 // chunk 4 the description as UTF-16BE. INFERRED from the Wii U title's layout
 // (the Deluxe client has not been captured); a blob that does not fit yields "".
 func parseMetadata(data []byte) (name, desc string) {
+	tm := parseTournamentMeta(data)
+	return tm.Name, tm.Desc
+}
+
+func parseTournamentMeta(data []byte) (tm tournamentMeta) {
 	if len(data) < 3 || binary.BigEndian.Uint16(data) != 0x5a5a {
 		return
 	}
@@ -119,5 +238,26 @@ func parseMetadata(data []byte) (name, desc string) {
 		}
 		return string(utf16.Decode(u))
 	}
-	return str(chunks[2]), str(chunks[4])
+	u32 := func(b []byte) uint32 {
+		if len(b) >= 4 {
+			return binary.BigEndian.Uint32(b)
+		}
+		return 0
+	}
+	if b := chunks[0]; len(b) > 0 {
+		tm.Revision = b[0]
+	}
+	tm.Version = u32(chunks[1])
+	tm.Name = str(chunks[2])
+	if b := chunks[3]; len(b) > 0 {
+		tm.IconType = b[0]
+	}
+	tm.Desc = str(chunks[4])
+	tm.RepeatType = u32(chunks[5])
+	tm.GamesetNum = u32(chunks[6])
+	tm.RedTeam = str(chunks[7])
+	tm.BlueTeam = str(chunks[8])
+	tm.BattleTime = u32(chunks[9])
+	tm.UpdateDate = u32(chunks[11])
+	return
 }

@@ -223,7 +223,7 @@ func TestMK8DCompetitionUploadEmitsTournamentEntered(t *testing.T) {
 		t.Fatalf("%v", evs)
 	}
 	keys, _ := evs[0]["keys"].([]any)
-	if len(keys) != 1 || keys[0] != "31" {
+	if len(keys) != 1 || keys[0] != "mk8d:31:2" {
 		t.Fatalf("keys %v", evs[0])
 	}
 }

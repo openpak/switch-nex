@@ -434,6 +434,93 @@ func coreDataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage
 		writeCoreRatingInfo(w, ri)
 		return success(msg, w.Bytes()), true
 
+	case 0x2B: // RateObjectWithPosting(RatingTarget, RateObjectParam, PreparePostParam, bool fetchRatings)
+		target, err := readCoreRatingTarget(r)
+		if err != nil {
+			return bad()
+		}
+		val, err := readCoreRateParam(r)
+		if err != nil {
+			return bad()
+		}
+		if _, err := readCorePreparePost(r); err != nil {
+			return bad()
+		}
+		fetch, err := r.Bool()
+		if err != nil {
+			return bad()
+		}
+		ri, de := ds.Rate(pid, target, val)
+		if de != nil {
+			return dsErrResp(msg, de), true
+		}
+		if !fetch {
+			ri = coredatastore.RatingInfo{}
+		}
+		w := rmc.NewWriter()
+		writeCoreRatingInfo(w, ri)
+		return success(msg, w.Bytes()), true
+
+	case 0x2C: // RateObjectsWithPosting(List<RatingTarget>, List<RateParam>, List<PreparePostParam>, bool transactional, bool fetchRatings)
+		tn, err := r.ListHeader()
+		if err != nil || tn > 100 {
+			return bad()
+		}
+		targets := make([]coredatastore.RatingTarget, tn)
+		for i := range tn {
+			t, err := readCoreRatingTarget(r)
+			if err != nil {
+				return bad()
+			}
+			targets[i] = t
+		}
+		pn, err := r.ListHeader()
+		if err != nil || pn != tn {
+			return bad()
+		}
+		vals := make([]int32, pn)
+		for i := range pn {
+			v, err := readCoreRateParam(r)
+			if err != nil {
+				return bad()
+			}
+			vals[i] = v
+		}
+		ppn, err := r.ListHeader()
+		if err != nil || ppn != tn {
+			return bad()
+		}
+		for range ppn {
+			if _, err := readCorePreparePost(r); err != nil {
+				return bad()
+			}
+		}
+		_, _ = r.Bool()
+		fetch, err := r.Bool()
+		if err != nil {
+			return bad()
+		}
+		list, results := rmc.NewWriter(), rmc.NewWriter()
+		results.List(len(targets))
+		count := 0
+		for i, t := range targets {
+			ri, de := ds.Rate(pid, t, vals[i])
+			if de != nil {
+				results.U32(dsQResult(de))
+				continue
+			}
+			results.U32(resultSuccess)
+			if fetch {
+				writeCoreRatingInfo(list, ri)
+				count++
+			}
+		}
+		w := rmc.NewWriter()
+		w.List(count)
+		w.Raw(list.Bytes())
+		w.Raw(results.Bytes())
+		return success(msg, w.Bytes()), true
+
 	case 0x28: // RateObjects(List<RatingTarget>, List<RateObjectParam>, bool transactional, bool fetchRatings)
 		tn, err := r.ListHeader()
 		if err != nil || tn > 100 {

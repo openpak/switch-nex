@@ -540,6 +540,13 @@ func startRound(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.R
 	}
 	roundID := env.referee.start(round{gid: gid, pids: pids, params: msg.Body})
 	log.Printf("[%s] referee: round %d started gid=%d pids=%d", env.Name, roundID, gid, len(pids))
+	if env.Name == "tetris-99" {
+		if _, err := r.U8(); err == nil { // Eagle reportMode
+			if eventID, err := r.U32(); err == nil && eventID > 0 {
+				env.recordT99EventRound(eventID, pids)
+			}
+		}
+	}
 
 	for _, pid := range pids {
 		if pid == c.PID && !env.Eagle {

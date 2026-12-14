@@ -40,10 +40,11 @@ const (
 // PIDs are strings, errors {"error": "..."}). Container network only, never
 // published.
 type API struct {
-	cache  replayCache
-	Store  *Store
-	Blobs  *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
-	CoreDS *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
+	cache    replayCache
+	Store    *Store
+	Blobs    *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
+	CoreDS   *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
+	AdminKey string               // MK8D_TOURNAMENT_ADMIN_KEY; empty leaves /internal/v1/tournaments/* returning 404
 }
 
 type page struct {
@@ -114,6 +115,18 @@ type tournament struct {
 	Description  string      `json:"description"`
 	Code         string      `json:"community_code"`
 	Attributes   []int64     `json:"attributes"`
+	Official     bool        `json:"official,omitempty"`
+	RepeatType   uint32      `json:"repeat_type,omitempty"`
+	GamesetNum   uint32      `json:"gameset_num,omitempty"`
+	IconType     uint8       `json:"icon_type,omitempty"`
+	BattleTime   uint32      `json:"battle_time,omitempty"`
+	RedTeam      string      `json:"red_team,omitempty"`
+	BlueTeam     string      `json:"blue_team,omitempty"`
+	StartDaytime uint32      `json:"start_daytime,omitempty"`
+	StartTime    uint32      `json:"start_time,omitempty"`
+	EndDaytime   uint32      `json:"end_daytime,omitempty"`
+	EndTime      uint32      `json:"end_time,omitempty"`
+	TeamScores   []uint32    `json:"team_scores,omitempty"`
 	Start        *time.Time  `json:"start,omitempty"`
 	End          *time.Time  `json:"end,omitempty"`
 	Participants int64       `json:"participants"`
@@ -143,6 +156,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/players/{pid}/rankings", a.playerRankings)
 	mux.HandleFunc("GET /api/v1/tournaments", a.tournaments)
 	mux.HandleFunc("GET /api/v1/tournaments/{id}", a.tournament)
+	a.registerAdminRoutes(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
@@ -467,26 +481,65 @@ func (a *API) body(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-const tournamentCols = `t.id, t.owner, t.name, t.description, t.community_code, t.attributes, t.starts, t.ends, t.season, t.created, 0`
+const tournamentCols = `t.id, t.owner, t.name, t.description, t.community_code, t.attributes, t.official,
+	t.repeat_type, t.gameset_num, t.icon_type, t.battle_time, t.red_team, t.blue_team,
+	t.start_daytime, t.start_time, t.end_daytime, t.end_time,
+	t.starts, t.ends, t.season, t.created, 0`
 
 func scanTournament(row pgx.Row) (tournament, error) {
 	var t tournament
-	var id, owner int64
-	if err := row.Scan(&id, &owner, &t.Name, &t.Description, &t.Code, &t.Attributes, &t.Start, &t.End, &t.Season, &t.Created, &t.Participants); err != nil {
+	var id, owner, sd, st, ed, et int64
+	var rep, gset, icon, btime int
+	if err := row.Scan(&id, &owner, &t.Name, &t.Description, &t.Code, &t.Attributes, &t.Official,
+		&rep, &gset, &icon, &btime, &t.RedTeam, &t.BlueTeam,
+		&sd, &st, &ed, &et,
+		&t.Start, &t.End, &t.Season, &t.Created, &t.Participants); err != nil {
 		return t, err
 	}
 	t.ID, t.Owner = uint32(id), strconv.FormatInt(owner, 10)
 	t.Attributes = items(t.Attributes)
+	if rep > 0 {
+		t.RepeatType = uint32(rep)
+	}
+	if gset > 0 {
+		t.GamesetNum = uint32(gset)
+	}
+	if icon > 0 {
+		t.IconType = uint8(icon)
+	}
+	if btime > 0 {
+		t.BattleTime = uint32(btime)
+	}
+	if sd > 0 {
+		t.StartDaytime = uint32(sd)
+	}
+	if st > 0 {
+		t.StartTime = uint32(st)
+	}
+	if ed > 0 {
+		t.EndDaytime = uint32(ed)
+	}
+	if et > 0 {
+		t.EndTime = uint32(et)
+	}
 	return t, nil
 }
 
-// fillParticipants counts the players on the tournament's current season (the core holds the scores).
+// fillParticipants counts the players on the tournament's current season and computes team totals.
 func (a *API) fillParticipants(ctx context.Context, t *tournament) {
 	if a.Store.Core == nil {
 		return
 	}
 	if n, err := a.Store.Core.Participants(ctx, t.ID, uint32(t.Season)); err == nil {
 		t.Participants = int64(n)
+	}
+	if ts, err := a.Store.Core.SeasonTeamScores(ctx, t.ID, uint32(t.Season)); err == nil {
+		for _, v := range ts {
+			if v > 0 {
+				t.TeamScores = ts
+				break
+			}
+		}
 	}
 }
 
@@ -495,13 +548,17 @@ func (a *API) tournaments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	where := "NOT t.deleted"
+	if r.URL.Query().Get("official") == "true" {
+		where += " AND t.official"
+	}
 	var total int
-	if err := a.Store.pool.QueryRow(r.Context(), `SELECT count(*) FROM mk8d.tournaments WHERE NOT deleted`).Scan(&total); err != nil {
+	if err := a.Store.pool.QueryRow(r.Context(), `SELECT count(*) FROM mk8d.tournaments t WHERE `+where).Scan(&total); err != nil {
 		fail(w, err)
 		return
 	}
-	rows, err := a.Store.pool.Query(r.Context(), `SELECT `+tournamentCols+` FROM mk8d.tournaments t WHERE NOT t.deleted
-ORDER BY t.created DESC, t.id DESC LIMIT $1 OFFSET $2`, limit, offset)
+	rows, err := a.Store.pool.Query(r.Context(), `SELECT `+tournamentCols+` FROM mk8d.tournaments t WHERE `+where+`
+ORDER BY t.official DESC, t.created DESC, t.id DESC LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		fail(w, err)
 		return
@@ -545,6 +602,7 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 	if season == 0 {
 		season = t.Season
 	}
+	t.Season = season
 	a.fillParticipants(r.Context(), &t)
 	t.Scores = []scoreItem{}
 	if a.Store.Core != nil {
@@ -557,6 +615,5 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 			t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
 		}
 	}
-	t.Season = season
 	writeJSON(w, http.StatusOK, t)
 }

@@ -39,6 +39,12 @@ func TestErasePIDs(t *testing.T) {
 	if _, err := s.SaveTournament(ctx, 2, 1, []byte("t")); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.RegisterFavoriteTournament(ctx, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterFavoriteTournament(ctx, 2, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := s.ErasePIDs(ctx, []uint64{1}, blobs)
 	if err != nil || n == 0 {
@@ -64,6 +70,12 @@ func TestErasePIDs(t *testing.T) {
 	}
 	if owners[1] != 0 || owners[0] != 1 || owners[2] != 1 {
 		t.Fatalf("tournament owners %v (the erased one stays with owner 0)", owners)
+	}
+	if favs, _ := s.FavoriteTournaments(ctx, 1); len(favs) != 0 {
+		t.Fatalf("favorite_tournaments kept for erased pid: %v", favs)
+	}
+	if favs, _ := s.FavoriteTournaments(ctx, 2); len(favs) != 1 || favs[0] != 1 {
+		t.Fatalf("favorite_tournaments lost for other pid: %v", favs)
 	}
 	mu.Lock()
 	if len(deleted) != 1 {

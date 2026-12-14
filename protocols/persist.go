@@ -21,9 +21,13 @@ const (
 	nsRkCommon = "rkcommon" // key "<pid>" -> raw blob
 	nsFestVote = "festvote" // key "<festival>/<pid>" -> team u8
 	nsFestSum  = "festsum"  // key "<festival>" -> 3 x u64 team scores
-	nsNotif    = "notif"    // key "<type>/<pid>" -> JSON notificationEvent (what a player last published)
-	nsTourn    = "tourn"    // key "<id>/<owner pid>" -> JSON tournament (the non-MK8D in-memory store)
-	nsTournSeq = "tournseq" // key "next" -> u32, the highest tournament id ever handed out
+	nsNotif          = "notif"            // key "<type>/<pid>" -> JSON notificationEvent (what a player last published)
+	nsTourn          = "tourn"            // key "<id>/<owner pid>" -> JSON tournament (the non-MK8D in-memory store)
+	nsTournSeq       = "tournseq"         // key "next" -> u32, the highest tournament id ever handed out
+	nsArmsFests      = "arms_fests"       // key "<id>" -> JSON ArmsFestaDef
+	nsArmsFestSum    = "arms_fest_sum"    // key "<id>" -> JSON [3]ArmsSlotSummary
+	nsArmsFestPlayer = "arms_fest_player" // key "<id>/<pid>" -> JSON armsPlayerStat
+	nsT99EventPlayer = "t99_event_player" // key "<eventID>/<pid>" -> JSON t99PlayerStat
 )
 
 func (e *Env) putBlob(ns, k string, v []byte) {
@@ -180,6 +184,73 @@ func (e *Env) hydrate() {
 			}
 		}
 		e.tournaments.mu.Unlock()
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsArmsFests); err == nil {
+			e.armsFests.mu.Lock()
+			if e.armsFests.defs == nil {
+				e.armsFests.defs = map[uint32]ArmsFestaDef{}
+			}
+			for _, v := range m {
+				var def ArmsFestaDef
+				if json.Unmarshal(v, &def) == nil && def.Validate() == nil {
+					e.armsFests.defs[def.ID] = def
+					n++
+				}
+			}
+			e.armsFests.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsArmsFestSum); err == nil {
+			for k, v := range m {
+				id, err1 := strconv.ParseUint(k, 10, 32)
+				var slots [armsFestaSlots]ArmsSlotSummary
+				if err1 != nil || json.Unmarshal(v, &slots) != nil {
+					continue
+				}
+				e.armsFests.mu.Lock()
+				if tl := e.armsFests.tally(uint32(id), true); tl != nil {
+					tl.slots = slots
+				}
+				e.armsFests.mu.Unlock()
+				n++
+			}
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsArmsFestPlayer); err == nil {
+			for k, v := range m {
+				f, pidS, ok := strings.Cut(k, "/")
+				id, err1 := strconv.ParseUint(f, 10, 32)
+				pid, err2 := strconv.ParseUint(pidS, 16, 64)
+				var ps armsPlayerStat
+				if !ok || err1 != nil || err2 != nil || json.Unmarshal(v, &ps) != nil {
+					continue
+				}
+				e.armsFests.mu.Lock()
+				if tl := e.armsFests.tally(uint32(id), true); tl != nil {
+					tl.players[pid] = ps
+				}
+				e.armsFests.mu.Unlock()
+				n++
+			}
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsT99EventPlayer); err == nil {
+			for k, v := range m {
+				evS, pidS, ok := strings.Cut(k, "/")
+				evID, err1 := strconv.ParseUint(evS, 10, 32)
+				pid, err2 := strconv.ParseUint(pidS, 16, 64)
+				var ps t99PlayerStat
+				if !ok || err1 != nil || err2 != nil || evID == 0 || json.Unmarshal(v, &ps) != nil {
+					continue
+				}
+				e.t99Events.mu.Lock()
+				if e.t99Events.events == nil {
+					e.t99Events.events = map[uint32]map[uint64]t99PlayerStat{}
+				}
+				if e.t99Events.events[uint32(evID)] == nil {
+					e.t99Events.events[uint32(evID)] = map[uint64]t99PlayerStat{}
+				}
+				e.t99Events.events[uint32(evID)][pid] = ps
+				e.t99Events.mu.Unlock()
+				n++
+			}
+		}
 		if n > 0 {
 			log.Printf("[%s] persist: restored %d records", e.Name, n)
 		}

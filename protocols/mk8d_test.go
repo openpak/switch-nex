@@ -22,13 +22,14 @@ type fakeMK8D struct {
 	packs   map[uint64][]byte
 	comp    []CompetitionUpload
 	tours   []MK8DTournament
+	favs    map[uint64][]uint32
 	objs    map[uint64]*MK8DObject
 	next    uint64
 }
 
 func newFakeMK8D() *fakeMK8D {
 	return &fakeMK8D{scores: map[uint32]map[uint64]RankingScore{}, common: map[uint64][]byte{}, packs: map[uint64][]byte{},
-		objs: map[uint64]*MK8DObject{}, next: 100}
+		favs: map[uint64][]uint32{}, objs: map[uint64]*MK8DObject{}, next: 100}
 }
 
 func (f *fakeMK8D) UploadScore(_ context.Context, pid, _ uint64, s RankingScore) (bool, error) {
@@ -86,8 +87,44 @@ func (f *fakeMK8D) SaveTournament(_ context.Context, owner uint64, v uint8, blob
 	f.tours = append(f.tours, MK8DTournament{ID: id, Owner: owner, Version: v, Blob: blob})
 	return id, nil
 }
+func (f *fakeMK8D) UpdateTournament(_ context.Context, id uint32, owner uint64, v uint8, blob []byte) (bool, error) {
+	for i, t := range f.tours {
+		if t.ID == id && t.Owner == owner {
+			f.tours[i].Version = v
+			f.tours[i].Blob = blob
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (f *fakeMK8D) ListTournaments(context.Context, int) ([]MK8DTournament, error) {
 	return f.tours, nil
+}
+func (f *fakeMK8D) SearchTournaments(_ context.Context, q MK8DTournamentSearch) ([]MK8DTournament, error) {
+	var out []MK8DTournament
+	for _, t := range f.tours {
+		if q.ID != 0 && t.ID != q.ID {
+			continue
+		}
+		if q.Owner != 0 && t.Owner != q.Owner {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+func (f *fakeMK8D) GetTournamentsByIDs(_ context.Context, ids []uint32) ([]MK8DTournament, error) {
+	want := map[uint32]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	var out []MK8DTournament
+	for _, t := range f.tours {
+		if want[t.ID] {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 func (f *fakeMK8D) DeleteTournament(_ context.Context, id uint32, owner uint64) (bool, error) {
 	for i, t := range f.tours {
@@ -97,6 +134,28 @@ func (f *fakeMK8D) DeleteTournament(_ context.Context, id uint32, owner uint64) 
 		}
 	}
 	return false, nil
+}
+func (f *fakeMK8D) RegisterFavoriteTournament(_ context.Context, pid uint64, id uint32) error {
+	for _, x := range f.favs[pid] {
+		if x == id {
+			return nil
+		}
+	}
+	f.favs[pid] = append(f.favs[pid], id)
+	return nil
+}
+func (f *fakeMK8D) UnregisterFavoriteTournament(_ context.Context, pid uint64, id uint32) error {
+	var out []uint32
+	for _, x := range f.favs[pid] {
+		if x != id {
+			out = append(out, x)
+		}
+	}
+	f.favs[pid] = out
+	return nil
+}
+func (f *fakeMK8D) FavoriteTournaments(_ context.Context, pid uint64) ([]uint32, error) {
+	return f.favs[pid], nil
 }
 func (f *fakeMK8D) NewObject(_ context.Context, o MK8DObject) (uint64, error) {
 	f.mu.Lock()
@@ -654,5 +713,101 @@ func TestMK8DDataStoreWithoutStoreKeepsStub(t *testing.T) {
 	_, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, 0x08, nil)))
 	if code == 0 {
 		t.Fatal("GetMeta with no store should be NotFound like the stub")
+	}
+}
+
+func TestMK8DTournament0x36To0x41AndSmashSeparation(t *testing.T) {
+	e, _, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+
+	// CreateSimpleSearchObject (0x36) returns u32 id.
+	blob := rmc.NewWriter()
+	blob.U32(0)
+	blob.U64(3)
+	create := rmc.NewWriter()
+	create.Struct(1, blob.Bytes())
+	_, resp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x36, create.Bytes())))
+	if code != 0 {
+		t.Fatalf("0x36 create err=%#x", code)
+	}
+	id, err := rmc.NewReader(resp).U32()
+	if err != nil || id != 1 {
+		t.Fatalf("0x36 id=%d err=%v", id, err)
+	}
+
+	// UpdateSimpleSearchObject (0x37): stranger refused, owner allowed.
+	upd := rmc.NewWriter()
+	upd.U32(id)
+	upd.Struct(1, blob.Bytes())
+	if _, _, code := decodeResponse(Dispatch(e, conn(4), request(ProtoMatchmakeExt, 0x37, upd.Bytes()))); code == 0 {
+		t.Fatal("stranger updated tournament")
+	}
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x37, upd.Bytes()))); code != 0 {
+		t.Fatalf("owner update err=%#x", code)
+	}
+
+	// SearchSimpleSearchObject (0x39) parses SimpleSearchParam.
+	sp := rmc.NewWriter()
+	sp.StructOf(0, func(w *rmc.Writer) {
+		w.U32(id)
+		w.U64(0)
+		w.EmptyList()
+		w.String("")
+		w.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(10) })
+		w.U64(0)
+	})
+	_, sresp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x39, sp.Bytes())))
+	if code != 0 {
+		t.Fatalf("0x39 search err=%#x", code)
+	}
+	if n, err := rmc.NewReader(sresp).ListHeader(); err != nil || n != 1 {
+		t.Fatalf("0x39 count=%d err=%v", n, err)
+	}
+
+	// SearchSimpleSearchObjectByObjectIds (0x3A) returns matching descriptors for MK8D.
+	idsReq := rmc.NewWriter()
+	idsReq.List(1)
+	idsReq.U32(id)
+	_, iresp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3A, idsReq.Bytes())))
+	if code != 0 {
+		t.Fatalf("0x3A by ids err=%#x", code)
+	}
+	if n, err := rmc.NewReader(iresp).ListHeader(); err != nil || n != 1 {
+		t.Fatalf("0x3A count=%d err=%v", n, err)
+	}
+
+	// Favorites (0x3F / 0x41 / 0x40).
+	favReq := rmc.NewWriter()
+	favReq.U32(id)
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3F, favReq.Bytes()))); code != 0 {
+		t.Fatalf("0x3F register fav err=%#x", code)
+	}
+	_, favResp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x41, nil)))
+	if code != 0 {
+		t.Fatalf("0x41 get fav err=%#x", code)
+	}
+	fr := rmc.NewReader(favResp)
+	if n, _ := fr.ListHeader(); n != 1 {
+		t.Fatalf("0x41 count=%d", n)
+	}
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x40, favReq.Bytes()))); code != 0 {
+		t.Fatalf("0x40 unregister fav err=%#x", code)
+	}
+
+	// DeleteSimpleSearchObject (0x38): stranger refused, owner allowed.
+	del := rmc.NewWriter()
+	del.U32(id)
+	if _, _, code := decodeResponse(Dispatch(e, conn(4), request(ProtoMatchmakeExt, 0x38, del.Bytes()))); code == 0 {
+		t.Fatal("stranger deleted tournament via 0x38")
+	}
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x38, del.Bytes()))); code != 0 {
+		t.Fatalf("owner delete via 0x38 err=%#x", code)
+	}
+
+	// Non-MK8D (Smash) keeps 0x37/0x38 room codes untouched.
+	smash := testEnv()
+	smash.Match = NewMatchmakingStore()
+	if _, _, code := decodeResponse(Dispatch(smash, conn(9), request(ProtoMatchmakeExt, 0x37, nil))); code == 0 {
+		t.Fatal("Smash 0x37 without gathering should return SessionVoid, not tournament error")
 	}
 }
