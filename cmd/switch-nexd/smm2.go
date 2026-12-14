@@ -24,7 +24,7 @@ import (
 //	SMM2_API_ADDR, SMM2_API_KEY   read API listener and its X-Internal-Key
 //
 // Every value is passed through os.ExpandEnv.
-func configureSMM2(env *protocols.Env, ids *identity) {
+func configureSMM2(env *protocols.Env, ids *identity, links pidLister) {
 	if ids != nil {
 		env.AccountName = ids.displayName
 	}
@@ -63,6 +63,12 @@ func configureSMM2(env *protocols.Env, ids *identity) {
 	log.Printf("[%s] smm2 course storage on (bucket %s)", env.Name, bucket)
 	if addr := getenv("SMM2_API_ADDR"); addr != "" {
 		api := &smm2store.API{Store: st, Blobs: blobs, Key: getenv("SMM2_API_KEY")}
+		if links == nil {
+			links = newCoreLinksFromEnv()
+		}
+		if links != nil {
+			api.SwitchPIDs = links.SwitchPIDs
+		}
 		go func() { log.Printf("[%s] smm2 read API: %v", env.Name, http.ListenAndServe(addr, api.Handler())) }()
 	}
 }

@@ -101,3 +101,13 @@ These are storage semantics pending client verification. No protocol handler
 writes these rows yet. Before wiring a handler, confirm the event boundaries,
 time units, stable retry identifier, vote encoding and replay association with
 controlled client actions. A body URL request alone cannot establish gameplay.
+
+## Private Library lookup
+
+OpenMaker sends the current signed-in account as JSON in the body of
+`POST /v1/linked-makers` using the existing internal read key. The server consults
+the account core with `SWITCH_NEX_CORE_ADDR` and `SWITCH_NEX_CORE_KEY` and returns
+a `makers` array of public maker codes. An empty array means no linked Switch
+identities. A missing resolver or account service outage returns 503.
+Keep this route internal. The site checks each code against the published catalogue
+and never receives raw console identifiers. There is no link cache.

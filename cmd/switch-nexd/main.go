@@ -1344,7 +1344,7 @@ func main() {
 			if svc.env.Rewards == nil {
 				svc.env.Rewards = emit.FromEnv("switch-nex-" + t.name)
 			}
-			configureSMM2(svc.env, ids)
+			configureSMM2(svc.env, ids, erase.core)
 		}
 		if t.name == "mario-kart-8-deluxe" {
 			configureMK8D(svc.env)

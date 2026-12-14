@@ -25,9 +25,10 @@ type Reader interface {
 // API is the internal read API the course site copies from (the same
 // contract as the Super Mario Maker (Wii U) title).
 type API struct {
-	Store Reader
-	Blobs *Blobs // thumbnails; nil: no thumbnails
-	Key   string // X-Internal-Key; empty refuses every call
+	SwitchPIDs func(context.Context, string) ([]uint64, error)
+	Store      Reader
+	Blobs      *Blobs // thumbnails; nil: no thumbnails
+	Key        string // X-Internal-Key; empty refuses every call
 }
 
 var styles = []string{"Super Mario Bros.", "Super Mario Bros. 3", "Super Mario World", "New Super Mario Bros. U", "Super Mario 3D World"}
@@ -104,6 +105,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/courses", a.auth(a.listCourses))
 	mux.HandleFunc("GET /v1/courses/{id}", a.auth(a.getCourse))
 	mux.HandleFunc("GET /v1/courses/{id}/thumbnail", a.auth(a.thumbnail))
+	mux.HandleFunc("POST /v1/linked-makers", a.auth(a.linkedMakers))
 	mux.HandleFunc("GET /v1/makers", a.auth(a.listMakers))
 	mux.HandleFunc("GET /v1/makers/{id}", a.auth(a.getMaker))
 	return mux
@@ -260,4 +262,39 @@ func (a *API) getMaker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, makerOut(m))
+}
+
+// linkedMakers keeps account identifiers out of URLs and console PIDs inside NEX.
+// Only the trusted course site supplies the signed-in account.
+func (a *API) linkedMakers(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	var req struct {
+		Account string `json:"account_id"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(req.Account) == "" {
+		http.Error(w, "invalid account", 400)
+		return
+	}
+	if a.SwitchPIDs == nil {
+		http.Error(w, "links unavailable", 503)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	pids, err := a.SwitchPIDs(ctx, req.Account)
+	if err != nil {
+		http.Error(w, "links unavailable", 503)
+		return
+	}
+	codes := make([]string, 0, len(pids))
+	seen := map[uint64]bool{}
+	for _, pid := range pids {
+		if pid != 0 && !seen[pid] {
+			codes = append(codes, protocols.SMM2MakerCode(pid))
+			seen[pid] = true
+		}
+	}
+	writeJSON(w, 200, map[string][]string{"makers": codes})
 }
