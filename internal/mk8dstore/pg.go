@@ -402,17 +402,21 @@ func scanMK8DTournaments(rows pgx.Rows) ([]protocols.MK8DTournament, error) {
 		var t protocols.MK8DTournament
 		var id, owner int64
 		var v int16
-		if err := rows.Scan(&id, &owner, &v, &t.Blob); err != nil {
+		var official bool
+		if err := rows.Scan(&id, &owner, &v, &t.Blob, &official); err != nil {
 			return nil, err
 		}
 		t.ID, t.Owner, t.Version = uint32(id), uint64(owner), uint8(v)
+		if official {
+			t.Blob = officialCupBlob(t.Version, t.Blob)
+		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) ListTournaments(ctx context.Context, limit int) ([]protocols.MK8DTournament, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob FROM mk8d.tournaments
+	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob, official FROM mk8d.tournaments
 WHERE NOT deleted AND blob IS NOT NULL ORDER BY official DESC, id DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -463,7 +467,7 @@ func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamen
 		offset = 0
 	}
 	args = append(args, limit, offset)
-	sql := fmt.Sprintf(`SELECT id, owner, version, blob FROM mk8d.tournaments WHERE %s ORDER BY official DESC, id DESC LIMIT $%d OFFSET $%d`,
+	sql := fmt.Sprintf(`SELECT id, owner, version, blob, official FROM mk8d.tournaments WHERE %s ORDER BY official DESC, id DESC LIMIT $%d OFFSET $%d`,
 		strings.Join(where, " AND "), len(args)-1, len(args))
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -480,7 +484,7 @@ func (s *Store) GetTournamentsByIDs(ctx context.Context, ids []uint32) ([]protoc
 	for i, id := range ids {
 		in[i] = int64(id)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob FROM mk8d.tournaments
+	rows, err := s.pool.Query(ctx, `SELECT id, owner, version, blob, official FROM mk8d.tournaments
 WHERE id = ANY($1) AND NOT deleted AND blob IS NOT NULL ORDER BY official DESC, id DESC`, in)
 	if err != nil {
 		return nil, err

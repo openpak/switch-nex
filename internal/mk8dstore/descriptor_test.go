@@ -100,3 +100,23 @@ func TestBlobsFetch(t *testing.T) {
 		t.Fatalf("limit not applied: %q", got)
 	}
 }
+
+func TestOfficialCupV1Tail(t *testing.T) {
+	blob := EncodeSimpleSearchObject(7, 1, Descriptor{Name: "Cup"})
+	if _, n := parseDescriptor(blob); n != 12 {
+		t.Fatalf("v1 trailing bytes = %d", n)
+	}
+	legacy := blob[:len(blob)-12]
+	if string(officialCupBlob(1, legacy)) != string(blob) {
+		t.Fatal("missing v1 fields")
+	}
+	blob[len(blob)-1] = 7
+	for _, b := range [][]byte{blob, legacy[:len(legacy)-1], blob[:len(blob)-1]} {
+		if string(officialCupBlob(1, b)) != string(b) {
+			t.Fatal("changed unrelated payload")
+		}
+	}
+	if len(officialCupBlob(0, legacy)) != len(legacy) {
+		t.Fatal("changed v0")
+	}
+}

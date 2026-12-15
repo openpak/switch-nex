@@ -47,7 +47,14 @@ type tournamentMeta struct {
 }
 
 // ParseDescriptor reads the structure contents (no header) of a SimpleSearchObject.
-func ParseDescriptor(blob []byte) (d Descriptor) {
+func ParseDescriptor(blob []byte) Descriptor {
+	d, _ := parseDescriptor(blob)
+	return d
+}
+
+// trailing is -1 until the complete base structure has been consumed.
+func parseDescriptor(blob []byte) (d Descriptor, trailing int) {
+	trailing = -1
 	d.Attributes = []int64{}
 	r := rmc.NewReader(blob)
 	var err error
@@ -105,6 +112,9 @@ func ParseDescriptor(blob []byte) (d Descriptor) {
 	}
 	if v, err := dt.U64(); err == nil {
 		d.End = unpackDateTime(v)
+		if dt.Remaining() == 0 {
+			trailing = r.Remaining()
+		}
 	}
 	return
 }
@@ -192,7 +202,21 @@ func EncodeSimpleSearchObject(id uint32, owner uint64, d Descriptor) []byte {
 		w.U64(packDateTime(d.Start))
 		w.U64(packDateTime(d.End))
 	})
+	// SimpleSearchObject v1 adds the liveliness rate and its last update.
+	w.U32(0)
+	w.U64(0)
 	return w.Bytes()
+}
+
+// Earlier official cups were stored as v1 with only the v0 fields.
+// Repair that exact shape on read without rewriting stored or player data.
+func officialCupBlob(version uint8, blob []byte) []byte {
+	if version == 1 {
+		if _, trailing := parseDescriptor(blob); trailing == 0 {
+			return append(blob[:len(blob):len(blob)], make([]byte, 12)...)
+		}
+	}
+	return blob
 }
 
 // parseMetadata reads the game's chunked metadata blob: big-endian chunks

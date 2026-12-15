@@ -9,6 +9,16 @@ Sources (facts only, no code): the NintendoClients wiki by Kinnay, MIT: *Ranking
 (github.com/Kinnay/NintendoClients/wiki). The Wii U title in this workspace
 (`platforms/wiiu-3ds/games/nex/titles/mario-kart-8`) has the same field types and is the shape of the read API.
 
+## Private rooms and tournament lookups
+
+Deluxe loads tournament descriptors while opening Friends. On the secure endpoint,
+responses larger than 1024 bytes use ordered PRUDPLite DATA fragments. A version 1
+SimpleSearchObject includes a 32-bit liveliness rate and a 64-bit update time
+after the schedule. Official cups with no activity data use zero for both.
+The reader supplies these fields for older official version 1 records that end
+at the schedule. Stored rows and player-created tournaments are unchanged.
+No migration or new configuration is needed.
+
 ## Configuration
 
 | Variable | Meaning |

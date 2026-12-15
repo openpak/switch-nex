@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.14 — 2026-12-15
+
+- Fix Mario Kart 8 Deluxe private room creation by fragmenting large replies and completing version 1 official cup descriptors. Existing cups work without a database migration.
+
 ## v0.23.1 - 2026-12-14
 
 - Restore Smash Ultimate's empty-list replies for DataStore methods `0x3D` and `0x53` when core storage is enabled. Online startup still needs verification on a console.

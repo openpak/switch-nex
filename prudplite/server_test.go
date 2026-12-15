@@ -179,7 +179,7 @@ func TestDataSequenceWindow(t *testing.T) {
 }
 
 func TestOutboundFragments(t *testing.T) {
-	for _, size := range []int{1, 1024, 1025, 2048, 2654, 256 * fragmentSize} {
+	for _, size := range []int{1, 1024, 1025, 1552, 2048, 2654, 256 * fragmentSize} {
 		wire := &ackRecorder{}
 		c := &Connection{conn: wire, Endpoint: &Endpoint{FragmentData: true}, SendSeq: 65534}
 		data := make([]byte, size)
