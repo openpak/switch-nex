@@ -22,3 +22,17 @@ func TestTournamentResponseFragmentation(t *testing.T) {
 		})
 	}
 }
+
+func TestDeluxePrivateJoinRoster(t *testing.T) {
+	for _, spec := range titles {
+		if spec.name != "mario-kart-8-deluxe" {
+			continue
+		}
+		svc := newService(spec, "127.0.0.1", newRecall(time.Hour, ""), newIdentity("", ""))
+		if !svc.env.JoinEchoSession || !svc.env.JoinRecapParticipate || svc.env.JoinMutePushes {
+			t.Fatal("private joins require both the session reply and the existing participant roster")
+		}
+		return
+	}
+	t.Fatal("missing Deluxe profile")
+}

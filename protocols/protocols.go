@@ -194,9 +194,8 @@ type Env struct {
 	// already in the session. ACNH's Pia waits on that recap to build its
 	// mesh: without it the visitor sits ten seconds after the join, sends
 	// EndParticipation and shows "A communication error has occurred"
-	// (console-measured 2026-09-22, Ryujinx visiting NMT18). MK8D and the
-	// auto-match titles keep the 3001-to-others + 122000-to-joiner pair
-	// they were measured working with.
+	// (console-measured 2026-09-22, Ryujinx visiting NMT18). Deluxe 4.0 also needs
+	// the recap on room ID joins. Auto-match notifications are separate.
 	JoinRecapParticipate bool
 
 	// JoinMutePushes seats the joiner without any notification at all: no

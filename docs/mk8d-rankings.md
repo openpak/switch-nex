@@ -19,6 +19,12 @@ The reader supplies these fields for older official version 1 records that end
 at the schedule. Stored rows and player-created tournaments are unchanged.
 No migration or new configuration is needed.
 
+For private rooms, use **Show Room ID** and **Search by Room ID**. The server
+sends the existing participant roster to an explicit joiner before returning
+the session. Without that roster the client can leave after ten seconds
+without requesting peer addresses. Direct joining from the friend card
+remains unverified.
+
 ## Configuration
 
 | Variable | Meaning |

@@ -527,6 +527,8 @@ var titles = []title{
 		// its P2P mesh from the echoed pre-join count and session key. A bare
 		// bool leaves it nothing to parse — observed as the joiner hanging up
 		// two seconds after a room join (2026-09-17).
+		// The private joiner waits for the existing roster before starting Pia.
+		e.JoinRecapParticipate = true
 		e.JoinEchoSession = true
 		e.Ranking = true
 	}},
