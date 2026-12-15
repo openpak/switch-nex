@@ -1,6 +1,9 @@
 package protocols
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/openpak/switch-nex/rmc"
@@ -326,5 +329,83 @@ func TestUnregisterAndDeleteGatheringRequireOwnership(t *testing.T) {
 	}
 	if _, ok := env.Match.get(gid); ok {
 		t.Fatal("gathering survived owner unregister")
+	}
+}
+
+func TestNATResetOnDisconnectAndNewConnectionRegister(t *testing.T) {
+	env := testEnv()
+	c1 := conn(301)
+	c1.ID = 10
+
+	// Session 1 learns strict NAT (NAT D).
+	Dispatch(env, c1, request(ProtoSecureConnection, 0x04, registerBody(
+		"prudp:/address=10.0.0.10;port=1;natf=0;natm=0;sid=15",
+	)))
+	Dispatch(env, c1, request(ProtoSecureConnection, 0x07, replaceBody(
+		"prudp:/address=10.0.0.10;port=1;natf=0;natm=0;sid=15",
+		"prudp:/address=10.0.0.10;port=12068;CID=1;natf=34;natm=2;sid=15",
+	)))
+	if got := env.nat.get(c1.PID); got != natStrict {
+		t.Fatalf("session 1 NAT = %v, want strict", got)
+	}
+
+	// Disconnect clears the NAT class so a later reconnect on another network starts fresh.
+	env.Disconnected(c1.PID)
+	if got := env.nat.get(c1.PID); got != natUnknown {
+		t.Fatalf("after disconnect NAT = %v, want unknown", got)
+	}
+
+	// Simulate reconnect before the old socket's disconnect fires: stale strict NAT is still stored.
+	env.nat.put(c1.PID, natStrict)
+	c2 := conn(301)
+	c2.ID = 11
+	Dispatch(env, c2, request(ProtoSecureConnection, 0x04, registerBody(
+		"prudp:/address=192.168.1.20;port=1;natf=0;natm=0;sid=15",
+	)))
+	if got := env.nat.get(c2.PID); got != natUnknown {
+		t.Fatalf("after fresh connection RegisterEx NAT = %v, want unknown", got)
+	}
+
+	// ReplaceURL on c2 learns NAT B; a repeat RegisterEx on the same connection keeps it.
+	Dispatch(env, c2, request(ProtoSecureConnection, 0x07, replaceBody(
+		"prudp:/address=192.168.1.20;port=1;natf=0;natm=0;sid=15",
+		"prudp:/address=192.168.1.20;port=12069;CID=2;natf=34;natm=1;sid=15",
+	)))
+	Dispatch(env, c2, request(ProtoSecureConnection, 0x04, registerBody(
+		"prudp:/address=192.168.1.20;port=1;natf=0;natm=0;sid=15",
+	)))
+	if got := env.nat.get(c2.PID); got != natModerate {
+		t.Fatalf("after same-connection repeat RegisterEx NAT = %v, want moderate", got)
+	}
+}
+
+func TestAutoMatchmakeLogsIncompatibleNATSkip(t *testing.T) {
+	env := testEnv()
+	env.FinalizeCreateSession = true
+	env.ForceOpenParticipation = true
+
+	host := conn(401)
+	strict := conn(402)
+	env.nat.put(host.PID, natModerate)
+	env.nat.put(strict.PID, natStrict)
+
+	autoMatchmake(env, host, request(ProtoMatchmakeExt, 0x28, nil), &Session{MaxParticipants: 12, OpenParticipation: true}, nil)
+	hostGID := env.Match.sessionsOf(host.PID)[0].GID
+
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	autoMatchmake(env, strict, request(ProtoMatchmakeExt, 0x28, nil), &Session{MaxParticipants: 12, OpenParticipation: true}, nil)
+
+	strictSessions := env.Match.sessionsOf(strict.PID)
+	if len(strictSessions) != 1 || strictSessions[0].GID == hostGID {
+		t.Fatalf("strict peer sessions = %+v, want separate room from gid=%d", strictSessions, hostGID)
+	}
+	logs := buf.String()
+	want := "skipped for pid="
+	if !strings.Contains(logs, want) || !strings.Contains(logs, "(incompatible NAT strict)") {
+		t.Fatalf("expected incompatible NAT skip log, got:\n%s", logs)
 	}
 }

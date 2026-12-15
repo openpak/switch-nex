@@ -8,6 +8,11 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.17 — 2026-12-15
+
+- Clear cached NAT classes when a player disconnects or opens a new secure connection (`Register`/`RegisterEx`), preventing stale strict-NAT state from stranding players in solo auto-match rooms after changing networks.
+- Log incompatible-NAT skips in `autoMatchmakeStep` once per skipped room per search so NAT-gated Worldwide/Regional searches are visible in server logs.
+
 ## v0.23.15 — 2026-12-15
 
 - Send the participant roster to a Mario Kart 8 Deluxe player joining by room ID so the game can connect to the host.

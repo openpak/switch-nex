@@ -692,6 +692,7 @@ func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.R
 	deadline := time.Now().Add(env.HoldForOpening)
 	proofDeadline := time.Now().Add(4 * time.Second)
 	waited := uint32(0)
+	loggedNATSkip := map[uint32]bool{}
 	for {
 		// Find-or-create is one step under the store's matchmaking lock: two
 		// searches that arrive in the same millisecond used to both find
@@ -708,7 +709,7 @@ func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.R
 			logSearchCriteria(env, c.PID, criteria)
 		}
 		env.Match.mm.Lock()
-		resp, wait := autoMatchmakeStep(env, c, msg, sess, criteria, time.Now().Before(deadline), dispatched && env.HarborLab && time.Now().Before(proofDeadline))
+		resp, wait := autoMatchmakeStep(env, c, msg, sess, criteria, time.Now().Before(deadline), dispatched && env.HarborLab && time.Now().Before(proofDeadline), loggedNATSkip)
 		env.Match.mm.Unlock()
 		if dispatched {
 			env.mu.Unlock()
@@ -756,7 +757,7 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 // placeholder station (Kirby, 2618-0502); creating a second room is the
 // two-rooms bug. Waiting for the host's OpenParticipation, at most
 // Env.HoldForOpening from the search's arrival, converges both.
-func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait, mayProve bool) (resp []byte, wait uint32) {
+func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait, mayProve bool, loggedNATSkip map[uint32]bool) (resp []byte, wait uint32) {
 	var pending *gathering
 	rooms := env.Match.byAge()
 	if env.UseRelay && !env.RelayProbeOnly {
@@ -785,6 +786,12 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 		if !env.canSeat(g, c.PID) {
 			if mayProve && pending == nil && env.prepareHarbor(g, c.PID) {
 				return nil, candidate.GID
+			}
+			if !loggedNATSkip[candidate.GID] {
+				if loggedNATSkip != nil {
+					loggedNATSkip[candidate.GID] = true
+				}
+				log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (incompatible NAT %s)", env.Name, candidate.GID, redact.Tag(c.PID), env.nat.get(c.PID))
 			}
 			continue
 		}
@@ -995,11 +1002,17 @@ func variantString(k string, v rmc.Variant) string {
 // one that left owned it. Without this a session keeps a participant that is
 // no longer there and the count never comes back down.
 func (e *Env) Disconnected(pid uint64) {
-	if e.Match == nil || pid == 0 {
+	if pid == 0 {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if _, stillOnline := e.push.connection(pid); !stillOnline {
+		e.nat.delete(pid)
+	}
+	if e.Match == nil {
+		return
+	}
 	for _, g := range e.Match.all() {
 		if !g.participants[pid] {
 			continue

@@ -129,8 +129,15 @@ func registerStations(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 		public.Remove("Pa")
 	}
 
+	firstRegister := len(c.Stations()) == 0
 	if err := env.commitStations(c, []string{local.String(), public.String()}); err != nil {
 		return errorResp(msg, rmc.ResultServiceUnavailable)
+	}
+	if firstRegister {
+		// A new secure connection may come from a different network than the
+		// player's previous session; drop any prior NAT class before recording
+		// what this connection reports.
+		env.nat.delete(c.PID)
 	}
 	env.recordStationNAT(c.PID, "register", reported...)
 	log.Printf("[%s] register pid=%s cid=%d", env.Name, redact.Tag(c.PID), c.ID)

@@ -153,6 +153,12 @@ func (n *natStore) get(pid uint64) natClass {
 	return n.m[pid]
 }
 
+func (n *natStore) delete(pid uint64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.m, pid)
+}
+
 // compatibleWith reports whether pid can be seated with everyone already in g.
 func (n *natStore) compatibleWith(g *gathering, pid uint64) bool {
 	mine := n.get(pid)

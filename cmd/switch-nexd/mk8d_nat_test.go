@@ -172,3 +172,58 @@ func TestMK8DLowNATJoinerDoesNotDisruptRoom(t *testing.T) {
 		t.Fatalf("same-LAN strict peer join refused: %#x", resp.ErrorCode)
 	}
 }
+
+// TestMK8DReconnectClearsStaleStrictNAT verifies that a player who previously
+// connected on strict NAT (NAT D) and later reconnects on a compatible network
+// (NAT B) can auto-match into an active NAT B room even when AutoMatchmake
+// arrives after RegisterEx(natm=0;natf=0) and before ReplaceURL.
+func TestMK8DReconnectClearsStaleStrictNAT(t *testing.T) {
+	authAddr, secureAddr, _ := start(t, "mario-kart-8-deluxe")
+	key := titleAccessKey(t, "mario-kart-8-deluxe")
+
+	host := secureSessionFrom(t, authAddr, secureAddr, key, "mk8-host-reconn", "198.51.100.10")
+	mk8dRegisterAndReplace(t, host, "192.168.1.10", 12001, 1, 34) // NAT B
+
+	resp := host.call(ProtoMatchmakeExt, 0x28, autoMatchmakeBody(12))
+	if resp.IsError {
+		t.Fatalf("host automatchmake: %#x", resp.ErrorCode)
+	}
+	roomGID := readSessionGID(t, resp.Body)
+	if resp := host.call(ProtoMatchmakeExt, 0x02, u32le(roomGID)); resp.IsError {
+		t.Fatalf("open participation: %#x", resp.ErrorCode)
+	}
+
+	// Player initially connects on strict NAT (e.g. mobile hotspot) and disconnects.
+	first := secureSessionFrom(t, authAddr, secureAddr, key, "mk8-roamer", "198.51.100.40")
+	mk8dRegisterAndReplace(t, first, "172.20.10.2", 12004, 2, 34) // NAT D
+	first.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	// Player reconnects from home Wi-Fi: RegisterEx sends (0,0), then AutoMatchmake
+	// runs before ReplaceURL arrives. Stale strict NAT must not strand them alone.
+	second := secureSessionFrom(t, authAddr, secureAddr, key, "mk8-roamer", "198.51.100.41")
+	w := rmc.NewWriter()
+	w.List(1)
+	w.String("prudp:/address=192.168.4.20;port=5;Pl=3;Tpt=2;natf=0;natm=0;pmp=0;sid=30;upnp=0")
+	if resp := second.call(ProtoSecureConnection, 0x04, w.Bytes()); resp.IsError {
+		t.Fatalf("reconnect registerEx: %#x", resp.ErrorCode)
+	}
+	resp = second.call(ProtoMatchmakeExt, 0x28, autoMatchmakeBody(12))
+	if resp.IsError {
+		t.Fatalf("reconnect automatchmake: %#x", resp.ErrorCode)
+	}
+	if got := readSessionGID(t, resp.Body); got != roomGID {
+		t.Fatalf("reconnected player landed in gid=%d, want host's gid=%d", got, roomGID)
+	}
+
+	// ReplaceURL now reports NAT B and GetSessionURLs succeeds without eviction.
+	w = rmc.NewWriter()
+	w.String("prudp:/address=192.168.4.20;port=5;Pl=3;Tpt=2;natf=0;natm=0;pmp=0;sid=30;upnp=0")
+	w.String("prudp:/address=192.168.4.20;port=12005;CID=12346;Pl=3;Tpt=2;natf=34;natm=1;pmp=0;sid=30;upnp=0")
+	if resp := second.call(ProtoSecureConnection, 0x07, w.Bytes()); resp.IsError {
+		t.Fatalf("reconnect replaceURL: %#x", resp.ErrorCode)
+	}
+	if resp := second.call(ProtoMatchMaking, 0x29, u32le(roomGID)); resp.IsError {
+		t.Fatalf("reconnect GetSessionURLs: %#x", resp.ErrorCode)
+	}
+}
