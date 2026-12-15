@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.14 — 2026-12-15
+
+- Fix Mario Kart 8 Deluxe private room creation by fragmenting large replies and completing version 1 official cup descriptors. Existing cups work without a database migration.
+
 ## v0.23.13 - 2026-12-15
 
 - **Prevent low-NAT joiners from disconnecting MK8DX and P2P rooms:**
