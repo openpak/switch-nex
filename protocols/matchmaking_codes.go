@@ -19,14 +19,13 @@ import (
 	"github.com/openpak/switch-nex/rmc"
 )
 
-// codeAlphabet omits the characters a player misreads aloud: no O/0, no I/1,
-// no S/5. A code exists to be spoken.
-const codeAlphabet = "ABCDEFGHJKLMNPQRTUVWXYZ2346789"
+// Keep codes pronounceable and compatible with the Deluxe keyboard, which disables Z.
+const codeAlphabet = "ABCDEFGHJKLMNPQRTUVWXY2346789"
 
 // codeLength is five: the length a known-working server issues to
 // Mario Kart and Smash, and the length its resolve path expects back
 // (measured 2026-09-17). Six was our own
-// choice and no console had ever been shown one. 30^5 is about 24 million.
+// choice and no console had ever been shown one. 29^5 is about 20 million.
 const codeLength = 5
 
 // codeStore maps room codes to gatherings.

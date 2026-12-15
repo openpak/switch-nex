@@ -23,3 +23,5 @@ matched by client IP.
 Parity notes (docs/parity.md): matchmaking trio + Ranking
 (scores, common data), served by `cmd/switch-nexd` (per-title registry) or
 standalone via `cmd/mk8d`.
+
+The room ID generator excludes Z because the Deluxe room keyboard disables that key. Existing codes remain resolvable until the room closes.
