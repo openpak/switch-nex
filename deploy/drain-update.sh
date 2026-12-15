@@ -46,11 +46,16 @@ for f in "$UNITDIR"/openpak-switch-*.container; do
         continue
     fi
 
-    # A title pinned to a version is being held back deliberately; leave it.
-    case "$(sed -n 's/^Image=//p' "$f")" in
-        *:latest) ;;
-        *) echo "$title: pinned, skipped"; continue ;;
-    esac
+    # The last Image= in the title's drop-ins overrides its base Quadlet.
+    # A different registry, local pilot or digest must never be rolled as IMAGE.
+    ref=$(for part in "$f" "$f".d/*.conf; do
+        [ -f "$part" ] || continue
+        sed -n 's/^[[:space:]]*Image[[:space:]]*=[[:space:]]*//p' "$part"
+    done | tail -n 1)
+    if [ "$ref" != "$IMAGE" ]; then
+        echo "$title: pinned, skipped"
+        continue
+    fi
 
     ports=$(sed -n 's/^# openpak-ports=//p' "$f")
     [ -n "$ports" ] || { echo "$title: no openpak-ports marker, skipped"; continue; }

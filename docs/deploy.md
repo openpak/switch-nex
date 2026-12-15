@@ -168,8 +168,11 @@ sh deploy/drain-update.sh --dry-run   # what it would do, touches nothing
 systemctl --user start openpak-switch-drain-update.service   # force a tick
 ```
 
-A title pinned to a version is skipped and logged as `pinned` — pinning is still
-how you hold one back.
+The updater checks the base Quadlet and the title’s `.container.d/*.conf` files
+in filename order. It logs `pinned` and skips a title when the last `Image=`
+differs from the configured update image, even for a local build tagged
+`:latest`. After changing a pin, reload the user manager and check the dry run
+before restarting an idle title.
 
 ## 2e. Traefik sends the console's address (PROXY protocol, 2026-10-10)
 
