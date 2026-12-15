@@ -577,8 +577,10 @@ func itoa(v uint64) string {
 // Protocol ids the harness calls, mirrored here so the test reads as a client
 // rather than reaching into the server's package for its own constants.
 const (
+	ProtoNatTraversal     uint16 = 0x03
 	ProtoSecureConnection uint16 = 0x0B
 	ProtoMatchMaking      uint16 = 0x15
+	ProtoMatchMakingExt   uint16 = 0x32
 	ProtoUtility          uint16 = 0x6E
 	ProtoMatchmakeExt     uint16 = 0x6D
 	ProtoDataStore        uint16 = 0x73

@@ -335,7 +335,7 @@ func (e *Env) linkLive(l *pairRelay) bool {
 	return e.RelayProbeOnly || e.verifiedPair(a, b).ID == l.id
 }
 func (e *Env) canSeat(g *gathering, pid uint64) bool {
-	if e.nat.compatibleWith(g, pid) {
+	if e.Eagle || e.directCompatibleWith(g, pid) {
 		return true
 	}
 	if e.UseRelay && !e.RelayProbeOnly && e.Connectivity != nil {
@@ -343,7 +343,7 @@ func (e *Env) canSeat(g *gathering, pid uint64) bool {
 		if ok {
 			covered := true
 			for other := range g.participants {
-				if other == pid || natCompatible(e.nat.get(pid), e.nat.get(other)) {
+				if e.directCompatible(pid, other) {
 					continue
 				}
 				b, live := e.relayLeaseID(other)

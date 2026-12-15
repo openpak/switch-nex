@@ -243,7 +243,7 @@ func testRelayPair(t *testing.T, name string) {
 	if relays != 1 {
 		t.Fatalf("extended list has %d relay stations", relays)
 	}
-	if resp := joiner.call(ProtoMatchMaking, 0x02, u32le(gid)); resp.IsError {
+	if resp := joiner.call(ProtoMatchMakingExt, 0x01, u32le(gid)); resp.IsError {
 		t.Fatalf("leave: %#x", resp.ErrorCode)
 	}
 	backend.mu.Lock()

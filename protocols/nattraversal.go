@@ -121,6 +121,7 @@ func pushInitiateProbe(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	diagStations(env, c.PID, "probe-self", []string{station})
 
 	self := switchnex.Parse(station)
+	env.recordStationNAT(c.PID, "probe", self)
 	publicSelf := self.Get("address") != "" && !isPrivateAddr(self.Get("address"))
 	keepHairpin := diagEnabled(env.Name, os.Getenv("SWITCH_NEX_HAIRPIN_PROBES"))
 
@@ -228,16 +229,26 @@ func (n natClass) String() string {
 }
 
 // classifyNAT buckets from the mapping and filtering behaviour the console
-// reports: both at most endpoint-independent is open, an independent mapping
-// with stricter filtering is moderate, and a symmetric mapping is strict.
+// reports: both endpoint-independent is open, independent mapping with stricter
+// filtering is moderate, and a symmetric mapping is strict. Switch Pia packs
+// upper flag bits into natf (e.g. 34 = 0x22 = 0x20 | 2), so the RFC 4787 mode
+// is read from the low nibble. An unreported mapping (0) never classifies as
+// open.
 func classifyNAT(mapping, filtering uint32) natClass {
-	if mapping == 0 && filtering == 0 {
+	m, f := mapping&0x0f, filtering&0x0f
+	if m == 0 {
+		if f >= 2 {
+			return natModerate
+		}
 		return natUnknown
 	}
-	if mapping <= 1 && filtering <= 1 {
-		return natOpen
-	}
-	if mapping <= 1 {
+	if m == 1 {
+		if f == 0 {
+			return natUnknown
+		}
+		if f == 1 {
+			return natOpen
+		}
 		return natModerate
 	}
 	return natStrict
@@ -260,7 +271,32 @@ func natCompatible(a, b natClass) bool {
 	return true
 }
 
-// recordNATProperties stores what a peer reports about its own NAT.
+// directCompatible reports whether a and b can likely connect directly: either
+// their NAT classes can hole-punch to each other, or both consoles are on the
+// same household LAN (where Pia talks directly over RFC1918/ULA without NAT).
+func (e *Env) directCompatible(a, b uint64) bool {
+	if a == b || natCompatible(e.nat.get(a), e.nat.get(b)) {
+		return true
+	}
+	ca, okA := e.push.connection(a)
+	cb, okB := e.push.connection(b)
+	return okA && okB && sameLAN(ca, cb)
+}
+
+// directCompatibleWith reports whether pid can directly reach every other
+// participant already in g.
+func (e *Env) directCompatibleWith(g *gathering, pid uint64) bool {
+	for _, other := range participantPIDs(g) {
+		if !e.directCompatible(pid, other) {
+			return false
+		}
+	}
+	return true
+}
+
+// recordNATProperties stores what a peer reports about its own NAT. An
+// unclassified (0, 0) report never clears a class already learned from
+// StationURL natm/natf fields.
 func recordNATProperties(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 	r := rmc.NewReader(msg.Body)
 	mapping, err := r.U32()
@@ -272,8 +308,41 @@ func recordNATProperties(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return
 	}
 	class := classifyNAT(mapping, filtering)
-	env.nat.put(c.PID, class)
+	if class != natUnknown {
+		env.nat.put(c.PID, class)
+	}
 	log.Printf("[%s] nat: pid=%s mapping=%d filtering=%d -> %s", env.Name, redact.Tag(c.PID), mapping, filtering, class)
+}
+
+// recordStationNAT infers a peer's NAT class from the natm/natf parameters on
+// its reported StationURLs. Titles such as MK8DX do not supply a usable NAT
+// type via ReportNATProperties; they carry natm/natf on Register/RegisterEx,
+// ReplaceURL and RequestProbeInitiationExt. Unclassified URLs (0, 0) never
+// overwrite a previously known class.
+func (e *Env) recordStationNAT(pid uint64, source string, urls ...*switchnex.URL) {
+	if pid == 0 {
+		return
+	}
+	best := natUnknown
+	var bestM, bestF uint32
+	for _, u := range urls {
+		if u == nil {
+			continue
+		}
+		m, f := uint32(u.GetInt("natm")), uint32(u.GetInt("natf"))
+		c := classifyNAT(m, f)
+		if c > best {
+			best, bestM, bestF = c, m, f
+		}
+	}
+	if best == natUnknown {
+		return
+	}
+	prev := e.nat.get(pid)
+	e.nat.put(pid, best)
+	if prev != best {
+		log.Printf("[%s] nat: pid=%s (%s) natm=%d natf=%d -> %s", e.Name, redact.Tag(pid), source, bestM, bestF, best)
+	}
 }
 
 // stationPID reads the PID parameter out of a station URL string.

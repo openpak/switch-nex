@@ -762,7 +762,7 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 	if env.UseRelay && !env.RelayProbeOnly {
 		// Preserve age order within each class. Direct-compatible rooms go first.
 		sort.SliceStable(rooms, func(i, j int) bool {
-			return env.nat.compatibleWith(rooms[i], c.PID) && !env.nat.compatibleWith(rooms[j], c.PID)
+			return env.directCompatibleWith(rooms[i], c.PID) && !env.directCompatibleWith(rooms[j], c.PID)
 		})
 	}
 	for _, g := range rooms {
@@ -791,7 +791,7 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 		if !g.participants[c.PID] {
 			g.participants[c.PID] = true
 			env.Network.Joins.Add(1)
-			if !env.nat.compatibleWith(g, c.PID) {
+			if !env.directCompatibleWith(g, c.PID) {
 				env.Network.RelayAdmitted.Add(1)
 			}
 			candidate.ParticipationCount++
@@ -1049,13 +1049,19 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
 	}
-	leaveOtherGatherings(env, c.PID, gid)
-	if !g.participants[c.PID] && !env.versionFits(g, c.PID) {
-		// Another version's session does not exist for this player: the same
-		// answer as a gathering that is gone.
-		log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (version %s, theirs %s)", env.Name, gid, redact.Tag(c.PID), g.version, env.AppVersion(c.PID))
-		return errorResp(msg, rmc.ResultSessionVoid)
+	if !g.participants[c.PID] {
+		if !env.versionFits(g, c.PID) {
+			// Another version's session does not exist for this player: the same
+			// answer as a gathering that is gone.
+			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (version %s, theirs %s)", env.Name, gid, redact.Tag(c.PID), g.version, env.AppVersion(c.PID))
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+		if !env.canSeat(g, c.PID) {
+			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
 	}
+	leaveOtherGatherings(env, c.PID, gid)
 	was := g.participants[c.PID]
 	g.participants[c.PID] = true
 	if !was {
@@ -1493,13 +1499,19 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 
 	case 0x02: // UnregisterGathering(gid) -> bool
 		if gid, err := r.U32(); err == nil {
-			env.notifyGathering(gid, c.PID, notificationEvent{
-				SourcePID: c.PID,
-				Type:      NotifyGatheringUnregistered,
-				Param1:    uint64(gid),
-			})
-			env.codes.forget(gid)
-			env.deleteGathering(gid)
+			if g, ok := env.Match.get(gid); ok {
+				if g.sess.OwnerPID != c.PID {
+					log.Printf("[%s] matchmake: unregister gid=%d refused for non-owner pid=%s", env.Name, gid, redact.Tag(c.PID))
+					return errorResp(msg, rmc.ResultPermissionDenied)
+				}
+				env.notifyGathering(gid, c.PID, notificationEvent{
+					SourcePID: c.PID,
+					Type:      NotifyGatheringUnregistered,
+					Param1:    uint64(gid),
+				})
+				env.codes.forget(gid)
+				env.deleteGathering(gid)
+			}
 		}
 		return boolTrue(msg)
 
@@ -1507,7 +1519,15 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if n, err := r.ListHeader(); err == nil {
 			for i := uint32(0); i < n; i++ {
 				if gid, err := r.U32(); err == nil {
-					env.deleteGathering(gid)
+					if g, ok := env.Match.get(gid); ok && g.sess.OwnerPID == c.PID {
+						env.notifyGathering(gid, c.PID, notificationEvent{
+							SourcePID: c.PID,
+							Type:      NotifyGatheringUnregistered,
+							Param1:    uint64(gid),
+						})
+						env.codes.forget(gid)
+						env.deleteGathering(gid)
+					}
 				}
 			}
 		}
@@ -1521,6 +1541,10 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 			if g, ok := env.Match.get(gid); ok {
 				if msg.MethodID == 0x0B {
 					if !g.participants[c.PID] {
+						if !env.canSeat(g, c.PID) {
+							log.Printf("[%s] matchmake: participate gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
+							return errorResp(msg, rmc.ResultSessionVoid)
+						}
 						g.participants[c.PID] = true
 						g.sess.ParticipationCount++
 						env.Network.Joins.Add(1)
@@ -1639,13 +1663,19 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 
 	case 0x21: // DeleteGathering(gid) -> bool
 		if gid, err := r.U32(); err == nil {
-			env.notifyGathering(gid, c.PID, notificationEvent{
-				SourcePID: c.PID,
-				Type:      NotifyGatheringUnregistered,
-				Param1:    uint64(gid),
-			})
-			env.codes.forget(gid)
-			env.deleteGathering(gid)
+			if g, ok := env.Match.get(gid); ok {
+				if g.sess.OwnerPID != c.PID {
+					log.Printf("[%s] matchmake: delete gid=%d refused for non-owner pid=%s", env.Name, gid, redact.Tag(c.PID))
+					return errorResp(msg, rmc.ResultPermissionDenied)
+				}
+				env.notifyGathering(gid, c.PID, notificationEvent{
+					SourcePID: c.PID,
+					Type:      NotifyGatheringUnregistered,
+					Param1:    uint64(gid),
+				})
+				env.codes.forget(gid)
+				env.deleteGathering(gid)
+			}
 		}
 		return boolTrue(msg)
 
@@ -1690,6 +1720,11 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if !g.participants[c.PID] {
 			return errorResp(msg, rmc.ResultPermissionDenied)
 		}
+		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+			log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetSessionURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
+			leaveGathering(env, gid, g, c.PID)
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
 		peer, connected := env.push.connection(g.sess.HostPID)
 		if !connected {
 			return emptyList(msg)
@@ -1699,6 +1734,15 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 			return errorResp(msg, rmc.ResultServiceUnavailable)
 		}
 		raw := stationURLListWithHostWait(env, peer)
+		g, ok = env.Match.get(gid)
+		if !ok || !g.participants[c.PID] {
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+			log.Printf("[%s] matchmake: evicting pid=%s from gid=%d after host wait (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
+			leaveGathering(env, gid, g, c.PID)
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
 		if relay := env.relayStationFor(gid, c.PID, g.sess.HostPID); relay != "" {
 			raw = appendStationURL(raw, relay)
 		}
@@ -2084,6 +2128,11 @@ func getParticipantsURLs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	}
 	if !g.participants[c.PID] {
 		return errorResp(msg, rmc.ResultPermissionDenied)
+	}
+	if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+		log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetParticipantsURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
+		leaveGathering(env, gid, g, c.PID)
+		return errorResp(msg, rmc.ResultSessionVoid)
 	}
 	stations, err := gatheringStationURLs(env, g, c.PID)
 	if err != nil {

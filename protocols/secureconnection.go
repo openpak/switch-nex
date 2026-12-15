@@ -132,6 +132,7 @@ func registerStations(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 	if err := env.commitStations(c, []string{local.String(), public.String()}); err != nil {
 		return errorResp(msg, rmc.ResultServiceUnavailable)
 	}
+	env.recordStationNAT(c.PID, "register", reported...)
 	log.Printf("[%s] register pid=%s cid=%d", env.Name, redact.Tag(c.PID), c.ID)
 	diagStations(env, c.PID, "register-stored", c.Stations())
 
@@ -189,6 +190,7 @@ func replaceURL(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	if err := env.commitStations(c, kept); err != nil {
 		return errorResp(msg, rmc.ResultServiceUnavailable)
 	}
+	env.recordStationNAT(c.PID, "replaceURL", replacement)
 	log.Printf("[%s] replaceURL pid=%s (%d station(s))", env.Name, redact.Tag(c.PID), len(kept))
 	diagStations(env, c.PID, "replaceURL", kept)
 	return success(msg, nil)

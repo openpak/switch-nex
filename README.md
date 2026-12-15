@@ -53,6 +53,17 @@ One container serves every title. Each Module is a registry entry in
 | --- | --- | --- |
 | `g<8 hex>-lp1.s.n.srv.nintendo.net` | NEX auth and secure stages (the hex is the game server ID) | `switch-nexd` |
 
+## NAT compatibility and room protection
+
+For peer-to-peer titles (non-Eagle), the server classifies each player's NAT from
+`ReportNATProperties` and StationURL `natm`/`natf` fields (`Register`/`RegisterEx`,
+`ReplaceURL`, `RequestProbeInitiationExt`). Strict NAT (NAT Type C/D) peers are not
+seated with incompatible moderate/strict peers on auto-matchmaking, explicit room joins,
+or pre-P2P endpoint lookups (`GetSessionURLs` / `GetParticipantsURLs`), unless they are on
+the same household LAN or covered by a verified pair relay. Only the gathering owner may
+unregister or delete a room.
+See [player troubleshooting](https://docs.openpak.org/players/troubleshooting/#strict-or-low-nat-in-peer-to-peer-rooms).
+
 ## PICO PARK matchmaking
 
 A public lobby search returns rooms without a code. A private search requires

@@ -8,6 +8,14 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.13 - 2026-12-15
+
+- **Prevent low-NAT joiners from disconnecting MK8DX and P2P rooms:**
+  - Infer peer NAT classes from StationURL `natm`/`natf` parameters on `Register`/`RegisterEx`, `ReplaceURL`, and `RequestProbeInitiationExt` (not only `ReportNATProperties`, which MK8DX does not use to report a NAT type), and prevent unclassified `(0, 0)` reports from erasing a known class.
+  - Mask Switch Pia's upper flag bits in `classifyNAT` (`natf=33`/`34` -> open/moderate) and keep unreported mappings (`natm=0`) from classifying as open.
+  - Enforce `canSeat` on explicit joins (`joinByGID` `0x6D/0x07,0x1E,0x27` and `Participate` `0x15/0x0B`), allow same-household LAN peers behind strict NAT (`sameLAN`), and evict non-host joiners whose post-join `ReplaceURL` reveals an incompatible NAT before `GetSessionURLs` / `GetParticipantsURLs` hands out peer endpoints.
+  - Enforce gathering ownership on `UnregisterGathering` (`0x15/0x02`), `UnregisterGatherings` (`0x15/0x03`), and `DeleteGathering` (`0x15/0x21`) so a non-owner cannot tear down a room for everyone.
+
 ## v0.23.1 - 2026-12-14
 
 - Restore Smash Ultimate's empty-list replies for DataStore methods `0x3D` and `0x53` when core storage is enabled. Online startup still needs verification on a console.

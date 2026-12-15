@@ -159,7 +159,7 @@ func (e *Env) prepareHarbor(g *gathering, pid uint64) bool {
 	var todo []*harborPair
 	wait := false
 	for peer := range g.participants {
-		if peer == pid || natCompatible(e.nat.get(pid), e.nat.get(peer)) {
+		if e.directCompatible(pid, peer) {
 			continue
 		}
 		b, ok := e.relayLeaseID(peer)
