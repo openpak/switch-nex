@@ -524,15 +524,32 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	store, _ := newWireCoreDS(t, title, mapID{7: "acct-7"})
 	e := testEnv()
 	e.Name, e.DataStore = title, DSEmptyList
+
+	want54 := rmc.NewWriter()
+	want54.EmptyList()
+	want54.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(0); w.U32(0); w.U64(0) })
+
+	want5F := rmc.NewWriter()
+	want5F.StructOf(0, func(w *rmc.Writer) { w.Bool(false) })
+
 	for _, backend := range []*coredatastore.Store{nil, store} {
 		e.CoreDataStore = backend
 		for _, tc := range []struct {
 			method uint32
 			size   int
-		}{{0x3D, 0}, {0x53, 36}, {0x53, 60}, {0x5F, 0}, {0x54, 0}, {0x3C, 0}} {
+			want   []byte
+		}{
+			{0x3C, 0, []byte{0, 0, 0, 0}},
+			{0x3D, 0, []byte{0, 0, 0, 0}},
+			{0x53, 36, nil},
+			{0x53, 60, nil},
+			{0x61, 2723, nil},
+			{0x54, 0, want54.Bytes()},
+			{0x5F, 0, want5F.Bytes()},
+		} {
 			body := dsCall(t, e, 7, tc.method, make([]byte, tc.size))
-			if !bytes.Equal(body, []byte{0, 0, 0, 0}) {
-				t.Fatalf("method %#x: expected empty list, got %x", tc.method, body)
+			if !bytes.Equal(body, tc.want) {
+				t.Fatalf("backend=%v method %#x: got %x want %x", backend != nil, tc.method, body, tc.want)
 			}
 		}
 	}
@@ -542,7 +559,7 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	for _, tc := range []struct {
 		title  string
 		method uint32
-	}{{title, 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x54}, {"monopoly", 0x3C}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
+	}{{title, 0x62}, {"monopoly", 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x54}, {"monopoly", 0x3C}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
 		e.Name = tc.title
 		if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, tc.method, nil))); code != rmc.ResultNotImplemented {
 			t.Fatalf("%s method %#x: unexpected fallback %#x", tc.title, tc.method, code)
@@ -793,11 +810,32 @@ func TestSmashOnlineUtility(t *testing.T) {
 	if !ok || len(body) != 17 || body[1] != 12 || !bytes.Equal(body[5:], make([]byte, 12)) {
 		t.Errorf("utility 9: ok=%v body=%x", ok, body)
 	}
+	req10 := rmc.NewWriter()
+	req10.StructOf(0, func(w *rmc.Writer) {
+		w.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(0); w.U32(0) })
+		w.U32(0xFFFFFFFF)
+	})
+	ok, body, _ = decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 10, req10.Bytes())))
+	if !ok {
+		t.Fatalf("utility 10 failed")
+	}
+	ver, s, err := rmc.NewReader(body).Struct()
+	if err != nil || ver != 0 {
+		t.Fatalf("utility 10 struct header: ver=%d err=%v body=%x", ver, err, body)
+	}
+	blocked, err := s.Bool()
+	codeVal, err2 := s.U32()
+	if err != nil || err2 != nil || blocked || codeVal != 0 || s.Remaining() != 0 {
+		t.Fatalf("utility 10 fields: blocked=%v code=%d rem=%d err=%v/%v", blocked, codeVal, s.Remaining(), err, err2)
+	}
 	e.Name = "monopoly"
 	if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 11, nil))); code != rmc.ResultNotImplemented {
 		t.Errorf("non-Smash events code=%x", code)
 	}
 	if _, body, _ := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 9, nil))); len(body) != 8 {
 		t.Errorf("non-Smash tag=%x", body)
+	}
+	if ok, body, _ := decodeResponse(Dispatch(e, conn(7), request(ProtoUtility, 10, nil))); !ok || len(body) != 0 {
+		t.Errorf("non-Smash UpdateCurrentUser: ok=%v body=%x", ok, body)
 	}
 }

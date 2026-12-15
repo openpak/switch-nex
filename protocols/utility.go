@@ -52,8 +52,11 @@ func writeUniqueIDInfo(pid uint64) []byte {
 const uniqueIDPasswordSalt uint64 = 0x4E45585F50574421
 
 func utilityHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
-	// Smash overloads the generic tag methods. See NintendoClients wiki,
-	// Utility Protocol (SSBU). The three fields of method 9 are unknown.
+	// Smash overloads the generic tag/user methods (Utility protocol 0x6E).
+	// Method 9 returns pre-Quickplay eligibility data (three uint32 fields),
+	// method 10 returns the pre-Quickplay eligibility check (bool false allows
+	// online battles; true or an empty/unparseable reply triggers the in-game
+	// unstable network connection error), and method 11 is GetGameEvents.
 	if env.Name == "super-smash-bros-ultimate" {
 		switch msg.MethodID {
 		case 9:
@@ -61,6 +64,13 @@ func utilityHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []by
 			w.StructOf(1, func(w *rmc.Writer) {
 				w.U32(0)
 				w.U32(0)
+				w.U32(0)
+			})
+			return success(msg, w.Bytes())
+		case 10:
+			w := rmc.NewWriter()
+			w.StructOf(0, func(w *rmc.Writer) {
+				w.Bool(false)
 				w.U32(0)
 			})
 			return success(msg, w.Bytes())

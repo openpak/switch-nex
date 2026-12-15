@@ -140,14 +140,23 @@ func resolveRoomCode(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 }
 
 // probeOrTournaments answers 0x6D/0x3A, which two titles use for two unrelated
-// things. Smash sends it as the probe just before AutoMatchmake and wants a
-// bare u32 of 2. Mario Kart sends it as "give me these tournaments": a u32
-// count followed by that many u32 ids, so the body is exactly 4+4n bytes, and
-// it wants a LIST back — answering 2 there makes it read two entries that are
-// not in the buffer.
-//
-// The request shape is the only thing that tells them apart.
+// things. Smash sends a u32 queue mode just before AutoMatchmake and expects a
+// u32 queue group back (falling back to 2 when absent or zero). Mario Kart
+// sends it as "give me these tournaments": a u32 count followed by that many
+// u32 ids, so the body is exactly 4+4n bytes, and it wants a LIST back —
+// answering 2 there makes it read two entries that are not in the buffer.
 func probeOrTournaments(env *Env, msg *rmc.RMCMessage) []byte {
+	if env.Name == "super-smash-bros-ultimate" {
+		group := uint32(2)
+		if len(msg.Body) >= 4 {
+			if mode, err := rmc.NewReader(msg.Body).U32(); err == nil && mode != 0 {
+				group = mode
+			}
+		}
+		w := rmc.NewWriter()
+		w.U32(group)
+		return success(msg, w.Bytes())
+	}
 	if isTournamentIDList(msg.Body) {
 		if env.mk8dReady() {
 			ids, err := readTournamentIDList(msg.Body)

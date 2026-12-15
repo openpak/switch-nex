@@ -8,6 +8,14 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.18 — 2026-12-15
+
+- **Super Smash Bros. Ultimate online fixes (`openpak/prds#390`):**
+  - Answer SSBU `Utility` (`0x6E`) method `0x0A` with `Struct{bool false, u32 0}` so pre-Quickplay eligibility checks do not fall through to the empty `UpdateCurrentUser` reply and trigger the in-game unstable network connection error.
+  - Serve exact SSBU startup `DataStore` (`0x73`) extension shapes consistently with and without core storage (`0x3C`/`0x3D`, `0x53`/`0x61` empty replies, `0x54` list + `Struct{u32, u32, u32, u64}`, `0x5F` `Struct{bool false}`).
+  - Title-gate `MatchmakeExtension` (`0x6D`) method `0x3A` for SSBU so queue-mode probes return the requested `u32` group (defaulting to `2` on empty/zero) without colliding with MK8D's tournament ID list parser.
+  - Keep idle connected secure PRUDPLite sessions alive by refreshing the read deadline on WebSocket `ping`/`pong` control frames and sending server-initiated PRUDPLite keepalive `PING`s (on a separate sequence counter) before closing on idle timeout (fixing the ~2-minute `2306-0332` menu disconnect). Log `CONNECT-ACK` write errors cleanly instead of discarding them.
+
 ## v0.23.17 — 2026-12-15
 
 - Clear cached NAT classes when a player disconnects or opens a new secure connection (`Register`/`RegisterEx`), preventing stale strict-NAT state from stranding players in solo auto-match rooms after changing networks.

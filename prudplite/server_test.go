@@ -222,3 +222,152 @@ func TestOutboundFragments(t *testing.T) {
 		t.Fatal("unexpected fragmentation on other titles")
 	}
 }
+
+func readPRUDPFrame(t *testing.T, conn net.Conn, timeout time.Duration) *Packet {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	head := make([]byte, 12)
+	if _, err := conn.Read(head[:1]); err != nil {
+		t.Fatalf("read head[0]: %v", err)
+	}
+	for off := 1; off < 12; {
+		n, err := conn.Read(head[off:])
+		if err != nil {
+			t.Fatalf("read head: %v", err)
+		}
+		off += n
+	}
+	rest := make([]byte, int(head[1])+int(binary.LittleEndian.Uint16(head[2:4])))
+	for off := 0; off < len(rest); {
+		n, err := conn.Read(rest[off:])
+		if err != nil {
+			t.Fatalf("read rest: %v", err)
+		}
+		off += n
+	}
+	p, _, err := Decode(append(head, rest...))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return p
+}
+
+// A connected secure endpoint sends a keepalive PING when idle instead of
+// dropping the session at IdleTimeout, stays alive while the client ACKs it,
+// and closes after PingTimeout when the client stops responding.
+func TestSecureIdleKeepalivePing(t *testing.T) {
+	disconnected := make(chan struct{}, 1)
+	ep := &Endpoint{
+		Name:        "test/secure",
+		IsSecure:    true,
+		IdleTimeout: 50 * time.Millisecond,
+		PingTimeout: 50 * time.Millisecond,
+		RecallPID:   func(string) (uint64, bool) { return 77, true },
+		OnRMC: func(_ *Connection, msg *rmc.RMCMessage) []byte {
+			return rmc.EncodeSuccess(msg.Protocol, msg.CallID, msg.MethodID, []byte{0x42})
+		},
+		OnDisconnect: func(*Connection) {
+			disconnected <- struct{}{}
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Listen(ln)
+	defer ep.Close()
+
+	cli, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	syn := &Packet{
+		SourceStreamType:      StreamType(10),
+		DestinationStreamType: StreamType(10),
+		SourceVirtualPort:     15,
+		DestinationVirtualPort: 1,
+		Type:                  Syn,
+		Flags:                 FlagNeedsAck,
+		MinorVersion:          5,
+	}
+	if _, err := cli.Write(syn.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	synAck := readPRUDPFrame(t, cli, time.Second)
+	if synAck.Type != Syn || !synAck.HasFlag(FlagAck) {
+		t.Fatalf("expected SYN-ACK, got %+v", synAck)
+	}
+
+	connPkt := &Packet{
+		SourceStreamType:      StreamType(10),
+		DestinationStreamType: StreamType(10),
+		SourceVirtualPort:     15,
+		DestinationVirtualPort: 1,
+		Type:                  Connect,
+		Flags:                 FlagReliable | FlagNeedsAck,
+		SequenceID:            1,
+	}
+	if _, err := cli.Write(connPkt.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	connAck := readPRUDPFrame(t, cli, time.Second)
+	if connAck.Type != Connect || !connAck.HasFlag(FlagAck) {
+		t.Fatalf("expected CONNECT-ACK, got %+v", connAck)
+	}
+
+	// Stay idle past two IdleTimeout intervals and answer each server PING.
+	for wantSeq := uint16(1); wantSeq <= 2; wantSeq++ {
+		ping := readPRUDPFrame(t, cli, time.Second)
+		if ping.Type != Ping || !ping.HasFlag(FlagNeedsAck) || ping.SequenceID != wantSeq {
+			t.Fatalf("expected keepalive PING seq=%d, got %+v", wantSeq, ping)
+		}
+		pingAck := &Packet{
+			SourceStreamType:      StreamType(10),
+			DestinationStreamType: StreamType(10),
+			SourceVirtualPort:     15,
+			DestinationVirtualPort: 1,
+			Type:                  Ping,
+			Flags:                 FlagAck,
+			SequenceID:            ping.SequenceID,
+		}
+		if _, err := cli.Write(pingAck.Encode()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Send an RMC DATA request after surviving idle pings; SendSeq must still start at 1.
+	req := &Packet{
+		SourceStreamType:      StreamType(10),
+		DestinationStreamType: StreamType(10),
+		SourceVirtualPort:     15,
+		DestinationVirtualPort: 1,
+		Type:                  Data,
+		Flags:                 FlagReliable | FlagNeedsAck,
+		SequenceID:            2,
+		Payload:               rmc.EncodeRequest(0x6E, 10, 1, nil),
+	}
+	if _, err := cli.Write(req.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	dataAck := readPRUDPFrame(t, cli, time.Second)
+	if dataAck.Type != Data || !dataAck.HasFlag(FlagAck) {
+		t.Fatalf("expected DATA-ACK, got %+v", dataAck)
+	}
+	resp := readPRUDPFrame(t, cli, time.Second)
+	if resp.Type != Data || resp.SequenceID != 1 {
+		t.Fatalf("expected response DATA seq=1 (uncorrupted by pings), got %+v", resp)
+	}
+
+	// Now ignore the next keepalive PING and verify the server disconnects after PingTimeout.
+	ping3 := readPRUDPFrame(t, cli, time.Second)
+	if ping3.Type != Ping || ping3.SequenceID != 3 {
+		t.Fatalf("expected third keepalive PING, got %+v", ping3)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("server did not disconnect after unanswered keepalive PING")
+	}
+}

@@ -66,6 +66,13 @@ type Endpoint struct {
 	// handshakes for offline key recovery; nil (every title) leaves the
 	// CONNECT path exactly as it was. The hook must not retain raw.
 	OnHandshake func(c *Connection, raw []byte, p *Packet)
+	// IdleTimeout bounds how long a connection may sit silent before the server
+	// sends a keepalive PING (connected secure endpoints) or closes it. Zero
+	// defaults to 120s.
+	IdleTimeout time.Duration
+	// PingTimeout bounds how long a connected secure endpoint waits for a
+	// client reply after sending a keepalive PING. Zero defaults to 30s.
+	PingTimeout time.Duration
 
 	ln     net.Listener
 	mu     sync.Mutex
@@ -207,6 +214,7 @@ type Connection struct {
 
 	State   int
 	SendSeq uint16
+	pingSeq uint16
 
 	recvSeq  uint16
 	recvSeen uint64 // bit n marks reliable DATA recvSeq-n, owned by the read loop
@@ -350,6 +358,25 @@ func (c *Connection) writeData(payload []byte, fragmentID uint8) error {
 	return c.write(p)
 }
 
+const (
+	defaultIdleTimeout = 120 * time.Second
+	defaultPingTimeout = 30 * time.Second
+)
+
+func (c *Connection) sendPing() error {
+	c.pingSeq++
+	if c.pingSeq == 0 {
+		c.pingSeq = 1
+	}
+	p := &Packet{
+		Type:       Ping,
+		Flags:      FlagNeedsAck,
+		SequenceID: c.pingSeq,
+	}
+	c.mirror(p)
+	return c.send(p)
+}
+
 func (c *Connection) serve() {
 	// The catch-all: every connection says how it ended. A title that gives
 	// up never tells the server why, so the server records what it can see —
@@ -383,15 +410,44 @@ func (c *Connection) serve() {
 	c.writeMu.Lock()
 	c.conn = transport
 	c.writeMu.Unlock()
+	idleTimeout := defaultIdleTimeout
+	if c.Endpoint != nil && c.Endpoint.IdleTimeout > 0 {
+		idleTimeout = c.Endpoint.IdleTimeout
+	}
+	pingTimeout := defaultPingTimeout
+	if c.Endpoint != nil && c.Endpoint.PingTimeout > 0 {
+		pingTimeout = c.Endpoint.PingTimeout
+	}
+	pingPending := false
 	head := make([]byte, 12)
 	for {
-		c.conn.SetReadDeadline(time.Now().Add(120 * time.Second))
-		if _, err := io.ReadFull(c.conn, head); err != nil {
+		wait := idleTimeout
+		if pingPending {
+			wait = pingTimeout
+		}
+		c.conn.SetReadDeadline(time.Now().Add(wait))
+		n, err := io.ReadFull(c.conn, head)
+		if err != nil {
+			var ne net.Error
+			if n == 0 && errors.As(err, &ne) && ne.Timeout() && !isWSBroken(c.conn) &&
+				c.State == StateConnected && c.Endpoint != nil && c.Endpoint.IsSecure && !pingPending {
+				if perr := c.sendPing(); perr != nil {
+					reason = "keepalive ping failed: " + perr.Error()
+					return
+				}
+				pingPending = true
+				continue
+			}
 			if reason == "unknown" {
-				reason = describeReadError(err)
+				if pingPending && errors.As(err, &ne) && ne.Timeout() {
+					reason = "idle timeout: no response to keepalive ping"
+				} else {
+					reason = describeReadError(err)
+				}
 			}
 			return
 		}
+		pingPending = false
 		if head[0] != 0x80 {
 			reason = fmt.Sprintf("not a PRUDPLite frame, header %x", head)
 			return
@@ -525,7 +581,13 @@ func (c *Connection) handleConnect(p *Packet, raw []byte) {
 		Payload:    response,
 	}
 	c.mirror(ack)
-	_ = c.send(ack)
+	if err := c.send(ack); err != nil {
+		log.Printf("[%s] CONNECT-ACK send failed to %s pid=%s: %v",
+			c.Endpoint.Name, redact.Tag(c.Remote), redact.Tag(c.PID), err)
+		c.Endpoint.forget(c)
+		c.conn.Close()
+		return
+	}
 	c.Endpoint.mu.Lock()
 	c.State = StateConnected
 	c.Endpoint.mu.Unlock()

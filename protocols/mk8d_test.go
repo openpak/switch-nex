@@ -804,10 +804,29 @@ func TestMK8DTournament0x36To0x41AndSmashSeparation(t *testing.T) {
 		t.Fatalf("owner delete via 0x38 err=%#x", code)
 	}
 
-	// Non-MK8D (Smash) keeps 0x37/0x38 room codes untouched.
+	// Non-MK8D (Smash) keeps 0x37/0x38 room codes and 0x3A queue-group probe untouched.
 	smash := testEnv()
+	smash.Name = "super-smash-bros-ultimate"
 	smash.Match = NewMatchmakingStore()
 	if _, _, code := decodeResponse(Dispatch(smash, conn(9), request(ProtoMatchmakeExt, 0x37, nil))); code == 0 {
 		t.Fatal("Smash 0x37 without gathering should return SessionVoid, not tournament error")
+	}
+	for _, tc := range []struct {
+		body []byte
+		want uint32
+	}{
+		{nil, 2},
+		{[]byte{0, 0, 0, 0}, 2}, // must not be mistaken for an empty MK8D tournament ID list
+		{[]byte{1, 0, 0, 0}, 1},
+		{[]byte{13, 0, 0, 0}, 13},
+	} {
+		ok, body, code := decodeResponse(Dispatch(smash, conn(9), request(ProtoMatchmakeExt, 0x3A, tc.body)))
+		if !ok || code != 0 {
+			t.Fatalf("Smash 0x3A body=%x: ok=%v code=%#x", tc.body, ok, code)
+		}
+		got, err := rmc.NewReader(body).U32()
+		if err != nil || got != tc.want {
+			t.Fatalf("Smash 0x3A body=%x: got %d err=%v, want %d", tc.body, got, err, tc.want)
+		}
 	}
 }

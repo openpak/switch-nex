@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -71,12 +72,28 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // Read drains message payloads back to back, Write sends one binary message.
 type wsConn struct {
 	net.Conn
-	r       *bufio.Reader
-	pending []byte
-	wmu     sync.Mutex // a pong from the read loop must not interleave with a send
+	r          *bufio.Reader
+	pending    []byte
+	readWindow time.Duration // refreshed when control frames (ping/pong) arrive
+	broken     bool          // set on a partial frame read so serve never retries mid-frame
+	wmu        sync.Mutex    // a pong from the read loop must not interleave with a send
+}
+
+func (w *wsConn) SetReadDeadline(t time.Time) error {
+	if !t.IsZero() {
+		if d := time.Until(t); d > 0 {
+			w.readWindow = d
+		}
+	} else {
+		w.readWindow = 0
+	}
+	return w.Conn.SetReadDeadline(t)
 }
 
 func (w *wsConn) Read(p []byte) (int, error) {
+	if w.broken {
+		return 0, io.ErrUnexpectedEOF
+	}
 	for len(w.pending) == 0 {
 		if err := w.nextFrame(); err != nil {
 			return 0, err
@@ -89,7 +106,12 @@ func (w *wsConn) Read(p []byte) (int, error) {
 
 func (w *wsConn) nextFrame() error {
 	var h [2]byte
-	if _, err := io.ReadFull(w.r, h[:]); err != nil {
+	var err error
+	if h[0], err = w.r.ReadByte(); err != nil {
+		return err
+	}
+	if h[1], err = w.r.ReadByte(); err != nil {
+		w.broken = true
 		return err
 	}
 	opcode, masked, length := h[0]&0x0F, h[1]&0x80 != 0, uint64(h[1]&0x7F)
@@ -97,27 +119,32 @@ func (w *wsConn) nextFrame() error {
 	case 126:
 		var ext [2]byte
 		if _, err := io.ReadFull(w.r, ext[:]); err != nil {
+			w.broken = true
 			return err
 		}
 		length = uint64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
 		if _, err := io.ReadFull(w.r, ext[:]); err != nil {
+			w.broken = true
 			return err
 		}
 		length = binary.BigEndian.Uint64(ext[:])
 	}
 	if length > maxWSMessage {
+		w.broken = true
 		return fmt.Errorf("prudplite: websocket frame of %d bytes", length)
 	}
 	var mask [4]byte
 	if masked {
 		if _, err := io.ReadFull(w.r, mask[:]); err != nil {
+			w.broken = true
 			return err
 		}
 	}
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(w.r, payload); err != nil {
+		w.broken = true
 		return err
 	}
 	if masked {
@@ -131,9 +158,23 @@ func (w *wsConn) nextFrame() error {
 	case 0x8:
 		return io.EOF
 	case 0x9: // ping
-		return w.writeFrame(0xA, payload)
+		if err := w.writeFrame(0xA, payload); err != nil {
+			return err
+		}
+		if w.readWindow > 0 {
+			_ = w.Conn.SetReadDeadline(time.Now().Add(w.readWindow))
+		}
+	case 0xA: // pong
+		if w.readWindow > 0 {
+			_ = w.Conn.SetReadDeadline(time.Now().Add(w.readWindow))
+		}
 	}
 	return nil
+}
+
+func isWSBroken(conn net.Conn) bool {
+	ws, ok := conn.(*wsConn)
+	return ok && ws.broken
 }
 
 func (w *wsConn) Write(p []byte) (int, error) {
