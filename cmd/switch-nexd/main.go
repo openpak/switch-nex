@@ -1600,6 +1600,7 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	}
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)
+		mux.HandleFunc("GET /internal/community/lobbies", voice.lobbies)
 	}
 	s.erase.register(mux)
 	return mux
