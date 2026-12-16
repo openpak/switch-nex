@@ -46,7 +46,8 @@ const (
 // Env is one title's serving environment: identity of the server on the wire
 // plus the title's state and behaviour hooks. One Env per title and play group.
 type Env struct {
-	ReviewGhost func(owner, id uint64)
+	ReviewGhost  func(owner, id uint64)
+	OnSmashShare func(coredatastore.SmashSharedItem)
 	// Assigned only at startup. An unlisted principal uses the standard environment.
 	playGroups    map[uint64]*Env
 	ModdedCourses CourseBoard

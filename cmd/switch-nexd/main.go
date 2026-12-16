@@ -1365,6 +1365,9 @@ func main() {
 				log.Fatalf("[%s] play groups: %v", t.name, err)
 			}
 		}
+		if t.name == "super-smash-bros-ultimate" {
+			configureSmash(svc.env)
+		}
 		if os.Getenv("SWITCH_NEX_HARBOR_LAB_TITLE") == t.name && t.name != "" {
 			if !*requireIdentity || !ids.enabled() || !svc.env.UseRelay || svc.env.RelayProbeOnly || svc.env.Eagle || connectivityClient == nil {
 				log.Fatal("Harbor lab requires proven identity and verified relay mode")

@@ -99,6 +99,7 @@ Scores of the other titles: every title with Ranking (0x70) or Ranking2 (0x7A) k
 - [Protocol](docs/protocol.md)
 - [Deploy](docs/deploy.md)
 - [Core-backed storage](docs/core-backed-storage.md): opt-in `title-storage` DataStore adapter (`SWITCH_NEX_CORE_STORAGE=datastore`)
+- [Smash Ultimate Shared Content](docs/smash-shared-content.md): replays, custom stages, Mii fighters, spirit teams, videos, likes and `SMASH_API_ADDR` read API
 - [Account erasure](docs/erasure.md): the DELETE route, what is erased and what is kept
 - [ARMS Party Crash](docs/arms-party-crash.md): Utility settings, DataStore rating tallies and admin API
 - [Mario Kart 8 Deluxe](docs/mk8d-rankings.md): rankings, tournaments, Weekend Cups and ghosts

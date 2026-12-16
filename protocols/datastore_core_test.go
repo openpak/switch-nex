@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -188,12 +191,11 @@ func (m *wireMockTS) ListObjects(_ context.Context, req *tspb.ListObjectsRequest
 			doc := map[string]any{}
 			_ = json.Unmarshal([]byte(o.GetMetaJson()), &doc)
 			ok := true
-			for k, v := range filter {
-				if k == "persistence_slot" && doc[k] != v {
+			for k, want := range filter {
+				got, has := doc[k]
+				if !has || fmt.Sprint(got) != fmt.Sprint(want) {
 					ok = false
-				}
-				if k == "permission" && doc[k] != v {
-					ok = false
+					break
 				}
 			}
 			if !ok {
@@ -208,7 +210,42 @@ func (m *wireMockTS) ListObjects(_ context.Context, req *tspb.ListObjectsRequest
 		}
 		out = append(out, cp)
 	}
-	return &tspb.ListObjectsResponse{Objects: out, Hits: uint32(len(out))}, nil
+	ratingTotal := func(o *tspb.Object, slot int32) int64 {
+		for _, rt := range m.ratings[o.Id] {
+			if rt.GetSlot() == slot {
+				return rt.GetTotal()
+			}
+		}
+		return 0
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		var less bool
+		switch s := req.GetSort(); {
+		case s == "created":
+			less = a.GetCreatedUnixMs() < b.GetCreatedUnixMs()
+		case strings.HasPrefix(s, "rating:"):
+			sl, _ := strconv.Atoi(strings.TrimPrefix(s, "rating:"))
+			less = ratingTotal(a, int32(sl)) < ratingTotal(b, int32(sl))
+		default:
+			less = a.GetId() < b.GetId()
+		}
+		if req.GetAscending() {
+			return less
+		}
+		return !less
+	})
+	hits := uint32(len(out))
+	off := int(req.GetOffset())
+	lim := int(req.GetLimit())
+	if off >= len(out) {
+		out = nil
+	} else if lim > 0 && off+lim < len(out) {
+		out = out[off : off+lim]
+	} else if off > 0 {
+		out = out[off:]
+	}
+	return &tspb.ListObjectsResponse{Objects: out, Hits: hits}, nil
 }
 
 func (m *wireMockTS) UpdateObjectMeta(_ context.Context, req *tspb.UpdateObjectMetaRequest) (*tspb.ObjectResponse, error) {
@@ -281,11 +318,15 @@ func (m *wireMockTS) RateObject(_ context.Context, req *tspb.RateObjectRequest) 
 	}
 	rt := m.ratings[req.GetId()][req.GetSlot()]
 	if rt == nil {
-		rt = &tspb.Rating{Id: req.GetId(), Slot: req.GetSlot()}
+		rt = &tspb.Rating{Id: req.GetId(), Slot: req.GetSlot(), Policy: proto.Clone(req.GetPolicy()).(*tspb.RatingPolicy)}
 		m.ratings[req.GetId()][req.GetSlot()] = rt
 	}
-	rt.Total += req.GetValue()
-	rt.Count++
+	if rt.Rated && rt.GetPolicy().GetModifiable() {
+		rt.Total = rt.Total - rt.RaterValue + req.GetValue()
+	} else {
+		rt.Total += req.GetValue()
+		rt.Count++
+	}
 	rt.Rated = true
 	rt.RaterValue = req.GetValue()
 	return &tspb.RatingResponse{Found: true, Rating: proto.Clone(rt).(*tspb.Rating)}, nil
@@ -536,26 +577,36 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	want5F := rmc.NewWriter()
 	want5F.StructOf(0, func(w *rmc.Writer) { w.Bool(false) })
 
+	req42 := rmc.NewWriter()
+	req42.StructOf(0, func(w *rmc.Writer) {
+		w.String("en")
+		w.U16(0xFFFF)
+		w.U8(4)
+		w.U8(3)
+		w.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(100) })
+		w.EmptyList()
+	})
+
 	for _, backend := range []*coredatastore.Store{nil, store} {
 		e.CoreDataStore = backend
 		for _, tc := range []struct {
 			method uint32
-			size   int
+			req    []byte
 			want   []byte
 		}{
-			{0x3C, 0, []byte{0, 0, 0, 0}},
-			{0x3D, 0, []byte{0, 0, 0, 0}},
-			{0x42, 40, want42.Bytes()},
-			{0x50, 0, []byte{0, 0, 0, 0}},
-			{0x52, 30, nil},
-			{0x53, 36, nil},
-			{0x53, 60, nil},
-			{0x5E, 7, nil},
-			{0x61, 2723, nil},
-			{0x54, 0, want54.Bytes()},
-			{0x5F, 0, want5F.Bytes()},
+			{0x3C, nil, []byte{0, 0, 0, 0}},
+			{0x3D, nil, []byte{0, 0, 0, 0}},
+			{0x42, req42.Bytes(), want42.Bytes()},
+			{0x50, nil, []byte{0, 0, 0, 0}},
+			{0x52, make([]byte, 30), nil},
+			{0x53, make([]byte, 36), nil},
+			{0x53, make([]byte, 60), nil},
+			{0x5E, make([]byte, 7), nil},
+			{0x61, make([]byte, 2723), nil},
+			{0x54, nil, want54.Bytes()},
+			{0x5F, nil, want5F.Bytes()},
 		} {
-			body := dsCall(t, e, 7, tc.method, make([]byte, tc.size))
+			body := dsCall(t, e, 7, tc.method, tc.req)
 			if !bytes.Equal(body, tc.want) {
 				t.Fatalf("backend=%v method %#x: got %x want %x", backend != nil, tc.method, body, tc.want)
 			}

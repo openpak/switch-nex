@@ -8,6 +8,13 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.21 — 2026-12-16
+
+- **Super Smash Bros. Ultimate Shared Content (`openpak/prds#143`):**
+  - Implement SSBU Shared Content publishing (`0x3E`, returning 8-character Content IDs), tab and Hot! browsing (`0x42`), batched Yeah/action updates (`0x60` on rating slot `0`), and post-playback telemetry (`0x4A`/`0x4B`) over `title-storage` (`internal/coredatastore/smash.go`).
+  - Raise `super-smash-bros-ultimate` `title-storage` limits to `32 MiB` max object size and `256 MiB` account quota.
+  - Add authenticated read-only HTTP API (`internal/smashapi` on `SMASH_API_ADDR`) and optional OpenVerse activity emission on publish (`SMASH_ACTIVITY_URL` / `SMASH_ACTIVITY_KEY`, `docs/smash-shared-content.md`).
+
 ## v0.23.20 — 2026-12-16
 
 - **Super Smash Bros. Ultimate idle keepalive fix:**

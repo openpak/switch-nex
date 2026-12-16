@@ -52,16 +52,16 @@ All 17 `switch-nex` titles that serve DataStore (`0x73`) are wired for env-only 
 - `animal-crossing-new-horizons`, `arms`, `clubhouse-games-51`, `dont-starve-together`,
   `kirbys-dream-buffet`, `mario-party-superstars`, `mario-strikers-battle-league`,
   `mario-tennis-aces`, `monopoly`, `risk-of-rain`, `risk-of-rain-2`, `risk-of-rain-returns`,
-  `splatoon-2`, `super-mario-odyssey`, `super-smash-bros-ultimate` — standard DataStore (`0x73`)
-  methods route to `title-storage`. Smash Ultimate serves its title-specific startup,
-  Quickplay, and Shared Content extensions in both core-backed and legacy modes
-  (`0x3C`/`0x3D`/`0x50` four-zero replies, `0x42` empty Shared Content search structs,
-  `0x52`/`0x53`/`0x5E`/`0x61` empty replies, `0x54` empty list + `Struct{u32, u32, u32, u64}`,
-  and `0x5F` `Struct{bool false}`). Utility `0x09` returns three zero `uint32` fields,
-  Utility `0x0A` returns `Struct{bool false, u32 0}` (Quickplay eligibility check),
-  and Utility `0x0B` returns an empty event list. Quickplay matchmaking and replay
-  sharing still require live console/Harbor verification. Super Mario Odyssey's unmapped balloon extension methods
+  `splatoon-2`, `super-mario-odyssey` — standard DataStore (`0x73`)
+  methods route to `title-storage`. Super Mario Odyssey's unmapped balloon extension methods
   (`0x2F`-`0x35`) continue to answer `Core::NotImplemented`.
+- `super-smash-bros-ultimate` — standard DataStore (`0x73`) methods route to `title-storage`,
+  and Shared Content ([smash-shared-content.md](smash-shared-content.md)) serves publishing (`0x3E`),
+  browsing (`0x42`), likes/actions (`0x60`), playback telemetry (`0x4A`/`0x4B`), raised limits
+  (`32 MiB` object / `256 MiB` quota), and the internal `SMASH_API_ADDR` read API. Smash Ultimate
+  keeps its measured replies for `0x3C`/`0x3D`/`0x50`/`0x52`/`0x53`/`0x54`/`0x5E`/`0x5F`/`0x61`,
+  Utility `0x09` (`Struct{0, 0, 0}`), Utility `0x0A` (`Struct{bool false, u32 0}`), and Utility `0x0B`
+  (empty events). Live console/Harbor testing of Shared Content upload/browse still remains to be run.
 - `super-mario-maker-2` — standard generic DataStore methods route to `title-storage`, while SMM2's
   custom Course World / maker profile methods (`0x2F`-`0xA2`, `smm2store`) remain intact.
 

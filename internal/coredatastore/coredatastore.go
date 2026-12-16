@@ -163,6 +163,8 @@ type Config struct {
 	Network  string // defaults to "switch"
 	// MaxObjectBytes raises the title's per-object cap in title-storage (0 keeps the service default, 4 MiB).
 	MaxObjectBytes uint32
+	// QuotaBytes raises the per-account quota in title-storage (0 keeps the service default, 32 MiB).
+	QuotaBytes uint64
 }
 
 // Store is the core-backed DataStore of one Switch NEX title.
@@ -233,6 +235,7 @@ func (s *Store) Register(ctx context.Context) error {
 		Title:          s.Cfg.Title,
 		Name:           s.displayName(),
 		CrossNetwork:   tspb.Tristate_TRISTATE_FALSE,
+		QuotaBytes:     s.Cfg.QuotaBytes,
 		MaxObjectBytes: s.Cfg.MaxObjectBytes,
 	}); err != nil {
 		return fmt.Errorf("title-storage UpsertTitle: %w", err)

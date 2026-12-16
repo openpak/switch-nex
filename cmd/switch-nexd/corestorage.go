@@ -76,6 +76,10 @@ func configureCoreDataStore(env *protocols.Env) (*coredatastore.Store, error) {
 		Name:    env.Name,
 		Network: lb.Network,
 	}
+	if env.Name == "super-smash-bros-ultimate" {
+		cfg.MaxObjectBytes = 32 << 20
+		cfg.QuotaBytes = 256 << 20
+	}
 	ds, err := coredatastore.Dial(cfg, tsAddr, tsKey, coreAddr, coreKey)
 	if err != nil {
 		return nil, err
