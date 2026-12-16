@@ -169,9 +169,10 @@ type Config struct {
 
 // Store is the core-backed DataStore of one Switch NEX title.
 type Store struct {
-	Cfg Config
-	TS  tspb.TitleStorageClient
-	IDs lb.Identity
+	updates updateSessions
+	Cfg     Config
+	TS      tspb.TitleStorageClient
+	IDs     lb.Identity
 	// Friends returns a player's friend PIDs (used for SearchTypePublicExcludeOwnAndFriends and
 	// friend DelPermission checks). Nil means no friends known.
 	Friends func(pid uint64) []uint64
@@ -932,6 +933,10 @@ func (s *Store) PreparePost(caller uint64, p PreparePostParam) (ReqPostInfo, *Er
 	if err != nil {
 		return ReqPostInfo{}, nexErr(err)
 	}
+	return uploadFormInfo(r), nil
+}
+
+func uploadFormInfo(r *tspb.PrepareUploadResponse) ReqPostInfo {
 	keys := make([]string, 0, len(r.GetFormFields()))
 	for k := range r.GetFormFields() {
 		keys = append(keys, k)
@@ -945,7 +950,7 @@ func (s *Store) PreparePost(caller uint64, p PreparePostParam) (ReqPostInfo, *Er
 		DataID:     r.GetId(),
 		URL:        r.GetPutUrl(),
 		FormFields: fields,
-	}, nil
+	}
 }
 
 // CompletePost finishes a prepared blob upload and creates any requested rating slots.
@@ -953,6 +958,18 @@ func (s *Store) PreparePost(caller uint64, p PreparePostParam) (ReqPostInfo, *Er
 func (s *Store) CompletePost(caller uint64, dataID uint64, isSuccess bool) *Error {
 	if !isSuccess {
 		return nil
+	}
+	// An update must present its version, even if a caller sends the
+	// ordinary post completion method for the same object.
+	u := &s.updates
+	lock := &u.locks[dataID%32]
+	lock.Lock()
+	defer lock.Unlock()
+	u.mu.Lock()
+	_, updating := u.pending[dataID]
+	u.mu.Unlock()
+	if updating {
+		return &Error{Code: rmc.ResultDataStoreInvalidArg, Msg: "update version required"}
 	}
 	ctx, cancel := s.ctx()
 	defer cancel()

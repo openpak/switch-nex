@@ -275,7 +275,16 @@ func (m *mockTSServer) PrepareUpload(ctx context.Context, req *tspb.PrepareUploa
 	}
 	m.next++
 	id := m.next
-	key := fmt.Sprintf("%d/blob.bin", id)
+	if req.GetName() != "" {
+		for existing, obj := range m.objs {
+			o := obj.o
+			if o.Owner == req.Owner && o.Title == req.Ref.Title && o.Collection == req.Collection && o.Name == req.Name {
+				id = existing
+				break
+			}
+		}
+	}
+	key := fmt.Sprintf("%d/%d/blob.bin", id, m.next)
 	m.pending[id] = &fakePending{req: proto.Clone(req).(*tspb.PrepareUploadRequest), key: key}
 	return &tspb.PrepareUploadResponse{
 		Id:     id,

@@ -74,3 +74,7 @@ Objects, blobs and ratings written to `title-storage` are owned by the core acco
 erased directly by `title-storage` on account erasure. Existing local tables (`mk8d.objects`,
 `smm2.*`, `scores.*`) continue to be scrubbed by `DELETE /internal/accounts/{id}/data` for unflipped
 titles and any pre-flip rows.
+
+### Replacing a blob
+
+PrepareUpdateObject and CompleteUpdateObject replace a caller-owned blob in the same title. Metadata, visibility, recipients and the object ID are preserved. Each preparation issues a version for the caller. A retry supersedes the earlier version. Complete within 15 minutes on the same process, or prepare again after a restart. No password grants access to another player’s content.
