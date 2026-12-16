@@ -22,6 +22,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 
@@ -101,8 +102,15 @@ func (v *voiceIndex) gathering(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "not in a gathering", http.StatusNotFound)
 }
 
-// lobbies exposes only the counts and verified identities needed by the
-// website. No console identifiers, invite material or connection metadata.
+func (v *voiceIndex) staffIdentity(pid uint64) string {
+	value, _ := v.ids.members.Load(pid)
+	if who, ok := value.(member); ok && who.AccountID != "" {
+		return who.AccountID
+	}
+	return fmt.Sprintf("pid:%d", pid)
+}
+
+// lobbies limits invite material and raw identifiers to internal staff inspection.
 func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !v.ids.enabled() || v.ids.key == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Key")), []byte(v.ids.key)) != 1 {
@@ -113,9 +121,18 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	envs := append([]*protocols.Env(nil), v.envs...)
 	v.mu.Unlock()
 	type room struct {
-		Private  bool     `json:"private,omitempty"`
-		Capacity uint16   `json:"capacity"`
-		Players  []string `json:"players"`
+		Private     bool     `json:"private,omitempty"`
+		Capacity    uint16   `json:"capacity"`
+		Players     []string `json:"players"`
+		GID         uint32   `json:"gid,omitempty"`
+		Host        string   `json:"host,omitempty"`
+		Open        *bool    `json:"open,omitempty"`
+		Code        string   `json:"code,omitempty"`
+		HasPassword bool     `json:"has_password,omitempty"`
+		Password    string   `json:"password,omitempty"`
+		GameMode    uint32   `json:"game_mode,omitempty"`
+		Policy      uint32   `json:"policy,omitempty"`
+		Description string   `json:"description,omitempty"`
 	}
 	games := map[string][]room{}
 	for _, env := range envs {
@@ -123,7 +140,27 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		games[env.Name] = []room{}
-		counts := r.Header.Get("X-Community-Scope") == "pilot-counts"
+		scope := r.Header.Get("X-Community-Scope")
+		if scope == "staff-inspect" {
+			for _, g := range env.StaffDirectory() {
+				open := g.Open
+				row := room{
+					Private: g.Private, Capacity: g.Capacity, GID: g.GID,
+					Open: &open, Code: g.CodeWord, HasPassword: g.HasPassword,
+					Password: g.Password, GameMode: g.GameMode, Policy: g.Policy,
+					Description: g.Description,
+				}
+				if g.HostPID != 0 {
+					row.Host = v.staffIdentity(g.HostPID)
+				}
+				for _, pid := range g.Participants {
+					row.Players = append(row.Players, v.staffIdentity(pid))
+				}
+				games[env.Name] = append(games[env.Name], row)
+			}
+			continue
+		}
+		counts := scope == "pilot-counts"
 		var views []protocols.GatheringView
 		var proofs [][]string
 		challenge, err := hex.DecodeString(r.Header.Get("X-Room-Challenge"))

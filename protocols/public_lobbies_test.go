@@ -1,6 +1,9 @@
 package protocols
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestPublicLobbies(t *testing.T) {
 	e := NewEnv("new-game", "127.0.0.1", 22150)
@@ -82,5 +85,43 @@ func TestPicoPilotCounts(t *testing.T) {
 	s.CodeWord = ""
 	if len(e.PublicLobbies()) != 1 {
 		t.Fatal("missing public browse room")
+	}
+}
+
+func TestStaffDirectory(t *testing.T) {
+	if rooms := (&Env{}).StaffDirectory(); len(rooms) != 0 {
+		t.Fatal(rooms)
+	}
+	e := testEnv()
+	e.Name = "duck-game"
+	add := func(s *Session, pids ...uint64) uint32 {
+		gid := e.Match.create(s)
+		g, _ := e.Match.get(gid)
+		g.auto = true
+		for _, pid := range pids {
+			g.participants[pid] = true
+		}
+		g.participants[99] = false
+		return gid
+	}
+	add(&Session{MaxParticipants: 4})
+	public := add(&Session{HostPID: 1, MaxParticipants: 4, OpenParticipation: true, ParticipationPolicy: 95}, 1)
+	private := add(&Session{HostPID: 7, MaxParticipants: 2, CodeWord: "invite", UserPassword: "secret",
+		GameMode: 5, ParticipationPolicy: 3, Description: "closed", SessionKey: []byte("excluded")}, 7, 2)
+	single := add(&Session{HostPID: 9, MaxParticipants: 1, OpenParticipation: true, SystemPasswordEnabled: true}, 9)
+	want := []StaffGatheringView{
+		{GID: public, HostPID: 1, Participants: []uint64{1}, Capacity: 4, Open: true, Policy: 95},
+		{GID: private, Private: true, HostPID: 7, Participants: []uint64{2, 7}, Capacity: 2,
+			CodeWord: "invite", HasPassword: true, Password: "secret", GameMode: 5, Policy: 3, Description: "closed"},
+		{GID: single, Private: true, HostPID: 9, Participants: []uint64{9}, Capacity: 1, Open: true, HasPassword: true},
+	}
+	if got := e.StaffDirectory(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("staff rooms = %+v, want %+v", got, want)
+	}
+	if got := e.PublicLobbies(); len(got) != 1 || got[0].GID != public {
+		t.Fatal(got)
+	}
+	if got := e.DirectoryLobbies(true); len(got) != 2 || !reflect.DeepEqual(got[0], GatheringView{Private: true, Capacity: 2, Participants: []uint64{0, 0}}) {
+		t.Fatal(got)
 	}
 }
