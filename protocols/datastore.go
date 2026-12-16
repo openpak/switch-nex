@@ -112,15 +112,29 @@ func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 }
 
 // smashDataStore serves Super Smash Bros. Ultimate's title-specific DataStore
-// extension methods (0x3C, 0x3D, 0x53, 0x54, 0x5F, 0x61) consistently whether
-// core storage is enabled or using the legacy DSEmptyList stub.
+// extension methods (0x3C, 0x3D, 0x42, 0x50, 0x52, 0x53, 0x54, 0x5E, 0x5F,
+// 0x61) consistently whether core storage is enabled or using the legacy
+// DSEmptyList stub.
 func smashDataStore(msg *rmc.RMCMessage) ([]byte, bool) {
 	switch msg.MethodID {
-	case 0x3C, 0x3D:
-		// 0x3C (60): empty list; 0x3D (61): u32 0. Both encode as four zero bytes.
+	case 0x3C, 0x3D, 0x50:
+		// 0x3C (60): empty list; 0x3D (61): u32 0; 0x50 (80): Spectator/Shared
+		// Content empty list. All encode as four zero bytes.
 		return emptyList(msg), true
-	case 0x53, 0x61:
+	case 0x42:
+		// 0x42 (66): Shared Content search -> Struct{List<...>} + Struct{u16 total}.
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.EmptyList()
+		})
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.U16(0)
+		})
+		return success(msg, w.Bytes()), true
+	case 0x52, 0x53, 0x5E, 0x61:
+		// 0x52 (82): Quickplay match-start report (empty reply).
 		// 0x53 (83): console region/language report at login (empty reply).
+		// 0x5E (94): Quickplay eligibility pre-check (Struct{bool, bool} -> empty reply).
 		// 0x61 (97): login play statistics report (empty reply).
 		return success(msg, nil), true
 	case 0x54:

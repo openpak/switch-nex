@@ -8,6 +8,14 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.19 — 2026-12-16
+
+- **Super Smash Bros. Ultimate Quickplay, Shared Content, and PRUDPLite fixes (`openpak/prds#390`):**
+  - Answer SSBU `DataStore` (`0x73`) methods `0x5E` (Quickplay eligibility pre-check) and `0x52` (Quickplay match-start report) with empty replies, `0x50` with an empty list, and `0x42` (Shared Content search) with `Struct{empty list}` + `Struct{u16 0}` in both core-backed and legacy modes.
+  - Enable outbound PRUDPLite `DATA` fragmentation (`FragmentData: true`) for `super-smash-bros-ultimate`.
+  - Carry the negotiated PRUDPLite `MinorVersion` on `CONNECT-ACK` (matching `SYN-ACK`) instead of `0`.
+  - Probe idle WebSocket-upgraded secure sessions with RFC 6455 WebSocket `Ping` (`0x9`) frames instead of injecting synthetic PRUDPLite `PING` frames, keeping bare TCP fallback on PRUDPLite `PING`, and record compact post-CONNECT non-RMC frame counts (`post=[...]`) on session close.
+
 ## v0.23.18 — 2026-12-15
 
 - **Super Smash Bros. Ultimate online fixes (`openpak/prds#390`):**

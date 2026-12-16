@@ -14,6 +14,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,8 @@ import (
 	"sync"
 	"time"
 )
+
+var errWSControl = errors.New("prudplite: websocket control frame")
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -72,11 +75,20 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // Read drains message payloads back to back, Write sends one binary message.
 type wsConn struct {
 	net.Conn
-	r          *bufio.Reader
-	pending    []byte
-	readWindow time.Duration // refreshed when control frames (ping/pong) arrive
-	broken     bool          // set on a partial frame read so serve never retries mid-frame
-	wmu        sync.Mutex    // a pong from the read loop must not interleave with a send
+	r             *bufio.Reader
+	pending       []byte
+	readWindow    time.Duration // refreshed when control frames (ping/pong) arrive
+	notifyControl bool          // return errWSControl on ping/pong while awaiting keepalive reply
+	broken        bool          // set on a partial frame read so serve never retries mid-frame
+	wmu           sync.Mutex    // a pong from the read loop must not interleave with a send
+}
+
+func (w *wsConn) SetNotifyControl(on bool) {
+	w.notifyControl = on
+}
+
+func (w *wsConn) SendPing() error {
+	return w.writeFrame(0x9, nil)
 }
 
 func (w *wsConn) SetReadDeadline(t time.Time) error {
@@ -164,9 +176,15 @@ func (w *wsConn) nextFrame() error {
 		if w.readWindow > 0 {
 			_ = w.Conn.SetReadDeadline(time.Now().Add(w.readWindow))
 		}
+		if w.notifyControl {
+			return errWSControl
+		}
 	case 0xA: // pong
 		if w.readWindow > 0 {
 			_ = w.Conn.SetReadDeadline(time.Now().Add(w.readWindow))
+		}
+		if w.notifyControl {
+			return errWSControl
 		}
 	}
 	return nil
@@ -188,6 +206,7 @@ func (w *wsConn) Write(p []byte) (int, error) {
 func (w *wsConn) writeFrame(opcode byte, p []byte) error {
 	w.wmu.Lock()
 	defer w.wmu.Unlock()
+	_ = w.Conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	frame := []byte{0x80 | opcode}
 	switch {
 	case len(p) < 126:

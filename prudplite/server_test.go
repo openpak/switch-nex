@@ -1,9 +1,12 @@
 package prudplite
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -313,8 +316,8 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 		t.Fatal(err)
 	}
 	connAck := readPRUDPFrame(t, cli, time.Second)
-	if connAck.Type != Connect || !connAck.HasFlag(FlagAck) {
-		t.Fatalf("expected CONNECT-ACK, got %+v", connAck)
+	if connAck.Type != Connect || !connAck.HasFlag(FlagAck) || connAck.MinorVersion != 5 {
+		t.Fatalf("expected CONNECT-ACK minor=5, got %+v", connAck)
 	}
 
 	// Stay idle past two IdleTimeout intervals and answer each server PING.
@@ -369,5 +372,185 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 	case <-disconnected:
 	case <-time.After(time.Second):
 		t.Fatal("server did not disconnect after unanswered keepalive PING")
+	}
+}
+
+// A WebSocket-upgraded secure session probes idle clients with RFC 6455
+// WebSocket Ping (0x9) frames rather than injecting PRUDPLite PING frames,
+// stays alive while answered with Pong (0xA), and drops after PingTimeout.
+func TestSecureWebSocketIdleKeepalivePing(t *testing.T) {
+	disconnected := make(chan struct{}, 1)
+	ep := &Endpoint{
+		Name:        "test/secure-ws",
+		IsSecure:    true,
+		IdleTimeout: 50 * time.Millisecond,
+		PingTimeout: 50 * time.Millisecond,
+		RecallPID:   func(string) (uint64, bool) { return 88, true },
+		OnRMC: func(_ *Connection, msg *rmc.RMCMessage) []byte {
+			return rmc.EncodeSuccess(msg.Protocol, msg.CallID, msg.MethodID, []byte{0x99})
+		},
+		OnDisconnect: func(*Connection) {
+			disconnected <- struct{}{}
+		},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Listen(ln)
+	defer ep.Close()
+
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+
+	req := "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: NEX\r\n\r\n"
+	if _, err := raw.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(raw)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("ws upgrade: %v %v", resp, err)
+	}
+
+	writeWS := func(opcode byte, payload []byte) {
+		t.Helper()
+		mask := [4]byte{1, 2, 3, 4}
+		hdr := []byte{0x80 | opcode}
+		if len(payload) < 126 {
+			hdr = append(hdr, 0x80|byte(len(payload)))
+		} else {
+			hdr = append(hdr, 0x80|126, byte(len(payload)>>8), byte(len(payload)))
+		}
+		hdr = append(hdr, mask[:]...)
+		masked := make([]byte, len(payload))
+		for i, b := range payload {
+			masked[i] = b ^ mask[i%4]
+		}
+		if _, err := raw.Write(append(hdr, masked...)); err != nil {
+			t.Fatalf("write ws frame: %v", err)
+		}
+	}
+	readWS := func() (byte, []byte) {
+		t.Helper()
+		_ = raw.SetReadDeadline(time.Now().Add(time.Second))
+		var h [2]byte
+		if _, err := io.ReadFull(br, h[:]); err != nil {
+			t.Fatalf("read ws header: %v", err)
+		}
+		length := int(h[1] & 0x7F)
+		if length == 126 {
+			var ext [2]byte
+			if _, err := io.ReadFull(br, ext[:]); err != nil {
+				t.Fatalf("read ws ext len: %v", err)
+			}
+			length = int(binary.BigEndian.Uint16(ext[:]))
+		}
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(br, payload); err != nil {
+			t.Fatalf("read ws payload: %v", err)
+		}
+		return h[0] & 0x0F, payload
+	}
+
+	syn := &Packet{
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
+		DestinationVirtualPort: 1,
+		Type:                   Syn,
+		Flags:                  FlagNeedsAck,
+		MinorVersion:           5,
+	}
+	writeWS(0x2, syn.Encode())
+	op, payload := readWS()
+	synAck, _, err := Decode(payload)
+	if op != 0x2 || err != nil || synAck.Type != Syn || !synAck.HasFlag(FlagAck) {
+		t.Fatalf("SYN-ACK: op=%#x err=%v pkt=%+v", op, err, synAck)
+	}
+
+	connPkt := &Packet{
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
+		DestinationVirtualPort: 1,
+		Type:                   Connect,
+		Flags:                  FlagReliable | FlagNeedsAck,
+		SequenceID:             1,
+	}
+	writeWS(0x2, connPkt.Encode())
+	op, payload = readWS()
+	connAck, _, err := Decode(payload)
+	if op != 0x2 || err != nil || connAck.Type != Connect || !connAck.HasFlag(FlagAck) || connAck.MinorVersion != 5 {
+		t.Fatalf("CONNECT-ACK: op=%#x err=%v pkt=%+v", op, err, connAck)
+	}
+
+	// Survive two idle intervals by answering RFC 6455 WS Ping (0x9) with Pong (0xA).
+	for range 2 {
+		op, payload = readWS()
+		if op != 0x9 {
+			t.Fatalf("expected WS Ping (0x9), got op=%#x len=%d", op, len(payload))
+		}
+		writeWS(0xA, payload)
+	}
+
+	// Send an RMC request after surviving WS keepalives.
+	rmcReq := &Packet{
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
+		DestinationVirtualPort: 1,
+		Type:                   Data,
+		Flags:                  FlagReliable | FlagNeedsAck,
+		SequenceID:             2,
+		Payload:                rmc.EncodeRequest(0x6E, 10, 1, nil),
+	}
+	writeWS(0x2, rmcReq.Encode())
+	op, payload = readWS()
+	dataAck, _, err := Decode(payload)
+	if op != 0x2 || err != nil || dataAck.Type != Data || !dataAck.HasFlag(FlagAck) {
+		t.Fatalf("DATA-ACK: op=%#x err=%v pkt=%+v", op, err, dataAck)
+	}
+	op, payload = readWS()
+	rmcResp, _, err := Decode(payload)
+	if op != 0x2 || err != nil || rmcResp.Type != Data || rmcResp.SequenceID != 1 {
+		t.Fatalf("DATA resp: op=%#x err=%v pkt=%+v", op, err, rmcResp)
+	}
+
+	// Ignore the third WS Ping and confirm PingTimeout closes the session.
+	op, _ = readWS()
+	if op != 0x9 {
+		t.Fatalf("expected third WS Ping (0x9), got op=%#x", op)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("server did not disconnect after unanswered WS Ping")
+	}
+}
+
+func TestPostConnectFrameSummary(t *testing.T) {
+	wire := &ackRecorder{}
+	c := &Connection{conn: wire, State: StateConnected, Endpoint: &Endpoint{}}
+	c.handle(&Packet{Type: Ping, Flags: FlagNeedsAck, SequenceID: 1}, nil)
+	c.handle(&Packet{Type: Ping, Flags: FlagNeedsAck, SequenceID: 2}, nil)
+	c.handle(&Packet{Type: Data, Flags: FlagAck, SequenceID: 1}, nil)
+	c.handle(&Packet{Type: Data, Flags: FlagMultiAck, SequenceID: 0}, nil)
+	got := c.postSummary()
+	want := []string{"DATA-ACK/flags0x1:1", "DATA-MULTIACK/flags0x200:1", "PING/flags0x4:2"}
+	if len(got) != len(want) {
+		t.Fatalf("postSummary=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("postSummary[%d]=%q want=%q", i, got[i], want[i])
+		}
+	}
+	if c.lastNonRMC != "DATA/flags0x200/seq0/0B" {
+		t.Fatalf("lastNonRMC=%q", c.lastNonRMC)
 	}
 }

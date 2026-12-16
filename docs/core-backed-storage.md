@@ -53,10 +53,11 @@ All 17 `switch-nex` titles that serve DataStore (`0x73`) are wired for env-only 
   `kirbys-dream-buffet`, `mario-party-superstars`, `mario-strikers-battle-league`,
   `mario-tennis-aces`, `monopoly`, `risk-of-rain`, `risk-of-rain-2`, `risk-of-rain-returns`,
   `splatoon-2`, `super-mario-odyssey`, `super-smash-bros-ultimate` — standard DataStore (`0x73`)
-  methods route to `title-storage`. Smash Ultimate serves its title-specific startup
-  extensions in both core-backed and legacy modes (`0x3C`/`0x3D` four-zero replies,
-  `0x53`/`0x61` empty replies, `0x54` empty list + `Struct{u32, u32, u32, u64}`, and
-  `0x5F` `Struct{bool false}`). Utility `0x09` returns three zero `uint32` fields,
+  methods route to `title-storage`. Smash Ultimate serves its title-specific startup,
+  Quickplay, and Shared Content extensions in both core-backed and legacy modes
+  (`0x3C`/`0x3D`/`0x50` four-zero replies, `0x42` empty Shared Content search structs,
+  `0x52`/`0x53`/`0x5E`/`0x61` empty replies, `0x54` empty list + `Struct{u32, u32, u32, u64}`,
+  and `0x5F` `Struct{bool false}`). Utility `0x09` returns three zero `uint32` fields,
   Utility `0x0A` returns `Struct{bool false, u32 0}` (Quickplay eligibility check),
   and Utility `0x0B` returns an empty event list. Quickplay matchmaking and replay
   sharing still require live console/Harbor verification. Super Mario Odyssey's unmapped balloon extension methods

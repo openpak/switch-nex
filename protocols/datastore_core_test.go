@@ -525,6 +525,10 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	e := testEnv()
 	e.Name, e.DataStore = title, DSEmptyList
 
+	want42 := rmc.NewWriter()
+	want42.StructOf(0, func(w *rmc.Writer) { w.EmptyList() })
+	want42.StructOf(0, func(w *rmc.Writer) { w.U16(0) })
+
 	want54 := rmc.NewWriter()
 	want54.EmptyList()
 	want54.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(0); w.U32(0); w.U64(0) })
@@ -541,8 +545,12 @@ func TestSmashOnlineDataStore(t *testing.T) {
 		}{
 			{0x3C, 0, []byte{0, 0, 0, 0}},
 			{0x3D, 0, []byte{0, 0, 0, 0}},
+			{0x42, 40, want42.Bytes()},
+			{0x50, 0, []byte{0, 0, 0, 0}},
+			{0x52, 30, nil},
 			{0x53, 36, nil},
 			{0x53, 60, nil},
+			{0x5E, 7, nil},
 			{0x61, 2723, nil},
 			{0x54, 0, want54.Bytes()},
 			{0x5F, 0, want5F.Bytes()},
@@ -559,7 +567,12 @@ func TestSmashOnlineDataStore(t *testing.T) {
 	for _, tc := range []struct {
 		title  string
 		method uint32
-	}{{title, 0x62}, {"monopoly", 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x54}, {"monopoly", 0x3C}, {"monopoly", 0x53}, {"monopoly", 0x3D}} {
+	}{
+		{title, 0x62},
+		{"monopoly", 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x5E},
+		{"monopoly", 0x54}, {"monopoly", 0x53}, {"monopoly", 0x52},
+		{"monopoly", 0x50}, {"monopoly", 0x42}, {"monopoly", 0x3C}, {"monopoly", 0x3D},
+	} {
 		e.Name = tc.title
 		if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, tc.method, nil))); code != rmc.ResultNotImplemented {
 			t.Fatalf("%s method %#x: unexpected fallback %#x", tc.title, tc.method, code)

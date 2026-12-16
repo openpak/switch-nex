@@ -26,6 +26,7 @@ import (
 	"net"
 	"os"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -211,6 +212,7 @@ type Connection struct {
 	// port the client targeted and address the client's source port.
 	srcType, dstType StreamType
 	srcPort, dstPort uint8
+	minorVersion     uint8
 
 	State   int
 	SendSeq uint16
@@ -233,6 +235,41 @@ type Connection struct {
 	// Frame summaries received before CONNECT — the failing handshake, in the
 	// client's own words, one entry per frame (bounded, newest kept).
 	preConnect []string
+
+	// Post-CONNECT non-RMC frame counts (PING, DATA-ACK, MULTIACK, duplicate
+	// DATA) and last non-RMC frame summary, zero PII, for diagnosing client
+	// keepalive or retransmission disconnects without packet captures.
+	postCounts map[string]int
+	lastNonRMC string
+}
+
+func (c *Connection) notePostFrame(label string, p *Packet) {
+	if c.State != StateConnected {
+		return
+	}
+	if c.postCounts == nil {
+		c.postCounts = map[string]int{}
+	}
+	if _, ok := c.postCounts[label]; ok || len(c.postCounts) < 16 {
+		c.postCounts[label]++
+	}
+	c.lastNonRMC = frameSummary(p)
+}
+
+func (c *Connection) postSummary() []string {
+	if len(c.postCounts) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(c.postCounts))
+	for k := range c.postCounts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, fmt.Sprintf("%s:%d", k, c.postCounts[k]))
+	}
+	return out
 }
 
 // frameSummary names one received frame compactly: type, flags, sequence and
@@ -391,9 +428,15 @@ func (c *Connection) serve() {
 		if c.State == StateConnected {
 			state = "connected"
 		}
-		log.Printf("[%s] closed %s pid=%s %s carriage=%s age=%s frames=%d calls=%d last=%s saw=%v reason: %s",
-			c.Endpoint.Name, redact.Tag(c.Remote), redact.Tag(c.PID), state, c.carriage,
-			time.Since(c.opened).Round(time.Millisecond), c.frames, c.calls, c.lastCall, c.preConnect, reason)
+		if post := c.postSummary(); len(post) > 0 {
+			log.Printf("[%s] closed %s pid=%s %s carriage=%s age=%s frames=%d calls=%d last=%s saw=%v post=%v lastNonRMC=%s reason: %s",
+				c.Endpoint.Name, redact.Tag(c.Remote), redact.Tag(c.PID), state, c.carriage,
+				time.Since(c.opened).Round(time.Millisecond), c.frames, c.calls, c.lastCall, c.preConnect, post, c.lastNonRMC, reason)
+		} else {
+			log.Printf("[%s] closed %s pid=%s %s carriage=%s age=%s frames=%d calls=%d last=%s saw=%v reason: %s",
+				c.Endpoint.Name, redact.Tag(c.Remote), redact.Tag(c.PID), state, c.carriage,
+				time.Since(c.opened).Round(time.Millisecond), c.frames, c.calls, c.lastCall, c.preConnect, reason)
+		}
 		c.conn.Close()
 		c.Endpoint.forget(c)
 	}()
@@ -426,12 +469,29 @@ func (c *Connection) serve() {
 			wait = pingTimeout
 		}
 		c.conn.SetReadDeadline(time.Now().Add(wait))
-		n, err := io.ReadFull(c.conn, head)
+		ws, isWS := c.conn.(*wsConn)
+		if isWS {
+			ws.SetNotifyControl(pingPending)
+		}
+		n, err := c.conn.Read(head[:1])
+		if isWS {
+			ws.SetNotifyControl(false)
+		}
+		if errors.Is(err, errWSControl) {
+			pingPending = false
+			continue
+		}
 		if err != nil {
 			var ne net.Error
 			if n == 0 && errors.As(err, &ne) && ne.Timeout() && !isWSBroken(c.conn) &&
 				c.State == StateConnected && c.Endpoint != nil && c.Endpoint.IsSecure && !pingPending {
-				if perr := c.sendPing(); perr != nil {
+				var perr error
+				if isWS {
+					perr = ws.SendPing()
+				} else {
+					perr = c.sendPing()
+				}
+				if perr != nil {
 					reason = "keepalive ping failed: " + perr.Error()
 					return
 				}
@@ -448,6 +508,12 @@ func (c *Connection) serve() {
 			return
 		}
 		pingPending = false
+		if _, err := io.ReadFull(c.conn, head[1:]); err != nil {
+			if reason == "unknown" {
+				reason = "mid-frame: " + describeReadError(err)
+			}
+			return
+		}
 		if head[0] != 0x80 {
 			reason = fmt.Sprintf("not a PRUDPLite frame, header %x", head)
 			return
@@ -504,17 +570,20 @@ func describeReadError(err error) string {
 func (c *Connection) handle(p *Packet, raw []byte) {
 	switch p.Type {
 	case Syn:
+		c.notePostFrame(fmt.Sprintf("SYN/flags%#x", p.Flags), p)
 		if !p.HasFlag(FlagAck) {
 			c.handleSyn(p)
 		}
 	case Connect:
+		c.notePostFrame(fmt.Sprintf("CONNECT/flags%#x", p.Flags), p)
 		if !p.HasFlag(FlagAck) {
 			c.handleConnect(p, raw)
 		}
 	case Data:
 		c.handleData(p)
 	case Ping:
-		if p.HasFlag(FlagNeedsAck) {
+		c.notePostFrame(fmt.Sprintf("PING/flags%#x", p.Flags), p)
+		if !p.HasFlag(FlagAck) && p.HasFlag(FlagNeedsAck) {
 			c.ack(p)
 		}
 	case Disconnect:
@@ -538,12 +607,13 @@ func (c *Connection) handleSyn(p *Packet) {
 	if c.Signature == nil {
 		c.Signature = random16()
 	}
+	c.minorVersion = minorVersion(p.MinorVersion)
 	ack := &Packet{
 		Type:               Syn,
 		Flags:              FlagAck | FlagHasSize,
 		SequenceID:         p.SequenceID,
 		ConnectionSig:      c.Signature,
-		MinorVersion:       minorVersion(p.MinorVersion),
+		MinorVersion:       c.minorVersion,
 		SupportedFunctions: 0,
 	}
 	c.mirror(ack)
@@ -574,11 +644,16 @@ func (c *Connection) handleConnect(p *Packet, raw []byte) {
 		return
 	}
 
+	mv := c.minorVersion
+	if mv == 0 && p.MinorVersion > 0 {
+		mv = minorVersion(p.MinorVersion)
+	}
 	ack := &Packet{
-		Type:       Connect,
-		Flags:      FlagAck | FlagHasSize,
-		SequenceID: 1,
-		Payload:    response,
+		Type:         Connect,
+		Flags:        FlagAck | FlagHasSize,
+		SequenceID:   1,
+		MinorVersion: mv,
+		Payload:      response,
 	}
 	c.mirror(ack)
 	if err := c.send(ack); err != nil {
@@ -700,10 +775,12 @@ func (c *Connection) acceptData(seq uint16) bool {
 func (c *Connection) handleData(p *Packet) {
 	// Acknowledgements of OUR data — never parsed as RMC, never re-acked.
 	if p.HasFlag(FlagAck) {
+		c.notePostFrame(fmt.Sprintf("DATA-ACK/flags%#x", p.Flags), p)
 		return
 	}
 	// Aggregate ack: payload is [substream u8][count u8][base u16][extra u16]*.
 	if p.HasFlag(FlagMultiAck) {
+		c.notePostFrame(fmt.Sprintf("DATA-MULTIACK/flags%#x", p.Flags), p)
 		return
 	}
 	if p.HasFlag(FlagNeedsAck) {
@@ -713,6 +790,7 @@ func (c *Connection) handleData(p *Packet) {
 	// ACK retransmits, but never append a fragment or run an RMC twice.
 	// Unreliable, unacknowledged packets may reuse a sequence number.
 	if (p.HasFlag(FlagReliable) || p.HasFlag(FlagNeedsAck)) && !c.acceptData(p.SequenceID) {
+		c.notePostFrame(fmt.Sprintf("DATA-DUP/flags%#x", p.Flags), p)
 		return
 	}
 

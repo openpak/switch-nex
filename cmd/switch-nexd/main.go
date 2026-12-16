@@ -1478,7 +1478,7 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 	}
 	s.secure = &prudplite.Endpoint{
 		Name:          t.name + "/secure",
-		FragmentData:  t.name == "super-mario-maker-2" || t.name == "mario-kart-8-deluxe",
+		FragmentData:  t.name == "super-mario-maker-2" || t.name == "mario-kart-8-deluxe" || t.name == "super-smash-bros-ultimate",
 		StreamID:      1,
 		IsSecure:      true,
 		AccessKey:     t.accessKey,
