@@ -139,3 +139,16 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 - Super Mario Odyssey balloon DataStore methods 0x2F-0x35 (openpak/prds#115).
 - Splatoon 2 Splatfest GetEventMatchResult and methods 0x18/0x1A (openpak/prds#116).
 - Mario Kart 8 Deluxe object bodies need the S3 store configured; without it the body endpoint answers 501.
+## Community lobby directory
+
+The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. It carries no join material, console IDs or nicknames.
+
+Duck Game 1.0.4 uses participation policy 95 for Play World → Find Game. The public directory accepts this value only for automatic Duck Game matchmaking with an open, unrestricted session. Manual games remain excluded.
+
+PICO PARK supports public browse rooms with an empty codeword. The internal pilot scope X-Community-Scope=pilot-counts adds occupancy for non-public rooms. These rows set private=true and contain anonymous slots only. They never include the host, player identities, console identifiers or room codes. Keep this listener internal. The website gates restricted counts separately from enrollment.
+
+For Find players, the authenticated website may include a fresh 32-byte
+hex X-Room-Challenge with the count scope. Private slots then contain
+per-request HMACs of verified accounts. Only the website matches these
+against friends who share game activity. Never log the responses or reuse
+a challenge. A match grants no joining rights and reveals no room code.

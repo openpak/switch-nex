@@ -17,7 +17,10 @@ package main
 // they are, so they cannot be let into a voice room.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -96,4 +99,71 @@ func (v *voiceIndex) gathering(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Error(w, "not in a gathering", http.StatusNotFound)
+}
+
+// lobbies exposes only the counts and verified identities needed by the
+// website. No console identifiers, invite material or connection metadata.
+func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !v.ids.enabled() || v.ids.key == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Key")), []byte(v.ids.key)) != 1 {
+		http.Error(w, "unauthorized", 401)
+		return
+	}
+	v.mu.Lock()
+	envs := append([]*protocols.Env(nil), v.envs...)
+	v.mu.Unlock()
+	type room struct {
+		Private  bool     `json:"private,omitempty"`
+		Capacity uint16   `json:"capacity"`
+		Players  []string `json:"players"`
+	}
+	games := map[string][]room{}
+	for _, env := range envs {
+		if env.Name == "" {
+			continue
+		}
+		games[env.Name] = []room{}
+		counts := r.Header.Get("X-Community-Scope") == "pilot-counts"
+		var views []protocols.GatheringView
+		var proofs [][]string
+		challenge, err := hex.DecodeString(r.Header.Get("X-Room-Challenge"))
+		if counts && err == nil && len(challenge) == 32 {
+			views, proofs = env.FriendDirectory(func(pid uint64) string {
+				value, _ := v.ids.members.Load(pid)
+				who, _ := value.(member)
+				if who.AccountID == "" {
+					return ""
+				}
+				mac := hmac.New(sha256.New, []byte(v.ids.key))
+				mac.Write([]byte("room-friend-v1"))
+				mac.Write(challenge)
+				mac.Write([]byte(who.AccountID))
+				return hex.EncodeToString(mac.Sum(nil))
+			})
+		} else {
+			views = env.DirectoryLobbies(counts)
+		}
+		for _, g := range views {
+			row := room{Capacity: g.Capacity, Private: g.Private}
+			for _, pid := range g.Participants {
+				if g.Private {
+					row.Players = append(row.Players, "")
+					continue
+				}
+				value, _ := v.ids.members.Load(pid)
+				who, _ := value.(member)
+				row.Players = append(row.Players, who.AccountID)
+			}
+			if g.Private && len(proofs) > 0 {
+				row.Players = proofs[0]
+				proofs = proofs[1:]
+			}
+			games[env.Name] = append(games[env.Name], row)
+			if len(games[env.Name]) == 100 {
+				break
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(games)
 }
