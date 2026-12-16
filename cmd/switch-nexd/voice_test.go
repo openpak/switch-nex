@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -79,4 +81,65 @@ func TestVoiceLookupFindsTheAccountsGathering(t *testing.T) {
 	if code, _ := ask("acct-joiner", "internal-key"); code != http.StatusNotFound {
 		t.Fatalf("after disconnect: %d", code)
 	}
+}
+
+func TestLobbyScopes(t *testing.T) {
+	const title = "mario-kart-8-deluxe"
+	auth, secure, svc := start(t, title)
+	host := secureSession(t, auth, secure, titleAccessKey(t, title), "host")
+	if resp := host.call(ProtoMatchmakeExt, 0x06, sessionHolderWithAccess(4, 3, 77, "invite", "secret")); resp.IsError {
+		t.Fatalf("create: %#08x", resp.ErrorCode|rmc.ErrorCodeBit)
+	}
+	g, ok := svc.env.GatheringOf(host.pid)
+	if !ok {
+		t.Fatal("missing gathering")
+	}
+	v := &voiceIndex{ids: newIdentity("http://nx-baas.invalid", "internal-key")}
+	v.add(svc.env)
+	v.ids.members.Store(host.pid, member{AccountID: "acct-host", Nickname: "excluded"})
+	ask := func(scope, key string, status int) []map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/internal/community/lobbies", nil)
+		req.Header.Set("X-Internal-Key", key)
+		req.Header.Set("X-Community-Scope", scope)
+		rec := httptest.NewRecorder()
+		v.lobbies(rec, req)
+		if rec.Code != status || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%q: status %d, headers %v", scope, rec.Code, rec.Header())
+		}
+		if status != http.StatusOK {
+			return nil
+		}
+		var games map[string][]map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &games); err != nil {
+			t.Fatal(err)
+		}
+		if len(games) != 1 || games[title] == nil {
+			t.Fatal(games)
+		}
+		return games[title]
+	}
+	ask("staff-inspect", "wrong", http.StatusUnauthorized)
+	check := func(scope string, want ...map[string]any) {
+		t.Helper()
+		got := ask(scope, "internal-key", http.StatusOK)
+		if len(got) != len(want) || len(got) > 0 && !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: got %v, want %v", scope, got, want)
+		}
+	}
+	staff := map[string]any{
+		"private": true, "capacity": float64(4), "players": []any{"acct-host"},
+		"gid": float64(g.GID), "host": "acct-host", "open": true, "code": "invite",
+		"has_password": true, "password": "secret", "game_mode": float64(3), "description": "harness",
+	}
+	check("staff-inspect", staff)
+	check("")
+	check("staff-inspect-extra")
+	check("pilot-counts", map[string]any{"private": true, "capacity": float64(4), "players": []any{""}})
+	fallback := fmt.Sprintf("pid:%d", host.pid)
+	staff["host"], staff["players"] = fallback, []any{fallback}
+	v.ids.members.Store(host.pid, member{})
+	check("staff-inspect", staff)
+	v.ids.members.Delete(host.pid)
+	check("staff-inspect", staff)
 }
