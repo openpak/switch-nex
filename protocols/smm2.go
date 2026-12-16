@@ -40,9 +40,10 @@ type smm2User struct {
 }
 
 type smm2Store struct {
-	mu    sync.Mutex
-	users map[uint64]*smm2User
-	runs  map[*prudplite.Connection]*smm2Run
+	follows map[[2]uint64]bool
+	mu      sync.Mutex
+	users   map[uint64]*smm2User
+	runs    map[*prudplite.Connection]*smm2Run
 }
 
 func (s *smm2Store) get(pid uint64) (*smm2User, bool) {
@@ -85,6 +86,41 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 	}
 	r := rmc.NewReader(msg.Body)
 	switch msg.MethodID {
+	case 0x7B, 0x7C: // FollowUser and UnfollowUser carry the target PID only.
+		target, err := r.U64()
+		if err != nil || r.Remaining() != 0 || target == 0 || target>>63 != 0 || c.PID == 0 || target == c.PID {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		follow := msg.MethodID == 0x7B
+		if follow {
+			if _, ok := env.getSMM2User(target); !ok {
+				return errorResp(msg, rmc.ResultDataStoreNotFound), true
+			}
+			if _, ok := env.getSMM2User(c.PID); !ok {
+				return errorResp(msg, rmc.ResultDataStoreNotFound), true
+			}
+		}
+		if env.SMM2 != nil {
+			ctx, cancel := ctxDB()
+			defer cancel()
+			if err := env.SMM2.SetFollow(ctx, c.PID, target, follow); err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		} else {
+			env.smm2.mu.Lock()
+			if env.smm2.follows == nil {
+				env.smm2.follows = make(map[[2]uint64]bool)
+			}
+			key := [2]uint64{c.PID, target}
+			if follow {
+				env.smm2.follows[key] = true
+			} else {
+				delete(env.smm2.follows, key)
+			}
+			env.smm2.mu.Unlock()
+		}
+		return success(msg, nil), true
+
 	case 0x7D: // GetNewNotification: no pending Course World notifications.
 		if r.Remaining() != 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true

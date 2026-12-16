@@ -139,3 +139,7 @@ a `makers` array of public maker codes. An empty array means no linked Switch
 identities. A missing resolver or account service outage returns 503.
 Keep this route internal. The site checks each code against the published catalogue
 and never receives raw console identifiers. There is no link cache.
+
+### Maker follows
+
+FollowUser and UnfollowUser accept a single target PID. The authenticated session supplies the follower. Repeating either update has the same effect. PostgreSQL stores the directed relationship in `smm2.follows` and removes it when either maker is erased. Without a database the relationship lasts only for the process lifetime. Follow list browsing is not yet implemented.

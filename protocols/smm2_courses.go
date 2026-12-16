@@ -96,6 +96,7 @@ type SMM2Maker struct {
 
 // SMM2Backend is the durable half of the SMM2 title.
 type SMM2Backend interface {
+	SetFollow(ctx context.Context, caller, maker uint64, follow bool) error
 	RecordResult(context.Context, SMM2Result) (bool, error)
 	History(ctx context.Context, kind SMM2History, pid uint64, offset, limit int) ([]SMM2Course, error)
 	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
