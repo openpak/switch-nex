@@ -11,6 +11,23 @@ func (e *Env) PublicLobbies() []GatheringView {
 // DirectoryLobbies includes anonymous counts of non-public sessions only
 // when the authenticated pilot aggregator explicitly requests them.
 func (e *Env) DirectoryLobbies(includePrivate bool) []GatheringView {
+	return e.directoryLobbies(includePrivate, nil)
+}
+
+// FriendDirectory translates private participants into request-local opaque
+// tokens. The returned views still contain zero PIDs and no gathering ID.
+func (e *Env) FriendDirectory(token func(uint64) string) ([]GatheringView, [][]string) {
+	var proofs [][]string
+	rooms := e.directoryLobbies(true, func(ids []uint64) {
+		row := make([]string, len(ids))
+		for i, id := range ids {
+			row[i] = token(id)
+		}
+		proofs = append(proofs, row)
+	})
+	return rooms, proofs
+}
+func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64)) []GatheringView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []GatheringView
@@ -39,6 +56,9 @@ func (e *Env) DirectoryLobbies(includePrivate bool) []GatheringView {
 			continue
 		}
 		if private {
+			if privateSlots != nil {
+				privateSlots(v.Participants)
+			}
 			clear(v.Participants)
 			v.GID = 0
 		} else {
@@ -46,6 +66,6 @@ func (e *Env) DirectoryLobbies(includePrivate bool) []GatheringView {
 		}
 		out = append(out, v)
 	}
-	slices.SortFunc(out, func(a, b GatheringView) int { return int(a.GID) - int(b.GID) })
+	slices.SortStableFunc(out, func(a, b GatheringView) int { return int(a.GID) - int(b.GID) })
 	return out
 }

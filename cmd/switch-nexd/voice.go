@@ -17,7 +17,10 @@ package main
 // they are, so they cannot be let into a voice room.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -120,7 +123,27 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		games[env.Name] = []room{}
-		for _, g := range env.DirectoryLobbies(r.Header.Get("X-Community-Scope") == "pilot-counts") {
+		counts := r.Header.Get("X-Community-Scope") == "pilot-counts"
+		var views []protocols.GatheringView
+		var proofs [][]string
+		challenge, err := hex.DecodeString(r.Header.Get("X-Room-Challenge"))
+		if counts && err == nil && len(challenge) == 32 {
+			views, proofs = env.FriendDirectory(func(pid uint64) string {
+				value, _ := v.ids.members.Load(pid)
+				who, _ := value.(member)
+				if who.AccountID == "" {
+					return ""
+				}
+				mac := hmac.New(sha256.New, []byte(v.ids.key))
+				mac.Write([]byte("room-friend-v1"))
+				mac.Write(challenge)
+				mac.Write([]byte(who.AccountID))
+				return hex.EncodeToString(mac.Sum(nil))
+			})
+		} else {
+			views = env.DirectoryLobbies(counts)
+		}
+		for _, g := range views {
 			row := room{Capacity: g.Capacity, Private: g.Private}
 			for _, pid := range g.Participants {
 				if g.Private {
@@ -130,6 +153,10 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 				value, _ := v.ids.members.Load(pid)
 				who, _ := value.(member)
 				row.Players = append(row.Players, who.AccountID)
+			}
+			if g.Private && len(proofs) > 0 {
+				row.Players = proofs[0]
+				proofs = proofs[1:]
 			}
 			games[env.Name] = append(games[env.Name], row)
 			if len(games[env.Name]) == 100 {

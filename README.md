@@ -133,4 +133,10 @@ The website reads GET /internal/community/lobbies with the internal key on the s
 
 Duck Game 1.0.4 uses participation policy 95 for Play World → Find Game. The public directory accepts this value only for automatic Duck Game matchmaking with an open, unrestricted session. Manual games remain excluded.
 
-PICO PARK supports public browse rooms with an empty codeword. The internal pilot scope X-Community-Scope=pilot-counts adds occupancy for non-public rooms. These rows set private=true and contain anonymous slots only. They never include the host, player identities, console identifiers or room codes. Keep this listener internal and restrict pilot counts to a single enrolled test account.
+PICO PARK supports public browse rooms with an empty codeword. The internal pilot scope X-Community-Scope=pilot-counts adds occupancy for non-public rooms. These rows set private=true and contain anonymous slots only. They never include the host, player identities, console identifiers or room codes. Keep this listener internal. The website gates restricted counts separately from enrollment.
+
+For Find players, the authenticated website may include a fresh 32-byte
+hex X-Room-Challenge with the count scope. Private slots then contain
+per-request HMACs of verified accounts. Only the website matches these
+against friends who share game activity. Never log the responses or reuse
+a challenge. A match grants no joining rights and reveals no room code.
