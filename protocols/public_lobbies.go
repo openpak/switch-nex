@@ -1,6 +1,9 @@
 package protocols
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // PublicLobbies only projects automatically matched sessions from the default
 // play group. Never publish direct, code, friend, linked or restricted rooms.
@@ -36,13 +39,7 @@ func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64))
 	}
 	for _, g := range e.Match.all() {
 		s := g.sess
-		// Duck Game 1.0.4 Play World → Find Game uses policy 95 for
-		// open automatic matching. Manual Create Game never sets g.auto.
-		publicPolicy := s.ParticipationPolicy == 0 || (e.Name == "duck-game" && s.ParticipationPolicy == 95)
-		// PICO PARK's public browse selects empty codewords, including
-		// sessions created via the game's own Create Room menu.
-		publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
-		private := !publicSource || !e.Match.isOpen(g) || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
+		private := e.privateLobby(g, e.Match.isOpen(g))
 		if (private && !includePrivate) || s.MaxParticipants < 2 {
 			continue
 		}
@@ -67,5 +64,66 @@ func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64))
 		out = append(out, v)
 	}
 	slices.SortStableFunc(out, func(a, b GatheringView) int { return int(a.GID) - int(b.GID) })
+	return out
+}
+
+func (e *Env) privateLobby(g *gathering, open bool) bool {
+	s := g.sess
+	// Duck Game 1.0.4 Play World → Find Game uses policy 95 for
+	// open automatic matching. Manual Create Game never sets g.auto.
+	publicPolicy := s.ParticipationPolicy == 0 || (e.Name == "duck-game" && s.ParticipationPolicy == 95)
+	// PICO PARK's public browse selects empty codewords, including
+	// sessions created via the game's own Create Room menu.
+	publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
+	return !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
+}
+
+// StaffGatheringView contains sensitive room details for internal inspection only.
+type StaffGatheringView struct {
+	Private      bool
+	Capacity     uint16
+	GID          uint32
+	HostPID      uint64
+	Participants []uint64
+	Open         bool
+	CodeWord     string
+	HasPassword  bool
+	Password     string
+	GameMode     uint32
+	Policy       uint32
+	Description  string
+}
+
+// StaffDirectory snapshots every occupied gathering, including closed rooms.
+func (e *Env) StaffDirectory() []StaffGatheringView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []StaffGatheringView
+	if e.Match == nil {
+		return out
+	}
+	for _, g := range e.Match.all() {
+		var participants []uint64
+		for pid, in := range g.participants {
+			if in {
+				participants = append(participants, pid)
+			}
+		}
+		if len(participants) == 0 {
+			continue
+		}
+		slices.Sort(participants)
+		s := g.sess
+		open := e.Match.isOpen(g)
+		out = append(out, StaffGatheringView{
+			Private: e.privateLobby(g, open), Capacity: s.MaxParticipants,
+			GID: s.GID, HostPID: s.HostPID, Participants: participants,
+			Open: open, CodeWord: s.CodeWord,
+			HasPassword: s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "",
+			Password:    s.UserPassword, GameMode: s.GameMode,
+			Policy: s.ParticipationPolicy, Description: s.Description,
+		})
+	}
+	slices.SortFunc(out, func(a, b StaffGatheringView) int { return cmp.Compare(a.GID, b.GID) })
 	return out
 }

@@ -508,6 +508,10 @@ func sessionHolderBytes(maxParticipants uint16, gameMode, attr0 uint32) []byte {
 }
 
 func sessionHolderWithCode(maxParticipants uint16, gameMode, attr0 uint32, code string) []byte {
+	return sessionHolderWithAccess(maxParticipants, gameMode, attr0, code, "")
+}
+
+func sessionHolderWithAccess(maxParticipants uint16, gameMode, attr0 uint32, code, password string) []byte {
 	inner := rmc.NewWriter()
 	// Parent and child travel as siblings, each under its own header — the
 	// shape a console sends (SPEC.md), not one nested in the other.
@@ -536,7 +540,7 @@ func sessionHolderWithCode(maxParticipants uint16, gameMode, attr0 uint32, code 
 		w.U32(0)                                         // option
 		w.StructOf(0, func(w *rmc.Writer) { w.List(0) }) // matchmake param
 		w.U64(0)                                         // started time
-		w.String("")                                     // user password
+		w.String(password)                               // user password
 		w.U32(0)                                         // refer gid
 		w.Bool(false)
 		w.Bool(false)
