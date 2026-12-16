@@ -70,6 +70,15 @@ func TestPicoPilotCounts(t *testing.T) {
 	if len(v) != 1 || !v[0].Private || v[0].GID != 0 || len(v[0].Participants) != 1 || v[0].Participants[0] != 0 {
 		t.Fatal(v)
 	}
+	views, proofs := e.FriendDirectory(func(pid uint64) string {
+		if pid != 17 {
+			t.Fatal("wrong member")
+		}
+		return "token"
+	})
+	if len(proofs) != 1 || proofs[0][0] != "token" || views[0].GID != 0 || views[0].Participants[0] != 0 {
+		t.Fatal("unsafe match")
+	}
 	s.CodeWord = ""
 	if len(e.PublicLobbies()) != 1 {
 		t.Fatal("missing public browse room")
