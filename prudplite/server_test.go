@@ -554,3 +554,76 @@ func TestPostConnectFrameSummary(t *testing.T) {
 		t.Fatalf("lastNonRMC=%q", c.lastNonRMC)
 	}
 }
+
+func TestUnknownPacketTypeKeepaliveAckAndSummary(t *testing.T) {
+	wire := &ackRecorder{}
+	c := &Connection{
+		conn:     wire,
+		State:    StateConnected,
+		Endpoint: &Endpoint{},
+		srcType:  StreamType(10),
+		srcPort:  1,
+		dstType:  StreamType(10),
+		dstPort:  15,
+	}
+
+	// Pia 5.19 sends PRUDP packet type 8 (empty payload, FlagNeedsAck) every ~3s
+	// on Smash Ultimate's secure stream.
+	c.handle(&Packet{
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
+		DestinationVirtualPort: 1,
+		Type:                   PacketType(8),
+		Flags:                  FlagNeedsAck,
+		SequenceID:             7,
+		FragmentID:             0,
+	}, nil)
+
+	if wire.frames.Len() == 0 {
+		t.Fatal("expected ACK for connected PRUDP type-8 NeedsAck packet")
+	}
+	ack, n, err := Decode(wire.frames.Bytes())
+	if err != nil || n != wire.frames.Len() {
+		t.Fatalf("decode ACK: err=%v n=%d len=%d", err, n, wire.frames.Len())
+	}
+	if ack.Type != PacketType(8) || ack.Flags != FlagAck || ack.SequenceID != 7 || ack.FragmentID != 0 {
+		t.Fatalf("unexpected ACK: %+v", ack)
+	}
+	if ack.SourceStreamType != StreamType(10) || ack.DestinationStreamType != StreamType(10) ||
+		ack.SourceVirtualPort != 1 || ack.DestinationVirtualPort != 15 {
+		t.Fatalf("ACK virtual ports not mirrored: %+v", ack)
+	}
+
+	// A type-8 frame that already carries FlagAck must not trigger an ACK loop.
+	wire.frames.Reset()
+	c.handle(&Packet{Type: PacketType(8), Flags: FlagAck | FlagNeedsAck, SequenceID: 8}, nil)
+	if wire.frames.Len() != 0 {
+		t.Fatalf("expected no ACK for type-8 frame with FlagAck set, wrote %d bytes", wire.frames.Len())
+	}
+
+	// Short (<5B) DATA frames are also accounted for in postSummary.
+	c.handle(&Packet{Type: Data, Flags: 0, SequenceID: 0, Payload: []byte{0x01, 0x02}}, nil)
+
+	// Unconnected sessions must not ACK unknown packet types.
+	unconnWire := &ackRecorder{}
+	unconn := &Connection{conn: unconnWire, State: StateNew, Endpoint: &Endpoint{}}
+	unconn.handle(&Packet{Type: PacketType(8), Flags: FlagNeedsAck, SequenceID: 1}, nil)
+	if unconnWire.frames.Len() != 0 {
+		t.Fatalf("expected no ACK before CONNECT, wrote %d bytes", unconnWire.frames.Len())
+	}
+
+	got := c.postSummary()
+	want := []string{"DATA-SHORT/flags0x0:1", "type0x8/flags0x4:1", "type0x8/flags0x5:1"}
+	if len(got) != len(want) {
+		t.Fatalf("postSummary=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("postSummary[%d]=%q want=%q", i, got[i], want[i])
+		}
+	}
+	if c.lastNonRMC != "DATA/flags0x0/seq0/2B" {
+		t.Fatalf("lastNonRMC=%q", c.lastNonRMC)
+	}
+}

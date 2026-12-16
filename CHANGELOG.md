@@ -8,6 +8,11 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## v0.23.20 — 2026-12-16
+
+- **Super Smash Bros. Ultimate idle keepalive fix:**
+  - Acknowledge connected PRUDPLite packets outside types `0..4` when `NeedsAck` is set (covering Pia 5.19's type-8 secure-stream keepalive sent roughly every 3s), mirror each packet's virtual ports on ACK, and record unknown packet types and short `<5B` `DATA` frames in the post-CONNECT close summary (`post=[...]`). Fixes the ~35–60s `2306-0332` disconnect while idling in the Online menu, Quickplay, or waiting in a Battle Arena.
+
 ## v0.23.19 — 2026-12-16
 
 - **Super Smash Bros. Ultimate Quickplay, Shared Content, and PRUDPLite fixes (`openpak/prds#390`):**

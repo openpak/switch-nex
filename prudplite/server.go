@@ -355,7 +355,14 @@ func (c *Connection) mirror(p *Packet) {
 // acknowledged sequence id).
 func (c *Connection) ack(p *Packet) {
 	ack := &Packet{Type: p.Type, Flags: FlagAck, SequenceID: p.SequenceID, FragmentID: p.FragmentID}
-	c.mirror(ack)
+	if p.SourceStreamType != 0 || p.DestinationStreamType != 0 || p.SourceVirtualPort != 0 || p.DestinationVirtualPort != 0 {
+		ack.SourceStreamType = p.DestinationStreamType
+		ack.DestinationStreamType = p.SourceStreamType
+		ack.SourceVirtualPort = p.DestinationVirtualPort
+		ack.DestinationVirtualPort = p.SourceVirtualPort
+	} else {
+		c.mirror(ack)
+	}
 	_ = c.send(ack)
 }
 
@@ -588,6 +595,7 @@ func (c *Connection) handle(p *Packet, raw []byte) {
 		}
 	case Disconnect:
 		if p.HasFlag(FlagAck) {
+			c.notePostFrame(fmt.Sprintf("DISCONNECT-ACK/flags%#x", p.Flags), p)
 			return
 		}
 		if p.HasFlag(FlagNeedsAck) {
@@ -595,6 +603,15 @@ func (c *Connection) handle(p *Packet, raw []byte) {
 		}
 		c.Endpoint.forget(c)
 		c.conn.Close()
+	default:
+		// Undocumented keepalive / extension packet types (such as Pia 5.19's
+		// PRUDP type 8 sent roughly every 3s on Smash Ultimate's secure stream):
+		// record them in postCounts and ACK when the client asks for one so
+		// idle sessions do not hit 2306-0332.
+		c.notePostFrame(fmt.Sprintf("%s/flags%#x", typeName(p.Type), p.Flags), p)
+		if c.State == StateConnected && !p.HasFlag(FlagAck) && p.HasFlag(FlagNeedsAck) {
+			c.ack(p)
+		}
 	}
 }
 
@@ -804,6 +821,7 @@ func (c *Connection) handleData(p *Packet) {
 	c.fragBuf = nil
 
 	if len(assembled) < 5 {
+		c.notePostFrame(fmt.Sprintf("DATA-SHORT/flags%#x", p.Flags), p)
 		return
 	}
 	msg, err := rmc.DecodeRequest(assembled)
