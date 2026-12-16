@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS smm2.users (
 );
 ALTER TABLE smm2.users ADD COLUMN IF NOT EXISTS code text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS smm2_users_code ON smm2.users (code);
+CREATE TABLE IF NOT EXISTS smm2.follows (
+ follower bigint REFERENCES smm2.users(pid) ON DELETE CASCADE,
+ maker bigint REFERENCES smm2.users(pid) ON DELETE CASCADE,
+ PRIMARY KEY(follower,maker), CHECK(follower<>maker)
+);
+CREATE INDEX IF NOT EXISTS follows_maker ON smm2.follows(maker);
 CREATE TABLE IF NOT EXISTS smm2.courses (
   data_id bigint PRIMARY KEY DEFAULT nextval('smm2.course_ids'),
   owner bigint NOT NULL,
@@ -398,4 +404,14 @@ func (s *Store) UserNames(ctx context.Context, pids []uint64) (map[uint64]string
 		out[uint64(p)] = n
 	}
 	return out, rows.Err()
+}
+
+// SetFollow changes only the caller's outgoing edge. Repeated updates are idempotent.
+func (s *Store) SetFollow(ctx context.Context, caller, maker uint64, follow bool) error {
+	q := `DELETE FROM smm2.follows WHERE follower=$1 AND maker=$2`
+	if follow {
+		q = `INSERT INTO smm2.follows(follower,maker) VALUES ($1,$2) ON CONFLICT DO NOTHING`
+	}
+	_, err := s.pool.Exec(ctx, q, int64(caller), int64(maker))
+	return err
 }

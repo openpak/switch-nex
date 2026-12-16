@@ -28,7 +28,7 @@ func testStore(t *testing.T) *Store {
 		s.pool.Exec(ctx, "DROP SCHEMA smm2 CASCADE")
 		s.Close()
 	})
-	s.pool.Exec(ctx, "TRUNCATE smm2.users, smm2.courses, smm2.relations, smm2.results, smm2.votes")
+	s.pool.Exec(ctx, "TRUNCATE smm2.follows, smm2.users, smm2.courses, smm2.relations, smm2.results, smm2.votes")
 	return s
 }
 
@@ -150,5 +150,33 @@ func TestStoreCourseLifecycleAndAPI(t *testing.T) {
 	}
 	if resp, _ := get("/v1/courses/"+protocols.SMM2CourseCode(id), "k"); resp.StatusCode != 404 {
 		t.Fatalf("deleted course: %d", resp.StatusCode)
+	}
+}
+
+func TestMakerFollowOwnership(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	for _, id := range []uint64{1, 2, 3} {
+		if err := s.PutUser(ctx, id, &protocols.SMM2UserRecord{Name: "Maker"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, a := range []uint64{1, 1, 3} {
+		if err := s.SetFollow(ctx, a, 2, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetFollow(ctx, 1, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.pool.QueryRow(ctx, "SELECT follower FROM smm2.follows").Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	if _, err := s.ErasePIDs(ctx, []uint64{2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM smm2.follows").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
 }

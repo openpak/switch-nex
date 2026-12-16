@@ -14,6 +14,7 @@ import (
 )
 
 type memBackend struct {
+	follows  map[[2]uint64]bool
 	mu       sync.Mutex
 	users    map[uint64]*smm2User
 	courses  map[uint64]*SMM2Course
@@ -600,6 +601,19 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 		}
 	}
 	call(0x73, nil, "00080000000000000000000000", 0)
+	store.users[77] = &smm2User{Name: "A"}
+	store.users[88] = &smm2User{Name: "B"}
+	target := []byte{88, 0, 0, 0, 0, 0, 0, 0}
+	call(0x7B, target, "", 0)
+	if !store.follows[[2]uint64{77, 88}] {
+		t.Fatal("missing follow")
+	}
+	call(0x7C, target[:7], "", rmc.ResultInvalidArgument)
+	call(0x7C, target, "", 0)
+	call(0x7C, target, "", 0)
+	if len(store.follows) != 0 {
+		t.Fatal("unfollow failed")
+	}
 	call(0x7D, nil, "00000000", 0)
 	call(0x7D, []byte{1}, "", rmc.ResultInvalidArgument)
 	login := []byte{0, 4, 0, 0, 0, 99, 0, 0, 0}
@@ -821,4 +835,18 @@ func TestSMM2EndlessRun(t *testing.T) {
 	if len(e.smm2.runs) != 0 {
 		t.Fatal("unreleased session")
 	}
+}
+
+func (m *memBackend) SetFollow(_ context.Context, a, b uint64, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.follows == nil {
+		m.follows = make(map[[2]uint64]bool)
+	}
+	if on {
+		m.follows[[2]uint64{a, b}] = true
+	} else {
+		delete(m.follows, [2]uint64{a, b})
+	}
+	return nil
 }
