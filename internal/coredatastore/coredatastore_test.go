@@ -476,3 +476,46 @@ func TestCoreOutageMapsToSystemError(t *testing.T) {
 		t.Fatalf("expected Core::SystemError when core is down, got %v", de)
 	}
 }
+
+func TestReplaceOwnedBlob(t *testing.T) {
+	h := newTestHarness(t, defaultPIDs())
+	post, de := h.store.PreparePost(pidAlice, PreparePostParam{Size: 3, Name: "test", DataType: 12, MetaBinary: []byte("meta"), Permission: Permission{Permission: PermPublic}, PersistenceSlot: NoPersistenceSlot})
+	if de != nil {
+		t.Fatal(de)
+	}
+	uploadForm(t, post, []byte("old"))
+	if de := h.store.CompletePost(pidAlice, post.DataID, true); de != nil {
+		t.Fatal(de)
+	}
+	if _, _, de := h.store.PrepareUpdate(pidBob, post.DataID, 5); de == nil {
+		t.Fatal("non-owner replacement")
+	}
+	if _, _, de := h.store.PrepareUpdate(pidAlice, post.DataID+1, 5); de == nil {
+		t.Fatal("missing replacement")
+	}
+	_, old, de := h.store.PrepareUpdate(pidAlice, post.DataID, 5)
+	if de != nil {
+		t.Fatal(de)
+	}
+	grant, version, de := h.store.PrepareUpdate(pidAlice, post.DataID, 5)
+	if de != nil || grant.DataID != post.DataID {
+		t.Fatalf("%v %v", grant, de)
+	}
+	uploadForm(t, grant, []byte("newer"))
+	if h.store.CompletePost(pidAlice, post.DataID, true) == nil {
+		t.Fatal("unversioned completion")
+	}
+	if h.store.CompleteUpdate(pidAlice, post.DataID, old, true) == nil || h.store.CompleteUpdate(pidBob, post.DataID, version, true) == nil {
+		t.Fatal("accepted wrong owner or stale version")
+	}
+	if de := h.store.CompleteUpdate(pidAlice, post.DataID, version, true); de != nil {
+		t.Fatal(de)
+	}
+	if h.store.CompleteUpdate(pidAlice, post.DataID, version, true) == nil {
+		t.Fatal("replayed completion")
+	}
+	obj, m, de := h.store.object(context.Background(), acctAlice, post.DataID)
+	if de != nil || obj.Size != 5 || m.Size != 5 || string(obj.Info) != "meta" {
+		t.Fatalf("metadata mismatch: %v %v", obj, de)
+	}
+}

@@ -43,6 +43,61 @@ func coreDataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage
 	bad := func() ([]byte, bool) { return errorResp(msg, rmc.ResultDataStoreInvalidArg), true }
 
 	switch msg.MethodID {
+	case 0x0A: // PrepareUpdateObject
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return bad()
+		}
+		id, err := p.U64()
+		if err != nil || id == 0 {
+			return bad()
+		}
+		size, err := p.U32()
+		if err != nil {
+			return bad()
+		}
+		if _, err := p.U64(); err != nil {
+			return bad()
+		} // ownership is checked against the session
+		extra, err := readCoreStringList(p, 64)
+		if err != nil || extra == nil || p.Remaining() != 0 {
+			return bad()
+		}
+		info, version, de := ds.PrepareUpdate(pid, id, size)
+		if de != nil {
+			return dsErrResp(msg, de), true
+		}
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.U32(version)
+			p.String(info.URL)
+			p.EmptyList()
+			formList(p, info.FormFields)
+			p.Buffer(nil)
+		})
+		return success(msg, w.Bytes()), true
+	case 0x0B: // CompleteUpdateObject
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return bad()
+		}
+		id, err := p.U64()
+		if err != nil {
+			return bad()
+		}
+		version, err := p.U32()
+		if err != nil {
+			return bad()
+		}
+		ok, err := p.Bool()
+		if err != nil || p.Remaining() != 0 {
+			return bad()
+		}
+		if de := ds.CompleteUpdate(pid, id, version, ok); de != nil {
+			return dsErrResp(msg, de), true
+		}
+		return success(msg, nil), true
+
 	case 0x18: // PreparePostObject(DataStorePreparePostParam) -> DataStoreReqPostInfo
 		p, err := readCorePreparePost(r)
 		if err != nil {
