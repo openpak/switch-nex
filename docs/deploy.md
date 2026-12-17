@@ -12,18 +12,16 @@ forwarder.
 
 Host access: `ssh <prod-host>`.
 
-## 0. Or just push a tag
+## 0. Push to `main` (or push a tag)
 
-`.github/workflows/release.yml` does sections 1 and 2 on the self-hosted runner:
-`git tag vX.Y.Z && git push origin vX.Y.Z` runs the tests and vet, cross-compiles
-both arches from `Dockerfile`, and publishes `ghcr.io/openpak/switch-nex:X.Y.Z`,
-`:X.Y` and `:latest`. Sections 1 and 2 below are the by-hand equivalent, for when
-the runner is busy or you want a build the registry never sees.
+`.github/workflows/release.yml` runs the checks, builds both arches from
+`Dockerfile`, and publishes `ghcr.io/openpak/switch-nex:latest` (and `:sha-<short>`)
+on pushes to `main`. Tagging `vX.Y.Z` also publishes `:X.Y.Z` and `:X.Y`.
 
-**A tag is the deploy, since 2026-09-26.** The quadlets track `:latest` with
-`AutoUpdate=registry`, like every other openpak service, so `podman auto-update`
-rolls each title onto the new image within five minutes. Section 3 is for holding
-a title back, or for a build the registry never saw.
+**Pushing to `main` is the deploy.** The per-title quadlets track `:latest` and
+`openpak-switch-drain-update.timer` rolls idle titles onto the new image without
+dropping active sessions. Do not pin one-off `localhost/` custom images or tags in
+production.
 
 ## 1. Build (from a dev machine)
 
