@@ -49,7 +49,8 @@ core-backed storage.
 All 17 `switch-nex` titles that serve DataStore (`0x73`) are wired for env-only flips:
 
 - `mario-kart-8-deluxe` — time-trial ghosts and OpenKart read API (`MK8D_API_ADDR`: `/api/v1/courses`, `/rankings`, `/ghosts`, `/objects/{id}`, `/objects/{id}/body`) move to `title-storage`; local `MK8D_S3_ENDPOINT` is no longer needed when flipped.
-- `animal-crossing-new-horizons`, `arms`, `clubhouse-games-51`, `dont-starve-together`,
+- `animal-crossing-new-horizons` — standard DataStore (`0x73`) methods route to `title-storage` with raised limits (`32 MiB` object / `256 MiB` quota) to accommodate ACNH 3.0+ Slumber Islands (3 slots, 20 MiB heap).
+- `arms`, `clubhouse-games-51`, `dont-starve-together`,
   `kirbys-dream-buffet`, `mario-party-superstars`, `mario-strikers-battle-league`,
   `mario-tennis-aces`, `monopoly`, `risk-of-rain`, `risk-of-rain-2`, `risk-of-rain-returns`,
   `splatoon-2`, `super-mario-odyssey` — standard DataStore (`0x73`)

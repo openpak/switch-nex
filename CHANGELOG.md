@@ -8,6 +8,10 @@
 > reinstall them, or select them for current work. Use Harbor's README and
 > current handoff for builds and testing; old results do not establish Harbor parity.
 
+## Unreleased
+
+- Raise `animal-crossing-new-horizons` core `title-storage` limits to `32 MiB` max object size and `256 MiB` account quota when `SWITCH_NEX_CORE_STORAGE=datastore` is enabled, supporting ACNH 3.0+ Slumber Islands (`openpak/prds#582`).
+
 ## v0.23.21 — 2026-12-16
 
 - **Super Smash Bros. Ultimate Shared Content (`openpak/prds#143`):**

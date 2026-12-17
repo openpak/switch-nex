@@ -76,7 +76,9 @@ func configureCoreDataStore(env *protocols.Env) (*coredatastore.Store, error) {
 		Name:    env.Name,
 		Network: lb.Network,
 	}
-	if env.Name == "super-smash-bros-ultimate" {
+	// Smash replays/stages and ACNH 3.0+ Slumber Islands (up to 3 slots, 20 MiB heap)
+	// exceed the default 4 MiB object / 32 MiB quota limits.
+	if env.Name == "super-smash-bros-ultimate" || env.Name == "animal-crossing-new-horizons" {
 		cfg.MaxObjectBytes = 32 << 20
 		cfg.QuotaBytes = 256 << 20
 	}

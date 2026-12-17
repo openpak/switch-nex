@@ -189,8 +189,10 @@ func TestConfigureCoreDataStoreConnectsAndRegisters(t *testing.T) {
 		if u.GetCrossNetwork() != tspb.Tristate_TRISTATE_FALSE {
 			t.Fatalf("title %s should be cross_network=false", u.GetTitle())
 		}
-		if u.GetTitle() == "super-smash-bros-ultimate" && (u.GetMaxObjectBytes() != 32<<20 || u.GetQuotaBytes() != 256<<20) {
-			t.Fatalf("smash upsert = max %d quota %d, want 32MiB / 256MiB", u.GetMaxObjectBytes(), u.GetQuotaBytes())
+		if u.GetTitle() == "super-smash-bros-ultimate" || u.GetTitle() == "animal-crossing-new-horizons" {
+			if u.GetMaxObjectBytes() != 32<<20 || u.GetQuotaBytes() != 256<<20 {
+				t.Fatalf("%s upsert = max %d quota %d, want 32MiB / 256MiB", u.GetTitle(), u.GetMaxObjectBytes(), u.GetQuotaBytes())
+			}
 		}
 	}
 }
