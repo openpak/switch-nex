@@ -407,6 +407,23 @@ var titles = []title{
 		// risk-of-rain-2 friend-join fix.
 		e.FindByParticipant = true
 	}},
+	{"grounded", 23240, "", func(e *protocols.Env) {
+		// Grounded (01006F301AE9C000, game server 46D0AE00 =
+		// 1188081152). UE4 project Maine; OnlineSubsystemSwitch
+		// connects to NEX (g46d0ae00-lp1.s.n.srv.nintendo.net)
+		// on boot and uses NEX MatchmakeExtension gatherings
+		// when Crossplay is disabled, while gameplay traffic
+		// runs over PlayFab Party (DB8C6). Access key is loaded
+		// at runtime via NEX_ACCESS_KEY_GROUNDED /
+		// NEX_ACCESS_KEYS_FILE.
+		e.StationScheme = "prudps"
+		e.Pia = protocols.LegacyPia()
+		e.Match = protocols.NewMatchmakingStore()
+		e.FinalizeCreateSession = true
+		e.JoinEchoSession = true
+		e.JoinRecapParticipate = true
+		e.FindByParticipant = true
+	}},
 	{"nidhogg-2", 23230, "", func(e *protocols.Env) {
 		// Nidhogg 2 (0100C8700B0B6000, game server 28DDB000
 		// = 685617152). GameMaker Studio 2 runner, NEX

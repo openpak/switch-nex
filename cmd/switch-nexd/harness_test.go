@@ -680,6 +680,7 @@ func TestMain(m *testing.M) {
 		"dont-starve-together":              true,
 		"full-metal-furies":                 true,
 		"gang-beasts":                       true,
+		"grounded":                          true,
 		"heroes-of-hammerwatch":             true,
 		"kirbys-dream-buffet":               true,
 		"lethal-league-blaze":               true,

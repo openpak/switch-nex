@@ -10,6 +10,7 @@
 
 ## Unreleased
 
+- Register Grounded (`01006F301AE9C000`, GameServerId `0x46D0AE00`, port base `23240`) in `cmd/switch-nexd/main.go` and `bin/title-ports.json` with `LegacyPia()` and `MatchmakeExtension` (`FinalizeCreateSession`, `JoinEchoSession`, `JoinRecapParticipate`, `FindByParticipant`); runtime access key injected via `NEX_ACCESS_KEY_GROUNDED` (`docs/grounded.md`, `deploy/nex-grounded.yml`).
 - Subtract MK8D's `+1` wire tournament score offset (clamped at `0`) in the HTTP read/admin APIs (`internal/mk8dstore/api.go`, `api_admin.go`) so OpenKart displays the exact in-game point total while storage and `0x70/0x10` keep the raw `+1` wire value (`openpak/prds#587`).
 - Enable `MatchModeAttribute` for `mario-kart-8-deluxe` in `cmd/switch-nexd/main.go` so tournament `AutoMatchmake` requests (`gameMode=5`, `attribs[0]=<tournament_id>`) only match the same tournament instead of joining Worldwide/Battle rooms (`openpak/prds#587`).
 - Emit MK8D official cup `0x5a5a` `ChunkData` in the client's exact chunk order (`0, 2, 4, 5, 6, 7, 8, 3, 9, 10, 11, 1`) with `0x0000` always present for empty chunks `7`, `8`, and `10`, leave omitted `community_id` as `0`, and populate a non-zero packed UTC `UpdateDate` (`YYMMDDHH` + `minute/10`) on upsert (`openpak/prds#587`).
