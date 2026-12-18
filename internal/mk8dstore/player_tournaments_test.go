@@ -126,7 +126,7 @@ func TestFillTournamentMyScore(t *testing.T) {
 	if fake.Calls != callsBefore || resolver.count(1) != nameCallsBefore {
 		t.Fatalf("on-page lookup issued extra calls: lb=%d name=%d", fake.Calls-callsBefore, resolver.count(1)-nameCallsBefore)
 	}
-	if onPage.MyScore == nil || onPage.MyScore.Rank != 1 || onPage.MyScore.Player != "1" || onPage.MyScore.Name != "Mario" || onPage.MyScore.Score != 500 {
+	if onPage.MyScore == nil || onPage.MyScore.Rank != 1 || onPage.MyScore.Player != "1" || onPage.MyScore.Name != "Mario" || onPage.MyScore.Score != 499 {
 		t.Fatalf("on-page my_score=%+v", onPage.MyScore)
 	}
 	onPage.MyScore.Name = "Mutated"
@@ -144,7 +144,7 @@ func TestFillTournamentMyScore(t *testing.T) {
 	if fake.Calls-callsBefore != 1 {
 		t.Fatalf("off-page expected 1 lb RPC, got %d", fake.Calls-callsBefore)
 	}
-	if offPage.MyScore == nil || offPage.MyScore.Rank != 4 || offPage.MyScore.Player != "4" || offPage.MyScore.Name != "Luigi" || offPage.MyScore.Score != 200 {
+	if offPage.MyScore == nil || offPage.MyScore.Rank != 4 || offPage.MyScore.Player != "4" || offPage.MyScore.Name != "Luigi" || offPage.MyScore.Score != 199 {
 		t.Fatalf("off-page my_score=%+v", offPage.MyScore)
 	}
 
@@ -320,7 +320,7 @@ func TestMatchPlayerTournamentsOrderPaginationAndSeason(t *testing.T) {
 			t.Fatalf("matches[%d].ID=%d, want %d (full=%+v)", i, matches[i].ID, wantID, matches)
 		}
 	}
-	if matches[0].Rank != 1 || matches[0].Score != 300 || matches[0].Season != 2 || matches[0].Name != "Cup 2" {
+	if matches[0].Rank != 1 || matches[0].Score != 299 || matches[0].Season != 2 || matches[0].Name != "Cup 2" {
 		t.Fatalf("matches[0]=%+v", matches[0])
 	}
 	if !matches[3].Official || matches[3].Team != 1 {

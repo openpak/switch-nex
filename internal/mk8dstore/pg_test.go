@@ -437,7 +437,7 @@ func TestReadAPI(t *testing.T) {
 	_, body = get("/api/v1/tournaments/3")
 	var one tournament
 	json.Unmarshal(body, &one)
-	if len(one.Scores) != 2 || one.TotalScores != 2 || one.Scores[0].Player != "2" || one.Scores[0].Score != 700 || one.Scores[0].Rank != 1 || one.Season != 1 || one.CurrentSeason != 1 {
+	if len(one.Scores) != 2 || one.TotalScores != 2 || one.Scores[0].Player != "2" || one.Scores[0].Score != 699 || one.Scores[0].Rank != 1 || one.Season != 1 || one.CurrentSeason != 1 {
 		t.Fatalf("tournament %s", body)
 	}
 	if code, _ = get("/api/v1/tournaments/99"); code != 404 {

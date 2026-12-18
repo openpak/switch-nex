@@ -278,7 +278,7 @@ func (s *Store) OfficialCupParticipants(ctx context.Context, id uint32, season i
 		parts = append(parts, CupParticipant{
 			Subject: fmt.Sprintf("%016x", sc.PID),
 			PID:     strconv.FormatUint(sc.PID, 10),
-			Score:   int64(sc.Score),
+			Score:   displayCompetitionScore(int64(sc.Score)),
 			Team:    int(sc.TeamID),
 			Updated: sc.Updated,
 		})

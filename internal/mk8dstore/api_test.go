@@ -122,7 +122,7 @@ func TestPopulateTournamentSeasonAndTotalScores(t *testing.T) {
 	if err := api.populateTournament(ctx, &s1, 1, 0, maxLimit); err != nil {
 		t.Fatal(err)
 	}
-	if s1.Season != 1 || s1.CurrentSeason != 2 || s1.TotalScores != 105 || len(s1.Scores) != 100 || s1.Scores[0].Rank != 1 || s1.Scores[0].Score != 1050 {
+	if s1.Season != 1 || s1.CurrentSeason != 2 || s1.TotalScores != 105 || len(s1.Scores) != 100 || s1.Scores[0].Rank != 1 || s1.Scores[0].Score != 1049 {
 		t.Fatalf("season 1 page 1: season=%d current=%d total=%d len=%d first=%+v", s1.Season, s1.CurrentSeason, s1.TotalScores, len(s1.Scores), s1.Scores[0])
 	}
 

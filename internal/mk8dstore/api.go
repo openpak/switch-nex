@@ -455,7 +455,7 @@ func (a *API) matchPlayerTournaments(ctx context.Context, acct string, refs []to
 					Official: ref.Official,
 					Season:   ref.Season,
 					Rank:     int(e.Position),
-					Score:    e.Score,
+					Score:    displayCompetitionScore(e.Score),
 					Team:     int(e.Columns["team"]),
 					Updated:  time.UnixMilli(e.UpdatedUnixMs),
 				})
@@ -822,6 +822,16 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
+// displayCompetitionScore converts MK8D's stored +1 wire tournament score
+// (e.g. 16 for 15 pts, 1 for 0 pts) back to the in-game point total. Storage
+// and the NEX 0x70/0x10 reply keep the raw +1 value that the console expects.
+func displayCompetitionScore(raw int64) int64 {
+	if raw <= 0 {
+		return 0
+	}
+	return raw - 1
+}
+
 func (a *API) fillTournamentMyScore(ctx context.Context, t *tournament, pid uint64) {
 	pidStr := strconv.FormatUint(pid, 10)
 	for i := range t.Scores {
@@ -847,7 +857,7 @@ func (a *API) fillTournamentMyScore(ctx context.Context, t *tournament, pid uint
 	item := scoreItem{
 		Rank:    int(sc.Rank),
 		Player:  pidStr,
-		Score:   int64(sc.Score),
+		Score:   displayCompetitionScore(int64(sc.Score)),
 		Team:    int(sc.TeamID),
 		Updated: sc.Updated,
 	}
@@ -878,7 +888,7 @@ func (a *API) populateTournament(ctx context.Context, t *tournament, season int6
 		}
 		t.TotalScores = total
 		for _, s := range ss {
-			t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
+			t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: displayCompetitionScore(int64(s.Score)), Team: int(s.TeamID), Updated: s.Updated})
 			if s.PID != 0 {
 				pids = append(pids, s.PID)
 			}
