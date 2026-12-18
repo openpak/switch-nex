@@ -195,7 +195,12 @@ func competitionUpload(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 		return
 	}
 	u, err := readCompetitionUpload(msg.Body)
-	if err != nil || len(u.Metadata) > 0x100 {
+	if err != nil {
+		log.Printf("[%s] mk8d: competition upload decode failed: %v", env.Name, err)
+		return
+	}
+	if len(u.Metadata) > 0x100 {
+		log.Printf("[%s] mk8d: competition upload metadata too large: %dB", env.Name, len(u.Metadata))
 		return
 	}
 	ctx, cancel := ctxDB()

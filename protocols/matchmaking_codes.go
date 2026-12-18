@@ -494,14 +494,17 @@ func readMK8DSearchParam(body []byte) (MK8DTournamentSearch, error) {
 }
 
 func registerFavoriteTournament(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
+	logHex(env, c.PID, "RegisterFavoriteTournament", msg.Body)
 	id, err := rmc.NewReader(msg.Body).U32()
 	if err != nil || id == 0 {
+		log.Printf("[%s] mk8d: register favorite invalid arg: id=%d err=%v", env.Name, id, err)
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
 	ctx, cancel := ctxDB()
 	err = env.MK8D.RegisterFavoriteTournament(ctx, c.PID, id)
 	cancel()
 	if err != nil {
+		log.Printf("[%s] mk8d: register favorite db error: id=%d err=%v", env.Name, id, err)
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
 	return success(msg, nil)
