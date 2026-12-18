@@ -64,7 +64,7 @@ type CupParticipantsResponse struct {
 }
 
 func defaultMK8DAttributes() []int64 {
-	return []int64{1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0}
+	return []int64{1, 3, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0xffffffff, 0xffffffff, 0, 0, 0, 0, 0, 0, 0}
 }
 
 func deterministicMK8DCode(id *uint32, name string) string {
@@ -109,16 +109,16 @@ func (r *OfficialCupRequest) normalizeAndValidate() (Descriptor, error) {
 	r.RedTeam = strings.TrimSpace(r.RedTeam)
 	r.BlueTeam = strings.TrimSpace(r.BlueTeam)
 
-	if err := checkCupText("name", r.Name, 1, 64); err != nil {
+	if err := checkCupText("name", r.Name, 1, 20); err != nil {
 		return Descriptor{}, fmt.Errorf("%w: %v", ErrBadCup, err)
 	}
 	if err := checkCupText("description", r.Description, 0, 512); err != nil {
 		return Descriptor{}, fmt.Errorf("%w: %v", ErrBadCup, err)
 	}
-	if err := checkCupText("red_team", r.RedTeam, 0, 64); err != nil {
+	if err := checkCupText("red_team", r.RedTeam, 0, 12); err != nil {
 		return Descriptor{}, fmt.Errorf("%w: %v", ErrBadCup, err)
 	}
-	if err := checkCupText("blue_team", r.BlueTeam, 0, 64); err != nil {
+	if err := checkCupText("blue_team", r.BlueTeam, 0, 12); err != nil {
 		return Descriptor{}, fmt.Errorf("%w: %v", ErrBadCup, err)
 	}
 	if len(r.Attributes) == 0 {
@@ -132,9 +132,26 @@ func (r *OfficialCupRequest) normalizeAndValidate() (Descriptor, error) {
 			return Descriptor{}, fmt.Errorf("%w: attribute[%d] out of range", ErrBadCup, i)
 		}
 	}
-	if (r.RedTeam != "" || r.BlueTeam != "") && r.Attributes[4] == 1 {
+	if (r.RedTeam != "" || r.BlueTeam != "") && r.Attributes[3] == 1 {
 		r.Attributes = append([]int64(nil), r.Attributes...)
-		r.Attributes[4] = 2
+		r.Attributes[3] = 2
+	}
+	if r.RepeatType == 0 {
+		r.RepeatType = 3
+	}
+	if r.GamesetNum == 0 {
+		r.GamesetNum = 5
+	}
+	if r.BattleTime == 0 {
+		r.BattleTime = 4
+	}
+	if r.RepeatType == 3 {
+		if r.EndDaytime == 0 {
+			r.EndDaytime = 395616
+		}
+		if r.EndTime == 0 {
+			r.EndTime = 4800
+		}
 	}
 	if r.CommunityCode == "" {
 		r.CommunityCode = deterministicMK8DCode(r.ID, r.Name)
@@ -171,8 +188,8 @@ func (r *OfficialCupRequest) normalizeAndValidate() (Descriptor, error) {
 		EndTime:      r.EndTime,
 		Start:        &start,
 		End:          &end,
-		Revision:     1,
-		Version:      1,
+		Revision:     0x6a,
+		Version:      0,
 		IconType:     r.IconType,
 		RepeatType:   r.RepeatType,
 		GamesetNum:   r.GamesetNum,

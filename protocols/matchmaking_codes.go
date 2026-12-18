@@ -317,13 +317,23 @@ func createTournament(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 			log.Printf("[%s] mk8d: save tournament: %v", env.Name, err)
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		t = tournament{id: id, owner: c.PID, version: version, blob: TournamentWithID(blob, id)}
+		echo := TournamentWithID(blob, id)
+		ctx, cancel = ctxDB()
+		stored, err := env.MK8D.GetTournamentsByIDs(ctx, []uint32{id})
+		cancel()
+		if err != nil {
+			log.Printf("[%s] mk8d: reload tournament %d: %v", env.Name, id, err)
+		} else if len(stored) == 1 {
+			version = stored[0].Version
+			echo = TournamentWithID(stored[0].Blob, id)
+		}
+		t = tournament{id: id, owner: c.PID, version: version, blob: echo}
 	} else {
 		env.hydrate()
 		t = env.tournaments.create(c.PID, version, blob)
 		env.keepTournament(t)
 	}
-	log.Printf("[%s] tournament %d created by pid=%s (%d bytes)", env.Name, t.id, redact.Tag(c.PID), len(blob))
+	log.Printf("[%s] tournament %d created by pid=%s (%d bytes)", env.Name, t.id, redact.Tag(c.PID), len(t.blob))
 
 	w := rmc.NewWriter()
 	w.Struct(t.version, t.blob)

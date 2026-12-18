@@ -294,3 +294,94 @@ func TestOfficialCupBlobRepairsLegacyBEMetadata(t *testing.T) {
 		t.Fatal("repaired v0 metadata is not valid LE")
 	}
 }
+
+func TestEncodeTournamentMetadataPreservesZeroVersion(t *testing.T) {
+	meta := EncodeTournamentMetadata(Descriptor{Revision: 0x6a, Version: 0, Name: "A"})
+	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x6a}) {
+		t.Fatalf("chunk 0 = %x, want 0001006a", meta[2:6])
+	}
+	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[6:13])
+	}
+	tm, ok := parseTournamentMetaOrder(meta, binary.LittleEndian)
+	if !ok || tm.Revision != 0x6a || tm.Version != 0 || tm.Name != "A" {
+		t.Fatalf("parsed=%+v ok=%v", tm, ok)
+	}
+}
+
+func TestEnsureTournamentCodeSplicesAndPreservesRawBytes(t *testing.T) {
+	// Include an unknown chunk (0x0f) in raw metadata to prove it is never re-encoded.
+	rawMeta := append([]byte{0x5a, 0x5a},
+		0x00, 0x01, 0x00, 0x6a,
+		0x0f, 0x03, 0x00, 0xde, 0xad, 0xbe,
+		0xff,
+	)
+	tail := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc}
+	build := func(writeCode func(*rmc.Writer)) []byte {
+		w := rmc.NewWriter()
+		w.U32(42)
+		w.U64(9001)
+		w.List(3)
+		w.U32(1)
+		w.U32(3)
+		w.U32(1)
+		w.QBuffer(rawMeta)
+		w.U32(777)
+		writeCode(w)
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.U32(0)
+			w.U32(395616)
+			w.U32(0)
+			w.U32(4800)
+			w.U64(uint64(2026)<<26 | 12<<22 | 18<<17)
+			w.U64(uint64(2026)<<26 | 12<<22 | 20<<17)
+		})
+		return append(w.Bytes(), tail...)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		writeCode func(*rmc.Writer)
+	}{
+		{"empty_nul", func(w *rmc.Writer) { w.String("") }},
+		{"empty_zero", func(w *rmc.Writer) { w.StringEmptyZero("") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := build(tc.writeCode)
+			snap := append([]byte(nil), orig...)
+			d, out := ensureTournamentCode(42, orig)
+			if !bytes.Equal(orig, snap) {
+				t.Fatal("input slice was mutated")
+			}
+			if d.Code != "101000000042" || !is12Digits(d.Code) || strings.HasPrefix(d.Code, "901") {
+				t.Fatalf("code = %q, want 101000000042", d.Code)
+			}
+			got, gotMeta, trailing := parseDescriptor(out)
+			if got.ID != 42 || got.Owner != 9001 || got.CommunityID != 777 || got.Code != "101000000042" {
+				t.Fatalf("parsed descriptor = %+v", got)
+			}
+			if got.EndDaytime != 395616 || got.EndTime != 4800 || len(got.Attributes) != 3 {
+				t.Fatalf("schedule/attrs = %+v", got)
+			}
+			if !bytes.Equal(gotMeta, rawMeta) {
+				t.Fatalf("meta = %x, want %x", gotMeta, rawMeta)
+			}
+			if trailing != len(tail) || !bytes.Equal(out[len(out)-trailing:], tail) {
+				t.Fatalf("trailing = %d (%x), want %x", trailing, out[len(out)-trailing:], tail)
+			}
+		})
+	}
+
+	// Non-empty code stays untouched.
+	existing := build(func(w *rmc.Writer) { w.String("901123456789") })
+	if d, out := ensureTournamentCode(42, existing); d.Code != "901123456789" || !bytes.Equal(out, existing) {
+		t.Fatalf("existing code changed: %q", d.Code)
+	}
+
+	// Truncated or opaque payloads stay untouched.
+	for _, bad := range [][]byte{[]byte("t"), existing[:12], existing[:len(existing)-16]} {
+		if _, out := ensureTournamentCode(42, bad); !bytes.Equal(out, bad) {
+			t.Fatalf("truncated blob (%d bytes) modified", len(bad))
+		}
+	}
+}

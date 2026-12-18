@@ -2,6 +2,7 @@ package mk8dstore
 
 import (
 	"encoding/binary"
+	"fmt"
 	"time"
 	"unicode/utf16"
 
@@ -58,6 +59,11 @@ func ParseDescriptor(blob []byte) Descriptor {
 
 // trailing is -1 until the complete base structure has been consumed.
 func parseDescriptor(blob []byte) (d Descriptor, meta []byte, trailing int) {
+	d, meta, _, _, trailing = parseDescriptorSpan(blob)
+	return
+}
+
+func parseDescriptorSpan(blob []byte) (d Descriptor, meta []byte, codeStart, codeEnd, trailing int) {
 	trailing = -1
 	d.Attributes = []int64{}
 	r := rmc.NewReader(blob)
@@ -91,9 +97,11 @@ func parseDescriptor(blob []byte) (d Descriptor, meta []byte, trailing int) {
 	if d.CommunityID, err = r.U32(); err != nil {
 		return
 	}
+	codeStart = len(blob) - r.Remaining()
 	if d.Code, err = r.String(); err != nil {
 		return
 	}
+	codeEnd = len(blob) - r.Remaining()
 	_, dt, err := r.Struct()
 	if err != nil {
 		return
@@ -160,12 +168,8 @@ func EncodeTournamentMetadata(d Descriptor) []byte {
 		blob = binary.LittleEndian.AppendUint16(blob, uint16(len(data)))
 		blob = append(blob, data...)
 	}
-	ver := d.Version
-	if ver == 0 {
-		ver = 1
-	}
 	chunk(0, []byte{d.Revision})
-	chunk(1, u32(ver))
+	chunk(1, u32(d.Version))
 	chunk(2, encStr(d.Name))
 	chunk(3, []byte{d.IconType})
 	chunk(4, encStr(d.Description))
@@ -235,6 +239,34 @@ func officialCupBlob(version uint8, blob []byte) []byte {
 		}
 	}
 	return blob
+}
+
+// deterministicPlayerCode derives a 12-digit community code for a
+// player-created tournament using prefix 101 so it never collides with
+// official cup codes (prefix 901).
+func deterministicPlayerCode(id uint32) string {
+	return fmt.Sprintf("101%09d", uint64(id)%1_000_000_000)
+}
+
+// ensureTournamentCode assigns a deterministic 12-digit community_code when
+// blob is a complete SimpleSearchObject with an empty code, splicing the new
+// NEX string in place so raw metadata, schedule bytes, and trailing bytes are
+// preserved byte-for-byte.
+func ensureTournamentCode(id uint32, blob []byte) (Descriptor, []byte) {
+	d, _, codeStart, codeEnd, trailing := parseDescriptorSpan(blob)
+	if trailing < 0 || d.Code != "" {
+		return d, blob
+	}
+	code := deterministicPlayerCode(id)
+	w := rmc.NewWriter()
+	w.String(code)
+	enc := w.Bytes()
+	out := make([]byte, 0, len(blob)-(codeEnd-codeStart)+len(enc))
+	out = append(out, blob[:codeStart]...)
+	out = append(out, enc...)
+	out = append(out, blob[codeEnd:]...)
+	d.Code = code
+	return d, out
 }
 
 // parseMetadata reads the game's 0x5a5a ChunkData metadata blob: little-endian

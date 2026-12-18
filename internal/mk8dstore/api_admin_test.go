@@ -1,11 +1,15 @@
 package mk8dstore
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMK8DAdminAuthAndValidation(t *testing.T) {
@@ -41,7 +45,7 @@ func TestMK8DAdminAuthAndValidation(t *testing.T) {
 	if err := json.Unmarshal(recOK.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.OK || !is12Digits(out.Cup.CommunityCode) || len(out.Cup.Attributes) != 20 || out.Cup.Attributes[4] != 2 {
+	if !out.OK || !is12Digits(out.Cup.CommunityCode) || len(out.Cup.Attributes) != 20 || out.Cup.Attributes[3] != 2 || out.Cup.Attributes[4] != 1 {
 		t.Fatalf("unexpected cup validate output: %+v", out)
 	}
 
@@ -75,5 +79,83 @@ func TestMK8DAdminAuthAndValidation(t *testing.T) {
 	h.ServeHTTP(recFit, fitReq)
 	if recFit.Code != http.StatusOK {
 		t.Fatalf("fitting metadata: code=%d body=%s", recFit.Code, recFit.Body.String())
+	}
+}
+
+func TestMK8DOfficialCupDefaultsAndLimits(t *testing.T) {
+	start := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	wantAttrs := []int64{1, 3, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0xffffffff, 0xffffffff, 0, 0, 0, 0, 0, 0, 0}
+
+	req := OfficialCupRequest{Name: "Weekend Cup", Start: &start, End: &end}
+	d, err := req.normalizeAndValidate()
+	if err != nil {
+		t.Fatalf("normalize failed: %v", err)
+	}
+	if !slices.Equal(req.Attributes, wantAttrs) || !slices.Equal(d.Attributes, wantAttrs) {
+		t.Fatalf("default attrs = %v, want %v", d.Attributes, wantAttrs)
+	}
+	if req.RepeatType != 3 || d.RepeatType != 3 ||
+		req.GamesetNum != 5 || d.GamesetNum != 5 ||
+		req.BattleTime != 4 || d.BattleTime != 4 ||
+		req.EndDaytime != 395616 || d.EndDaytime != 395616 ||
+		req.EndTime != 4800 || d.EndTime != 4800 {
+		t.Fatalf("unexpected Fixed Period defaults: req=%+v d=%+v", req, d)
+	}
+	if d.Revision != 0x6a || d.Version != 0 {
+		t.Fatalf("revision=%#x version=%d, want 0x6a and 0", d.Revision, d.Version)
+	}
+	meta := EncodeTournamentMetadata(d)
+	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x6a}) {
+		t.Fatalf("chunk 0 = %x, want 0001006a", meta[2:6])
+	}
+	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[6:13])
+	}
+
+	// Team cup sets attribute[3]=2 (Team Game) and leaves attribute[4]=1 (Vehicles).
+	teamReq := OfficialCupRequest{
+		Name:       "Team Cup",
+		RedTeam:    "Fire",
+		BlueTeam:   "Snow",
+		RepeatType: 1,
+		Start:      &start,
+		End:        &end,
+	}
+	td, err := teamReq.normalizeAndValidate()
+	if err != nil {
+		t.Fatalf("team normalize failed: %v", err)
+	}
+	if td.Attributes[3] != 2 || td.Attributes[4] != 1 {
+		t.Fatalf("team attrs[3]=%d attrs[4]=%d, want 2 and 1", td.Attributes[3], td.Attributes[4])
+	}
+	if td.EndDaytime != 0 || td.EndTime != 0 {
+		t.Fatalf("weekly cup should not get Fixed Period end defaults: %d %d", td.EndDaytime, td.EndTime)
+	}
+
+	// Rune-length limits: name <= 20 runes, red_team / blue_team <= 12 runes.
+	exact := OfficialCupRequest{
+		Name:     strings.Repeat("★", 20),
+		RedTeam:  strings.Repeat("赤", 12),
+		BlueTeam: strings.Repeat("青", 12),
+		Start:    &start,
+		End:      &end,
+	}
+	if _, err := exact.normalizeAndValidate(); err != nil {
+		t.Fatalf("exact rune limits rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		label string
+		mut   func(*OfficialCupRequest)
+	}{
+		{"name 21 runes", func(r *OfficialCupRequest) { r.Name = strings.Repeat("a", 21) }},
+		{"red_team 13 runes", func(r *OfficialCupRequest) { r.RedTeam = strings.Repeat("r", 13) }},
+		{"blue_team 13 runes", func(r *OfficialCupRequest) { r.BlueTeam = strings.Repeat("b", 13) }},
+	} {
+		r := OfficialCupRequest{Name: "OK", Start: &start, End: &end}
+		tc.mut(&r)
+		if _, err := r.normalizeAndValidate(); !errors.Is(err, ErrBadCup) {
+			t.Fatalf("%s: err=%v, want ErrBadCup", tc.label, err)
+		}
 	}
 }

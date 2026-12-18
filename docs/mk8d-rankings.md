@@ -21,9 +21,20 @@ metadata to little-endian on read while preserving the trailing liveliness
 bytes. MK8DX expects little-endian `0x5a5a` `ChunkData` (`uint16` lengths,
 `uint32` fields, UTF-16LE strings, terminated by `0xff`) within a `0x200`
 (512-byte) buffer; the admin validation/upsert endpoints enforce this 512-byte
-cap, and parsing retains a big-endian fallback for legacy rows. Stored rows and
-player-created tournaments are unchanged. No migration or new configuration is
-needed.
+cap, and parsing retains a big-endian fallback for legacy rows. Official cups
+default to MK8D 4.0.0's 150cc Fixed Period attributes
+(`[1, 3, 1, 1, 1, 1, 1, 1, 3, 1, 1, 0xffffffff, 0xffffffff, 0, 0, 0, 0, 0, 0, 0]`,
+with the team-game flag at 0-based index `3` and vehicles at index `4`),
+`repeat_type=3` (Fixed Period), `gameset_num=5` (12 races), `battle_time=4`,
+`end_daytime=395616`, `end_time=4800`, and `ChunkData` `revision=0x6a`,
+`version=0`, enforcing MK8D's `swkbd` limits of 20 runes for tournament names
+and 12 runes for team names. Existing stored rows are unchanged, and
+player-created tournaments are never re-encoded: when a newly created
+tournament (`0x6D/0x3D` or `0x6D/0x36`) sends an empty `community_code`, the
+server splices a deterministic 12-digit `101`-prefixed code (disjoint from
+`901`-prefixed official cups) into the `SimpleSearchObject` while keeping its
+raw metadata, schedule, and trailing bytes intact, and `0x6D/0x3D` reloads and
+echoes the stored descriptor. No migration or new configuration is needed.
 
 For `SearchSimpleSearchObject` (`0x6D/0x39`), community codes are normalized by
 trimming whitespace and stripping `-`, NEX `DateTime::Future` (`year >= 9999`)
@@ -149,7 +160,7 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 
 Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-Internal-Key`, `Cache-Control: no-store`):
 
-- `POST /internal/v1/tournaments/validate` — validate an official cup payload (`SimpleSearchObject` + little-endian `0x5a5a` `ChunkData` round-trip, `<= 512` bytes) without writing.
+- `POST /internal/v1/tournaments/validate` — validate an official cup payload (`SimpleSearchObject` + little-endian `0x5a5a` `ChunkData` round-trip, `<= 512` bytes, name `<= 20` runes, `red_team`/`blue_team` `<= 12` runes) without writing.
 - `PUT /internal/v1/tournaments` — create/update an official cup (`official = true`; players cannot modify or delete official cups via NEX).
 - `DELETE /internal/v1/tournaments/{id}` — soft-delete an official cup.
 - `GET /internal/v1/tournaments/{id}/participants?season=` — export Switch subject hex PIDs, scores, and teams for Rewards grants.

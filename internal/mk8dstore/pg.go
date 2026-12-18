@@ -365,7 +365,7 @@ func (s *Store) SaveTournament(ctx context.Context, owner uint64, version uint8,
 	}
 	// A console that sent its own object id keeps it only when free; ours wins.
 	blob = protocols.TournamentWithID(blob, uint32(id))
-	d := ParseDescriptor(blob)
+	d, blob := ensureTournamentCode(uint32(id), blob)
 	_, err := s.pool.Exec(ctx, `INSERT INTO mk8d.tournaments (
   id, owner, version, blob, name, description, community_code, community_id, attributes,
   starts, ends, start_daytime, end_daytime, start_time, end_time,

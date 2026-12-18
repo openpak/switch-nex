@@ -25,8 +25,9 @@ type fakeMK8D struct {
 	common  map[uint64][]byte
 	packs   map[uint64][]byte
 	comp    []CompetitionUpload
-	tours   []MK8DTournament
-	favs    map[uint64][]uint32
+	tours      []MK8DTournament
+	onSaveTour func(id uint32, blob []byte) []byte
+	favs       map[uint64][]uint32
 	objs    map[uint64]*MK8DObject
 	next    uint64
 }
@@ -88,6 +89,9 @@ func (f *fakeMK8D) CompetitionList(context.Context, int, int) ([]CompetitionSumm
 }
 func (f *fakeMK8D) SaveTournament(_ context.Context, owner uint64, v uint8, blob []byte) (uint32, error) {
 	id := uint32(len(f.tours) + 1)
+	if f.onSaveTour != nil {
+		blob = f.onSaveTour(id, blob)
+	}
 	f.tours = append(f.tours, MK8DTournament{ID: id, Owner: owner, Version: v, Blob: blob})
 	return id, nil
 }
@@ -1076,5 +1080,63 @@ func TestMK8DSearchParamNormalizationAndFutureDateTime(t *testing.T) {
 	line = logs.String()
 	if strings.Contains(line, "123456789") || !strings.Contains(line, "owner=~") || !strings.Contains(line, "dt=2026-12-18T12:30:00Z") {
 		t.Fatalf("unexpected log line: %q", line)
+	}
+}
+
+func TestMK8DCreateCompetition0x3DEchoesStoredCode(t *testing.T) {
+	e, f, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+
+	rawMeta := []byte{0x5a, 0x5a, 0x0f, 0x02, 0x00, 0xca, 0xfe, 0xff}
+	tail := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	makeObj := func(id uint32, code string) []byte {
+		w := rmc.NewWriter()
+		w.U32(id)
+		w.U64(3)
+		w.List(1)
+		w.U32(1)
+		w.QBuffer(rawMeta)
+		w.U32(99)
+		w.String(code)
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.U32(0)
+			w.U32(395616)
+			w.U32(0)
+			w.U32(4800)
+			w.U64(0)
+			w.U64(0)
+		})
+		return append(w.Bytes(), tail...)
+	}
+	f.onSaveTour = func(id uint32, _ []byte) []byte {
+		return makeObj(id, "101000000001")
+	}
+
+	req := rmc.NewWriter()
+	req.Struct(1, makeObj(0, ""))
+	_, resp, errCode := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3D, req.Bytes())))
+	if errCode != 0 {
+		t.Fatalf("0x3D err=%#x", errCode)
+	}
+	ver, s, err := rmc.NewReader(resp).Struct()
+	if err != nil || ver != 1 {
+		t.Fatalf("0x3D struct ver=%d err=%v", ver, err)
+	}
+	gotID, _ := s.U32()
+	_, _ = s.U64()
+	n, _ := s.ListHeader()
+	for range n {
+		_, _ = s.U32()
+	}
+	gotMeta, _ := s.QBuffer()
+	_, _ = s.U32()
+	gotCode, _ := s.String()
+	_, _, _ = s.Struct()
+	gotTail := make([]byte, s.Remaining())
+	for i := range gotTail {
+		gotTail[i], _ = s.U8()
+	}
+	if gotID != 1 || gotCode != "101000000001" || !bytes.Equal(gotMeta, rawMeta) || !bytes.Equal(gotTail, tail) {
+		t.Fatalf("echoed id=%d code=%q meta=%x tail=%x", gotID, gotCode, gotMeta, gotTail)
 	}
 }
