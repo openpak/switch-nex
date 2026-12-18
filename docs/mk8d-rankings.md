@@ -153,10 +153,10 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 | `GET /api/v1/courses` | `{items: [{course, ranked, ghosts}]}` |
 | `GET /api/v1/courses/{n}/rankings` | `{rank, player, time_ms, time, updated, ghost?}`, fastest first |
 | `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (replay finish time) |
-| `GET /api/v1/objects/{id}` / `/body` | one ghost / its bytes as an attachment (501 without a bucket) |
+| `GET /api/v1/objects/{id}` / `/body` | one ghost / its bytes as an attachment (`Cache-Control: public, max-age=3600`, 501 without a bucket) |
 | `GET /api/v1/players/{pid}/rankings` | `{items: [{course, rank, of, time_ms, time}]}` |
-| `GET /api/v1/tournaments` | tournaments, official/newest first (`?official=true` filters to operator Weekend Cups; includes `repeat_type`, `gameset_num`, `icon_type`, `battle_time`, `red_team`, `blue_team`, `start_daytime..end_time`, `team_scores`) |
-| `GET /api/v1/tournaments/{id}?season=` | one tournament with the top 100 of a season (current by default) |
+| `GET /api/v1/tournaments` | tournaments, official/newest first (`?official=true` filters to operator Weekend Cups; includes `repeat_type`, `gameset_num`, `icon_type`, `battle_time`, `red_team`, `blue_team`, `start_daytime..end_time`, `team_scores`, `current_season`) |
+| `GET /api/v1/tournaments/{id}?season=&limit=&offset=` | one tournament with a page of a season's scores (`season` defaults to current, `current_season` preserves the tournament's active season, `total_scores` is the season entry count, `limit` defaults to and caps at 100, `offset` defaults to 0) |
 
 Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-Internal-Key`, `Cache-Control: no-store`):
 

@@ -109,30 +109,32 @@ type scoreItem struct {
 }
 
 type tournament struct {
-	ID           uint32      `json:"id"`
-	Owner        string      `json:"owner"`
-	Name         string      `json:"name"`
-	Description  string      `json:"description"`
-	Code         string      `json:"community_code"`
-	Attributes   []int64     `json:"attributes"`
-	Official     bool        `json:"official,omitempty"`
-	RepeatType   uint32      `json:"repeat_type,omitempty"`
-	GamesetNum   uint32      `json:"gameset_num,omitempty"`
-	IconType     uint8       `json:"icon_type,omitempty"`
-	BattleTime   uint32      `json:"battle_time,omitempty"`
-	RedTeam      string      `json:"red_team,omitempty"`
-	BlueTeam     string      `json:"blue_team,omitempty"`
-	StartDaytime uint32      `json:"start_daytime,omitempty"`
-	StartTime    uint32      `json:"start_time,omitempty"`
-	EndDaytime   uint32      `json:"end_daytime,omitempty"`
-	EndTime      uint32      `json:"end_time,omitempty"`
-	TeamScores   []uint32    `json:"team_scores,omitempty"`
-	Start        *time.Time  `json:"start,omitempty"`
-	End          *time.Time  `json:"end,omitempty"`
-	Participants int64       `json:"participants"`
-	Season       int64       `json:"season"`
-	Created      time.Time   `json:"created"`
-	Scores       []scoreItem `json:"scores,omitempty"`
+	ID            uint32      `json:"id"`
+	Owner         string      `json:"owner"`
+	Name          string      `json:"name"`
+	Description   string      `json:"description"`
+	Code          string      `json:"community_code"`
+	Attributes    []int64     `json:"attributes"`
+	Official      bool        `json:"official,omitempty"`
+	RepeatType    uint32      `json:"repeat_type,omitempty"`
+	GamesetNum    uint32      `json:"gameset_num,omitempty"`
+	IconType      uint8       `json:"icon_type,omitempty"`
+	BattleTime    uint32      `json:"battle_time,omitempty"`
+	RedTeam       string      `json:"red_team,omitempty"`
+	BlueTeam      string      `json:"blue_team,omitempty"`
+	StartDaytime  uint32      `json:"start_daytime,omitempty"`
+	StartTime     uint32      `json:"start_time,omitempty"`
+	EndDaytime    uint32      `json:"end_daytime,omitempty"`
+	EndTime       uint32      `json:"end_time,omitempty"`
+	TeamScores    []uint32    `json:"team_scores,omitempty"`
+	Start         *time.Time  `json:"start,omitempty"`
+	End           *time.Time  `json:"end,omitempty"`
+	Participants  int64       `json:"participants"`
+	Season        int64       `json:"season"`
+	CurrentSeason int64       `json:"current_season,omitempty"`
+	TotalScores   int         `json:"total_scores,omitempty"`
+	Created       time.Time   `json:"created"`
+	Scores        []scoreItem `json:"scores,omitempty"`
 }
 
 var errNotFound = errors.New("not found")
@@ -184,7 +186,11 @@ func badRequest(w http.ResponseWriter, msg string) {
 }
 
 func paging(w http.ResponseWriter, r *http.Request) (limit, offset int, ok bool) {
-	limit = defaultLimit
+	return pagingDefault(w, r, defaultLimit)
+}
+
+func pagingDefault(w http.ResponseWriter, r *http.Request, fallback int) (limit, offset int, ok bool) {
+	limit = fallback
 	for name, dst := range map[string]*int{"limit": &limit, "offset": &offset} {
 		if v := r.URL.Query().Get(name); v != "" {
 			n, err := strconv.Atoi(v)
@@ -196,7 +202,7 @@ func paging(w http.ResponseWriter, r *http.Request) (limit, offset int, ok bool)
 		}
 	}
 	if limit == 0 {
-		limit = defaultLimit
+		limit = fallback
 	}
 	return min(limit, maxLimit), offset, true
 }
@@ -456,10 +462,7 @@ func (a *API) body(w http.ResponseWriter, r *http.Request) {
 			fail(w, errNotFound)
 			return
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ghost-%d.bin"`, id))
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		_, _ = w.Write(data)
+		writeGhostBody(w, id, data)
 		return
 	}
 	if a.Blobs == nil {
@@ -475,9 +478,14 @@ func (a *API) body(w http.ResponseWriter, r *http.Request) {
 		fail(w, errNotFound)
 		return
 	}
+	writeGhostBody(w, id, data)
+}
+
+func writeGhostBody(w http.ResponseWriter, id uint64, data []byte) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ghost-%d.bin"`, id))
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write(data)
 }
 
@@ -497,6 +505,7 @@ func scanTournament(row pgx.Row) (tournament, error) {
 		return t, err
 	}
 	t.ID, t.Owner = uint32(id), strconv.FormatInt(owner, 10)
+	t.CurrentSeason = t.Season
 	t.Attributes = items(t.Attributes)
 	if rep > 0 {
 		t.RepeatType = uint32(rep)
@@ -532,13 +541,19 @@ func (t *tournament) isTeam() bool {
 	return (len(t.Attributes) > 3 && t.Attributes[3] == 2) || t.RedTeam != "" || t.BlueTeam != ""
 }
 
-// fillParticipants counts the players on the tournament's current season and computes team totals.
+// fillParticipants counts distinct players through the tournament's season (clamped to current_season) and computes team totals.
 func (a *API) fillParticipants(ctx context.Context, t *tournament) {
-	if a.Store.Core == nil {
+	if a.Store == nil || a.Store.Core == nil {
 		return
 	}
-	if n, err := a.Store.Core.Participants(ctx, t.ID, uint32(t.Season)); err == nil {
-		t.Participants = int64(n)
+	partSeason := t.Season
+	if t.CurrentSeason > 0 && partSeason > t.CurrentSeason {
+		partSeason = t.CurrentSeason
+	}
+	if partSeason > 0 {
+		if n, err := a.Store.Core.Participants(ctx, t.ID, uint32(partSeason)); err == nil {
+			t.Participants = int64(n)
+		}
 	}
 	if !t.isTeam() {
 		return
@@ -604,26 +619,40 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 		}
 		season = n
 	}
+	limit, offset, ok := pagingDefault(w, r, maxLimit)
+	if !ok {
+		return
+	}
 	t, err := scanTournament(a.Store.pool.QueryRow(r.Context(), `SELECT `+tournamentCols+` FROM mk8d.tournaments t WHERE t.id=$1 AND NOT t.deleted`, int64(id)))
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	if err := a.populateTournament(r.Context(), &t, season, offset, limit); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (a *API) populateTournament(ctx context.Context, t *tournament, season int64, offset, limit int) error {
+	t.CurrentSeason = t.Season
 	if season == 0 {
 		season = t.Season
 	}
 	t.Season = season
-	a.fillParticipants(r.Context(), &t)
+	a.fillParticipants(ctx, t)
 	t.Scores = []scoreItem{}
-	if a.Store.Core != nil {
-		ss, _, err := a.Store.Core.Season(r.Context(), uint32(id), uint32(season), maxLimit)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		for _, s := range ss {
-			t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
-		}
+	if a.Store == nil || a.Store.Core == nil {
+		return nil
 	}
-	writeJSON(w, http.StatusOK, t)
+	ss, total, err := a.Store.Core.SeasonPage(ctx, t.ID, uint32(season), offset, limit)
+	if err != nil {
+		return err
+	}
+	t.TotalScores = total
+	for _, s := range ss {
+		t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
+	}
+	return nil
 }

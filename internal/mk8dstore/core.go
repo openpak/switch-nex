@@ -354,6 +354,40 @@ func (s *Scores) Season(ctx context.Context, comp, season uint32, top int) ([]pr
 	return out, total, nil
 }
 
+// SeasonPage returns one window of a tournament season's scores and the total entry count.
+func (s *Scores) SeasonPage(ctx context.Context, comp, season uint32, offset, limit int) ([]protocols.CompetitionScore, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	resp, err := s.C.LB.Range(ctx, &pb.RangeRequest{
+		Ref:   s.T.Ref(tournamentID(comp, season)),
+		Start: int64(offset + 1),
+		Limit: int64(min(limit, 100)),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]protocols.CompetitionScore, 0, len(resp.GetEntries()))
+	for _, e := range resp.GetEntries() {
+		pid, err := s.C.ID.PID(ctx, e.Account)
+		if err != nil {
+			continue
+		}
+		out = append(out, protocols.CompetitionScore{
+			Rank:     uint32(e.Position),
+			PID:      pid,
+			Score:    uint32(e.Score),
+			Updated:  time.UnixMilli(e.UpdatedUnixMs),
+			TeamID:   uint8(e.Columns["team"]),
+			Metadata: e.Info,
+		})
+	}
+	return out, int(resp.GetTotal()), nil
+}
+
 // SeasonTeamScores sums each player's score per team (0..3) in one tournament season.
 func (s *Scores) SeasonTeamScores(ctx context.Context, comp, season uint32) ([]uint32, error) {
 	totals := make([]uint32, 4)
@@ -411,6 +445,9 @@ func (s *Scores) SeasonParticipants(ctx context.Context, comp, season uint32) ([
 // Participants is the number of distinct players across seasons 1..cur of a tournament. The count
 // is derived from the core and cached for half a minute (the game asks for the whole list at once).
 func (s *Scores) Participants(ctx context.Context, comp, cur uint32) (int, error) {
+	if cur == 0 {
+		return 0, nil
+	}
 	k := tournamentID(comp, cur)
 	s.mu.Lock()
 	if p, ok := s.part[k]; ok && time.Now().Before(p.exp) {
@@ -418,23 +455,34 @@ func (s *Scores) Participants(ctx context.Context, comp, cur uint32) (int, error
 		return p.n, nil
 	}
 	s.mu.Unlock()
-	seen := map[string]bool{}
-	for season := uint32(1); season <= cur; season++ {
-		es, _, err := s.C.All(ctx, s.T.Ref(tournamentID(comp, season)), 2000)
+	var count int
+	if cur == 1 {
+		// MK8D writes only sub=0, so one board holds at most one entry per account.
+		resp, err := s.C.LB.Total(ctx, &pb.TotalRequest{Ref: s.T.Ref(k)})
 		if err != nil {
 			return 0, err
 		}
-		for _, e := range es {
-			seen[e.Account] = true
+		count = int(resp.GetTotal())
+	} else {
+		seen := map[string]bool{}
+		for season := uint32(1); season <= cur; season++ {
+			es, _, err := s.C.All(ctx, s.T.Ref(tournamentID(comp, season)), 2000)
+			if err != nil {
+				return 0, err
+			}
+			for _, e := range es {
+				seen[e.Account] = true
+			}
 		}
+		count = len(seen)
 	}
 	s.mu.Lock()
 	if s.part == nil {
 		s.part = map[string]partial{}
 	}
-	s.part[k] = partial{len(seen), time.Now().Add(30 * time.Second)}
+	s.part[k] = partial{count, time.Now().Add(30 * time.Second)}
 	s.mu.Unlock()
-	return len(seen), nil
+	return count, nil
 }
 
 // CourseCount is one course with the number of ranked players.

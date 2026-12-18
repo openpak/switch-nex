@@ -431,13 +431,13 @@ func TestReadAPI(t *testing.T) {
 		Items []tournament
 	}
 	json.Unmarshal(body, &tl)
-	if tl.Total != 1 || tl.Items[0].ID != 3 || tl.Items[0].Participants != 2 {
+	if tl.Total != 1 || tl.Items[0].ID != 3 || tl.Items[0].Participants != 2 || tl.Items[0].CurrentSeason != 1 {
 		t.Fatalf("tournaments %s", body)
 	}
 	_, body = get("/api/v1/tournaments/3")
 	var one tournament
 	json.Unmarshal(body, &one)
-	if len(one.Scores) != 2 || one.Scores[0].Player != "2" || one.Scores[0].Score != 700 || one.Scores[0].Rank != 1 || one.Season != 1 {
+	if len(one.Scores) != 2 || one.TotalScores != 2 || one.Scores[0].Player != "2" || one.Scores[0].Score != 700 || one.Scores[0].Rank != 1 || one.Season != 1 || one.CurrentSeason != 1 {
 		t.Fatalf("tournament %s", body)
 	}
 	if code, _ = get("/api/v1/tournaments/99"); code != 404 {
@@ -446,7 +446,7 @@ func TestReadAPI(t *testing.T) {
 	if code, _ = get("/api/v1/tournaments/3?season=0"); code != 400 {
 		t.Fatalf("bad season: %d", code)
 	}
-	if _, body = get("/api/v1/tournaments/3?season=2"); strings.Contains(string(body), `"rank"`) || !strings.Contains(string(body), `"season":2`) {
+	if _, body = get("/api/v1/tournaments/3?season=2"); strings.Contains(string(body), `"rank"`) || !strings.Contains(string(body), `"season":2`) || !strings.Contains(string(body), `"current_season":1`) {
 		t.Fatalf("empty season: %s", body)
 	}
 }
