@@ -11,6 +11,7 @@
 ## Unreleased
 
 - Raise `animal-crossing-new-horizons` core `title-storage` limits to `32 MiB` max object size and `256 MiB` account quota when `SWITCH_NEX_CORE_STORAGE=datastore` is enabled, supporting ACNH 3.0+ Slumber Islands (`openpak/prds#582`).
+- Treat NEX `DateTime::Future` (`year >= 9999`, e.g. `9999-12-31 23:59:59`) as an unset date bound in `coredatastore` `SearchObject` queries so clients like ACNH 3.0 Slumber Islands find saved slots instead of filtering with `created >= 9999-12-31` (`openpak/prds#582`).
 
 ## v0.23.21 — 2026-12-16
 

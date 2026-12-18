@@ -426,6 +426,22 @@ func TestSearchPersistencePerpetuateAndReadAPI(t *testing.T) {
 		t.Fatalf("PublicExcludeOwnAndFriends: found=%+v err=%v", foundEx, de)
 	}
 
+	// Search with NEX DateTime::Future (9999-12-31 23:59:59) in all four bounds
+	// treats them as unbounded rather than filtering out every object (ACNH 3.0).
+	future := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	foundOwn, totalOwn, de := h.store.Search(pidCarol, SearchParam{
+		SearchTarget:  SearchTypeOwn,
+		DataTypes:     []uint16{10},
+		CreatedAfter:  future,
+		CreatedBefore: future,
+		UpdatedAfter:  future,
+		UpdatedBefore: future,
+		Limit:         20,
+	})
+	if de != nil || totalOwn != 1 || len(foundOwn) != 1 || foundOwn[0].DataID != idCarol {
+		t.Fatalf("future sentinel search: found=%+v total=%d err=%v", foundOwn, totalOwn, de)
+	}
+
 	// Perpetuate Bob's p2 into slot 7, then unperpetuate without deleting.
 	if de := h.store.Perpetuate(pidBob, 7, p2.DataID, false); de != nil {
 		t.Fatalf("Perpetuate: %v", de)

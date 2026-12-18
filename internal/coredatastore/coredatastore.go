@@ -1491,7 +1491,10 @@ func (s *Store) searchRequest(ctx context.Context, caller uint64, viewer string,
 		filter["tags"] = p.Tags
 	}
 	ms := func(t time.Time) int64 {
-		if t.IsZero() {
+		// nn::nex::DateTime uses 0 and 9999-12-31 23:59:59 (DateTime::Never /
+		// Future) as "no bound" sentinels in DataStoreSearchParam (e.g. ACNH
+		// 3.0 Slumber Island slot lookup).
+		if t.IsZero() || t.Year() >= 9999 {
 			return 0
 		}
 		return t.UTC().UnixMilli()
