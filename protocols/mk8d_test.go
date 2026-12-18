@@ -3,11 +3,14 @@ package protocols
 import (
 	"bytes"
 	"context"
+	"log"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/rmc"
 )
 
@@ -17,7 +20,8 @@ type fakeMK8D struct {
 	mu      sync.Mutex
 	scores  map[uint32]map[uint64]RankingScore
 	uploads []RankingScore
-	last    RankQuery
+	last       RankQuery
+	lastSearch MK8DTournamentSearch
 	common  map[uint64][]byte
 	packs   map[uint64][]byte
 	comp    []CompetitionUpload
@@ -101,6 +105,9 @@ func (f *fakeMK8D) ListTournaments(context.Context, int) ([]MK8DTournament, erro
 	return f.tours, nil
 }
 func (f *fakeMK8D) SearchTournaments(_ context.Context, q MK8DTournamentSearch) ([]MK8DTournament, error) {
+	f.mu.Lock()
+	f.lastSearch = q
+	f.mu.Unlock()
 	var out []MK8DTournament
 	for _, t := range f.tours {
 		if q.ID != 0 && t.ID != q.ID {
@@ -1015,5 +1022,59 @@ func TestMK8DCompetition0x42And0x43NotImplementedWithoutMutation(t *testing.T) {
 	}
 	if _, _, code := decodeResponse(Dispatch(other, conn(3), request(ProtoMatchmakeExt, 0x43, del.Bytes()))); code != 0 {
 		t.Fatalf("non-MK8D 0x43 err=%#x", code)
+	}
+}
+
+func TestMK8DSearchParamNormalizationAndFutureDateTime(t *testing.T) {
+	e, f, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+
+	build := func(owner uint64, code string, dt uint64) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.U32(0)
+			w.U64(owner)
+			w.EmptyList()
+			w.String(code)
+			w.StructOf(0, func(w *rmc.Writer) { w.U32(0); w.U32(10) })
+			w.U64(dt)
+		})
+		return w.Bytes()
+	}
+
+	future := switchnex.MakeDateTime(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	_, _, errCode := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x39, build(0, " 9011-1089-7879 ", future))))
+	if errCode != 0 {
+		t.Fatalf("0x39 err=%#x", errCode)
+	}
+	if f.lastSearch.Code != "901110897879" {
+		t.Fatalf("code=%q, want 901110897879", f.lastSearch.Code)
+	}
+	if !f.lastSearch.DateTime.IsZero() {
+		t.Fatalf("future dt=%v, want zero", f.lastSearch.DateTime)
+	}
+	line := logs.String()
+	if !strings.Contains(line, `owner=0`) || !strings.Contains(line, `code="901110897879"`) || !strings.Contains(line, `dt=none`) {
+		t.Fatalf("unexpected log line: %q", line)
+	}
+
+	// Non-zero owner is redacted and a normal DateTime is preserved.
+	logs.Reset()
+	ts := time.Date(2026, 12, 18, 12, 30, 0, 0, time.UTC)
+	_, _, errCode = decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x39, build(123456789, "", switchnex.MakeDateTime(ts)))))
+	if errCode != 0 {
+		t.Fatalf("0x39 err=%#x", errCode)
+	}
+	if !f.lastSearch.DateTime.Equal(ts) {
+		t.Fatalf("dt=%v, want %v", f.lastSearch.DateTime, ts)
+	}
+	line = logs.String()
+	if strings.Contains(line, "123456789") || !strings.Contains(line, "owner=~") || !strings.Contains(line, "dt=2026-12-18T12:30:00Z") {
+		t.Fatalf("unexpected log line: %q", line)
 	}
 }

@@ -424,7 +424,17 @@ WHERE NOT deleted AND blob IS NOT NULL ORDER BY official DESC, id DESC LIMIT $1`
 	return scanMK8DTournaments(rows)
 }
 
-func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamentSearch) ([]protocols.MK8DTournament, error) {
+func normalizeTournamentCode(code string) string {
+	return strings.ReplaceAll(strings.TrimSpace(code), "-", "")
+}
+
+func tournamentDateTimeUnset(t time.Time) bool {
+	// nn::nex::DateTime uses 0 and 9999-12-31 23:59:59 (DateTime::Future) as
+	// unbounded sentinels in search parameters.
+	return t.IsZero() || t.Year() >= 9999
+}
+
+func buildTournamentSearchWhere(q protocols.MK8DTournamentSearch) (string, []any, error) {
 	where, args := []string{"NOT deleted", "blob IS NOT NULL"}, []any{}
 	add := func(cond string, v any) {
 		args = append(args, v)
@@ -436,10 +446,11 @@ func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamen
 	if q.Owner != 0 {
 		add("owner = $%d", i64(q.Owner))
 	}
-	if q.Code != "" {
-		add("community_code = $%d", q.Code)
+	code := normalizeTournamentCode(q.Code)
+	if code != "" {
+		add("community_code = $%d", code)
 	}
-	if !q.DateTime.IsZero() {
+	if q.ID == 0 && code == "" && !tournamentDateTimeUnset(q.DateTime) {
 		add("(starts IS NULL OR starts <= $%d)", q.DateTime.UTC())
 		add("(ends IS NULL OR ends >= $%d)", q.DateTime.UTC())
 	}
@@ -453,10 +464,18 @@ func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamen
 		}
 		op, ok := ops[c.Operator]
 		if !ok {
-			return nil, fmt.Errorf("unknown search operator %d", c.Operator)
+			return "", nil, fmt.Errorf("unknown search operator %d", c.Operator)
 		}
 		args = append(args, int64(c.Value))
 		where = append(where, fmt.Sprintf("attributes[%d] %s $%d", i+1, op, len(args)))
+	}
+	return strings.Join(where, " AND "), args, nil
+}
+
+func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamentSearch) ([]protocols.MK8DTournament, error) {
+	where, args, err := buildTournamentSearchWhere(q)
+	if err != nil {
+		return nil, err
 	}
 	limit := int(q.Limit)
 	if limit <= 0 || limit > 100 {
@@ -468,7 +487,7 @@ func (s *Store) SearchTournaments(ctx context.Context, q protocols.MK8DTournamen
 	}
 	args = append(args, limit, offset)
 	sql := fmt.Sprintf(`SELECT id, owner, version, blob, official FROM mk8d.tournaments WHERE %s ORDER BY official DESC, id DESC LIMIT $%d OFFSET $%d`,
-		strings.Join(where, " AND "), len(args)-1, len(args))
+		where, len(args)-1, len(args))
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

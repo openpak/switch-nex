@@ -46,14 +46,18 @@ type tournamentMeta struct {
 	UpdateDate uint32
 }
 
+// maxTournamentMetaBytes is MK8DX's 512-byte buffer limit for the 0x5a5a
+// ChunkData metadata inside SimpleSearchObject.Metadata.
+const maxTournamentMetaBytes = 0x200
+
 // ParseDescriptor reads the structure contents (no header) of a SimpleSearchObject.
 func ParseDescriptor(blob []byte) Descriptor {
-	d, _ := parseDescriptor(blob)
+	d, _, _ := parseDescriptor(blob)
 	return d
 }
 
 // trailing is -1 until the complete base structure has been consumed.
-func parseDescriptor(blob []byte) (d Descriptor, trailing int) {
+func parseDescriptor(blob []byte) (d Descriptor, meta []byte, trailing int) {
 	trailing = -1
 	d.Attributes = []int64{}
 	r := rmc.NewReader(blob)
@@ -75,8 +79,7 @@ func parseDescriptor(blob []byte) (d Descriptor, trailing int) {
 		}
 		d.Attributes = append(d.Attributes, int64(v))
 	}
-	meta, err := r.QBuffer()
-	if err != nil {
+	if meta, err = r.QBuffer(); err != nil {
 		return
 	}
 	tm := parseTournamentMeta(meta)
@@ -137,22 +140,24 @@ func packDateTime(t *time.Time) uint64 {
 	return switchnex.MakeDateTime(t.UTC())
 }
 
-// EncodeTournamentMetadata packs d's title/rules metadata into the 0x5a5a big-endian chunk format.
+// EncodeTournamentMetadata packs d's title/rules metadata into MK8DX's 0x5a5a
+// little-endian ChunkData format (u16 chunk lengths, u32 fields, UTF-16LE
+// strings, terminated by 0xff).
 func EncodeTournamentMetadata(d Descriptor) []byte {
 	encStr := func(s string) []byte {
 		var b []byte
 		for _, u := range utf16.Encode([]rune(s)) {
-			b = binary.BigEndian.AppendUint16(b, u)
+			b = binary.LittleEndian.AppendUint16(b, u)
 		}
 		return append(b, 0, 0)
 	}
 	u32 := func(v uint32) []byte {
-		return binary.BigEndian.AppendUint32(nil, v)
+		return binary.LittleEndian.AppendUint32(nil, v)
 	}
 	blob := []byte{0x5a, 0x5a}
 	chunk := func(id byte, data []byte) {
 		blob = append(blob, id)
-		blob = binary.BigEndian.AppendUint16(blob, uint16(len(data)))
+		blob = binary.LittleEndian.AppendUint16(blob, uint16(len(data)))
 		blob = append(blob, data...)
 	}
 	ver := d.Version
@@ -174,7 +179,7 @@ func EncodeTournamentMetadata(d Descriptor) []byte {
 	}
 	chunk(9, u32(d.BattleTime))
 	chunk(11, u32(d.UpdateDate))
-	return append(blob, 255)
+	return append(blob, 0xff)
 }
 
 // EncodeSimpleSearchObject builds the wire contents (no outer structure header)
@@ -208,53 +213,87 @@ func EncodeSimpleSearchObject(id uint32, owner uint64, d Descriptor) []byte {
 	return w.Bytes()
 }
 
-// Earlier official cups were stored as v1 with only the v0 fields.
-// Repair that exact shape on read without rewriting stored or player data.
+// Earlier official cups were stored as v1 with only the v0 fields and/or with
+// legacy big-endian 0x5a5a metadata. Repair those shapes on read without
+// rewriting stored rows or player-created tournaments.
 func officialCupBlob(version uint8, blob []byte) []byte {
-	if version == 1 {
-		if _, trailing := parseDescriptor(blob); trailing == 0 {
-			return append(blob[:len(blob):len(blob)], make([]byte, 12)...)
+	d, meta, trailing := parseDescriptor(blob)
+	if trailing < 0 {
+		return blob
+	}
+	if version == 1 && trailing == 0 {
+		blob = append(blob[:len(blob):len(blob)], make([]byte, 12)...)
+		trailing = 12
+	}
+	if _, ok := parseTournamentMetaOrder(meta, binary.LittleEndian); !ok {
+		if _, ok := parseTournamentMetaOrder(meta, binary.BigEndian); ok {
+			re := EncodeSimpleSearchObject(d.ID, d.Owner, d)
+			// EncodeSimpleSearchObject appends 12 trailing v1 liveliness bytes;
+			// keep the exact trailing bytes from blob (including padded zeros).
+			tail := blob[len(blob)-trailing:]
+			blob = append(re[:len(re)-12], tail...)
 		}
 	}
 	return blob
 }
 
-// parseMetadata reads the game's chunked metadata blob: big-endian chunks
-// (magic 0x5a5a, then id:u8 size:u16 data until id 255), chunk 2 the name and
-// chunk 4 the description as UTF-16BE. INFERRED from the Wii U title's layout
-// (the Deluxe client has not been captured); a blob that does not fit yields "".
+// parseMetadata reads the game's 0x5a5a ChunkData metadata blob: little-endian
+// on Switch (magic 0x5a5a, then id:u8 size:u16 LE data until id 0xff), with
+// chunk 2 the name and chunk 4 the description as UTF-16LE. Falls back to
+// big-endian when reading legacy stored official cups. A blob that does not
+// parse yields "".
 func parseMetadata(data []byte) (name, desc string) {
 	tm := parseTournamentMeta(data)
 	return tm.Name, tm.Desc
 }
 
-func parseTournamentMeta(data []byte) (tm tournamentMeta) {
-	if len(data) < 3 || binary.BigEndian.Uint16(data) != 0x5a5a {
-		return
+func parseTournamentMeta(data []byte) tournamentMeta {
+	if tm, ok := parseTournamentMetaOrder(data, binary.LittleEndian); ok {
+		return tm
+	}
+	if tm, ok := parseTournamentMetaOrder(data, binary.BigEndian); ok {
+		return tm
+	}
+	return tournamentMeta{}
+}
+
+func parseTournamentMetaOrder(data []byte, order binary.ByteOrder) (tournamentMeta, bool) {
+	if len(data) < 3 || data[0] != 0x5a || data[1] != 0x5a {
+		return tournamentMeta{}, false
 	}
 	chunks := map[uint8][]byte{}
 	p := 2
+	terminated := false
 	for p < len(data) {
 		id := data[p]
 		p++
-		if id == 255 {
+		if id == 0xff {
+			terminated = true
 			break
 		}
 		if p+2 > len(data) {
-			return
+			return tournamentMeta{}, false
 		}
-		size := int(binary.BigEndian.Uint16(data[p:]))
+		size := int(order.Uint16(data[p:]))
 		p += 2
 		if p+size > len(data) {
-			return
+			return tournamentMeta{}, false
+		}
+		// Revision (0) and icon (3) are single bytes; checking length == 1
+		// distinguishes LE [0x01, 0x00] from legacy BE [0x00, 0x01].
+		if (id == 0 || id == 3) && size != 1 {
+			return tournamentMeta{}, false
 		}
 		chunks[id] = data[p : p+size]
 		p += size
 	}
+	if !terminated || p != len(data) {
+		return tournamentMeta{}, false
+	}
 	str := func(b []byte) string {
 		u := make([]uint16, 0, len(b)/2)
 		for i := 0; i+1 < len(b); i += 2 {
-			v := binary.BigEndian.Uint16(b[i:])
+			v := order.Uint16(b[i:])
 			if v == 0 {
 				break
 			}
@@ -264,16 +303,17 @@ func parseTournamentMeta(data []byte) (tm tournamentMeta) {
 	}
 	u32 := func(b []byte) uint32 {
 		if len(b) >= 4 {
-			return binary.BigEndian.Uint32(b)
+			return order.Uint32(b)
 		}
 		return 0
 	}
-	if b := chunks[0]; len(b) > 0 {
+	var tm tournamentMeta
+	if b := chunks[0]; len(b) == 1 {
 		tm.Revision = b[0]
 	}
 	tm.Version = u32(chunks[1])
 	tm.Name = str(chunks[2])
-	if b := chunks[3]; len(b) > 0 {
+	if b := chunks[3]; len(b) == 1 {
 		tm.IconType = b[0]
 	}
 	tm.Desc = str(chunks[4])
@@ -283,5 +323,5 @@ func parseTournamentMeta(data []byte) (tm tournamentMeta) {
 	tm.BlueTeam = str(chunks[8])
 	tm.BattleTime = u32(chunks[9])
 	tm.UpdateDate = u32(chunks[11])
-	return
+	return tm, true
 }

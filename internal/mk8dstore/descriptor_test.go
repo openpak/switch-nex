@@ -1,6 +1,7 @@
 package mk8dstore
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"github.com/openpak/switch-nex/rmc"
 )
 
 func chunk(id uint8, data []byte) []byte {
@@ -31,10 +34,54 @@ func TestParseMetadataNameAndDescription(t *testing.T) {
 	if name != "Mushroom Cup Cup" || desc != "race fast" {
 		t.Fatalf("%q %q", name, desc)
 	}
-	for _, bad := range [][]byte{nil, {1, 2, 3}, {0x5a, 0x5a, 2, 0xFF, 0xFF}} {
+	for _, bad := range [][]byte{
+		nil,
+		{1, 2, 3},
+		{0x5a, 0x5a, 2, 0xFF, 0xFF},
+		append(append([]byte(nil), meta...), 0x00), // trailing garbage after 0xff
+		meta[:len(meta)-1],                         // missing 0xff terminator
+		{0x5a, 0x5a, 0, 2, 0, 1, 2, 0xff},          // revision chunk len != 1 (LE)
+		{0x5a, 0x5a, 3, 0, 2, 1, 2, 0xff},          // icon chunk len != 1 (BE)
+	} {
 		if n, d := parseMetadata(bad); n != "" || d != "" {
-			t.Fatalf("garbage parsed: %q %q", n, d)
+			t.Fatalf("garbage parsed (%x): %q %q", bad, n, d)
 		}
+	}
+}
+
+func TestEncodeTournamentMetadataLittleEndian(t *testing.T) {
+	d := Descriptor{
+		Revision:    1,
+		Version:     0x01020304,
+		Name:        "Hi",
+		IconType:    7,
+		Description: "Ok",
+		RepeatType:  0x11223344,
+		GamesetNum:  12,
+		BattleTime:  180,
+		UpdateDate:  20261219,
+	}
+	meta := EncodeTournamentMetadata(d)
+	if len(meta) < 3 || meta[0] != 0x5a || meta[1] != 0x5a || meta[len(meta)-1] != 0xff {
+		t.Fatalf("bad framing: %x", meta)
+	}
+	// Chunk 0 (revision): id=0, len=1 LE [01 00], val=01.
+	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x01}) {
+		t.Fatalf("chunk 0 = %x, want 00010001", meta[2:6])
+	}
+	// Chunk 1 (version): id=1, len=4 LE [04 00], val=04 03 02 01.
+	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x04, 0x03, 0x02, 0x01}) {
+		t.Fatalf("chunk 1 = %x", meta[6:13])
+	}
+	// Chunk 2 (name): id=2, len=6 LE [06 00], UTF-16LE "Hi\0".
+	if !bytes.Equal(meta[13:22], []byte{0x02, 0x06, 0x00, 'H', 0x00, 'i', 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 2 = %x", meta[13:22])
+	}
+	if _, ok := parseTournamentMetaOrder(meta, binary.LittleEndian); !ok {
+		t.Fatal("LE metadata rejected by LE parser")
+	}
+	if _, ok := parseTournamentMetaOrder(meta, binary.BigEndian); ok {
+		t.Fatal("LE metadata accepted by BE parser")
 	}
 }
 
@@ -75,6 +122,7 @@ func TestEncodeAndParseTournamentDescriptorRoundTrip(t *testing.T) {
 		got.Code != in.Code || got.CommunityID != in.CommunityID || len(got.Attributes) != 5 ||
 		got.StartDaytime != in.StartDaytime || got.EndDaytime != in.EndDaytime ||
 		got.StartTime != in.StartTime || got.EndTime != in.EndTime ||
+		got.Revision != in.Revision || got.Version != in.Version || got.UpdateDate != in.UpdateDate ||
 		got.IconType != in.IconType || got.RepeatType != in.RepeatType || got.GamesetNum != in.GamesetNum ||
 		got.RedTeam != in.RedTeam || got.BlueTeam != in.BlueTeam || got.BattleTime != in.BattleTime ||
 		got.Start == nil || !got.Start.Equal(start) || got.End == nil || !got.End.Equal(end) {
@@ -101,9 +149,66 @@ func TestBlobsFetch(t *testing.T) {
 	}
 }
 
+func encodeTournamentMetadataBE(d Descriptor) []byte {
+	encStr := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.BigEndian.AppendUint16(b, u)
+		}
+		return append(b, 0, 0)
+	}
+	u32 := func(v uint32) []byte {
+		return binary.BigEndian.AppendUint32(nil, v)
+	}
+	blob := []byte{0x5a, 0x5a}
+	add := func(id byte, data []byte) {
+		blob = append(blob, id)
+		blob = binary.BigEndian.AppendUint16(blob, uint16(len(data)))
+		blob = append(blob, data...)
+	}
+	add(0, []byte{d.Revision})
+	add(1, u32(d.Version))
+	add(2, encStr(d.Name))
+	add(3, []byte{d.IconType})
+	add(4, encStr(d.Description))
+	add(5, u32(d.RepeatType))
+	add(6, u32(d.GamesetNum))
+	if d.RedTeam != "" {
+		add(7, encStr(d.RedTeam))
+	}
+	if d.BlueTeam != "" {
+		add(8, encStr(d.BlueTeam))
+	}
+	add(9, u32(d.BattleTime))
+	add(11, u32(d.UpdateDate))
+	return append(blob, 0xff)
+}
+
+func encodeSimpleSearchObjectBE(id uint32, owner uint64, d Descriptor, tail []byte) []byte {
+	w := rmc.NewWriter()
+	w.U32(id)
+	w.U64(owner)
+	w.List(len(d.Attributes))
+	for _, a := range d.Attributes {
+		w.U32(uint32(a))
+	}
+	w.QBuffer(encodeTournamentMetadataBE(d))
+	w.U32(d.CommunityID)
+	w.String(d.Code)
+	w.StructOf(0, func(w *rmc.Writer) {
+		w.U32(d.StartDaytime)
+		w.U32(d.EndDaytime)
+		w.U32(d.StartTime)
+		w.U32(d.EndTime)
+		w.U64(packDateTime(d.Start))
+		w.U64(packDateTime(d.End))
+	})
+	return append(w.Bytes(), tail...)
+}
+
 func TestOfficialCupV1Tail(t *testing.T) {
 	blob := EncodeSimpleSearchObject(7, 1, Descriptor{Name: "Cup"})
-	if _, n := parseDescriptor(blob); n != 12 {
+	if _, _, n := parseDescriptor(blob); n != 12 {
 		t.Fatalf("v1 trailing bytes = %d", n)
 	}
 	legacy := blob[:len(blob)-12]
@@ -118,5 +223,74 @@ func TestOfficialCupV1Tail(t *testing.T) {
 	}
 	if len(officialCupBlob(0, legacy)) != len(legacy) {
 		t.Fatal("changed v0")
+	}
+}
+
+func TestOfficialCupBlobRepairsLegacyBEMetadata(t *testing.T) {
+	start := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	in := Descriptor{
+		Name:         "Weekend Cup DX",
+		Description:  "150cc All Items",
+		Code:         "901110897879",
+		CommunityID:  987654321,
+		Attributes:   []int64{1, 0, 0, 1, 2},
+		StartDaytime: 60120,
+		EndDaytime:   72340,
+		StartTime:    1000,
+		EndTime:      2200,
+		Start:        &start,
+		End:          &end,
+		Revision:     1,
+		Version:      2,
+		IconType:     5,
+		RepeatType:   1,
+		GamesetNum:   12,
+		RedTeam:      "Fire",
+		BlueTeam:     "Ice",
+		BattleTime:   180,
+		UpdateDate:   20261219,
+	}
+	liveliness := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+
+	// v1 with non-zero liveliness and legacy BE metadata.
+	beV1 := encodeSimpleSearchObjectBE(900001, 42, in, liveliness)
+	repaired := officialCupBlob(1, beV1)
+	got, meta, trailing := parseDescriptor(repaired)
+	if trailing != 12 {
+		t.Fatalf("repaired v1 trailing = %d, want 12", trailing)
+	}
+	if _, ok := parseTournamentMetaOrder(meta, binary.LittleEndian); !ok {
+		t.Fatal("repaired metadata is not valid LE")
+	}
+	if !bytes.Equal(repaired[len(repaired)-12:], liveliness) {
+		t.Fatalf("liveliness = %x, want %x", repaired[len(repaired)-12:], liveliness)
+	}
+	if got.ID != 900001 || got.Owner != 42 || got.Name != in.Name || got.Description != in.Description ||
+		got.Code != in.Code || got.CommunityID != in.CommunityID || len(got.Attributes) != len(in.Attributes) ||
+		got.StartDaytime != in.StartDaytime || got.EndDaytime != in.EndDaytime ||
+		got.StartTime != in.StartTime || got.EndTime != in.EndTime ||
+		got.Revision != in.Revision || got.Version != in.Version || got.IconType != in.IconType ||
+		got.RepeatType != in.RepeatType || got.GamesetNum != in.GamesetNum ||
+		got.RedTeam != in.RedTeam || got.BlueTeam != in.BlueTeam ||
+		got.BattleTime != in.BattleTime || got.UpdateDate != in.UpdateDate ||
+		got.Start == nil || !got.Start.Equal(start) || got.End == nil || !got.End.Equal(end) {
+		t.Fatalf("repaired descriptor mismatch: %+v", got)
+	}
+
+	// v1 missing trailing liveliness bytes + legacy BE metadata.
+	beV1Short := encodeSimpleSearchObjectBE(900002, 1, in, nil)
+	repairedShort := officialCupBlob(1, beV1Short)
+	wantShort := EncodeSimpleSearchObject(900002, 1, in)
+	if !bytes.Equal(repairedShort, wantShort) {
+		t.Fatalf("repaired short v1 mismatch: len %d vs %d", len(repairedShort), len(wantShort))
+	}
+
+	// v0 without tail + legacy BE metadata keeps v0 length (no liveliness appended).
+	repairedV0 := officialCupBlob(0, beV1Short)
+	if _, metaV0, n := parseDescriptor(repairedV0); n != 0 {
+		t.Fatalf("repaired v0 trailing = %d, want 0", n)
+	} else if _, ok := parseTournamentMetaOrder(metaV0, binary.LittleEndian); !ok {
+		t.Fatal("repaired v0 metadata is not valid LE")
 	}
 }

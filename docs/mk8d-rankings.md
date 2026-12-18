@@ -16,8 +16,20 @@ responses larger than 1024 bytes use ordered PRUDPLite DATA fragments. A version
 SimpleSearchObject includes a 32-bit liveliness rate and a 64-bit update time
 after the schedule. Official cups with no activity data use zero for both.
 The reader supplies these fields for older official version 1 records that end
-at the schedule. Stored rows and player-created tournaments are unchanged.
-No migration or new configuration is needed.
+at the schedule, and also re-encodes legacy big-endian `0x5a5a` official cup
+metadata to little-endian on read while preserving the trailing liveliness
+bytes. MK8DX expects little-endian `0x5a5a` `ChunkData` (`uint16` lengths,
+`uint32` fields, UTF-16LE strings, terminated by `0xff`) within a `0x200`
+(512-byte) buffer; the admin validation/upsert endpoints enforce this 512-byte
+cap, and parsing retains a big-endian fallback for legacy rows. Stored rows and
+player-created tournaments are unchanged. No migration or new configuration is
+needed.
+
+For `SearchSimpleSearchObject` (`0x6D/0x39`), community codes are normalized by
+trimming whitespace and stripping `-`, NEX `DateTime::Future` (`year >= 9999`)
+is treated as unset/unbounded, and exact ID or community code lookups skip the
+`starts`/`ends` schedule window so players can look up and favorite upcoming
+tournaments before they begin.
 
 For private rooms, use **Show Room ID** and **Search by Room ID**. The server
 sends the existing participant roster to an explicit joiner before returning
@@ -113,8 +125,10 @@ Still to verify on a console:
    raw parameter is stored in `mk8d.objects.raw`, with the meta binary shown as `meta_hex`.
 6. The player's display name inside the 132-byte common data: the wiki documents no Deluxe layout, so the
    API shows the PID and no `name`.
-7. The tournament name is read from the metadata chunk format of the Wii U title (chunk 2 name, chunk 4
-   description, UTF-16BE); it stays empty if the Deluxe blob differs.
+7. ~~The tournament name is read from the metadata chunk format of the Wii U title (chunk 2 name, chunk 4
+   description, UTF-16BE)~~ — confirmed little-endian on Switch (`0x5a5a` `ChunkData`, `uint16` LE lengths,
+   `uint32` LE fields, UTF-16LE strings, `0x200`-byte cap, `0xff` terminator); big-endian is kept only as a
+   read fallback for legacy stored rows.
 8. Friends boards: the console is assumed to ask with `GetRankingByPIDList` and a friends PID list.
 
 ## Read API
@@ -135,7 +149,7 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 
 Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-Internal-Key`, `Cache-Control: no-store`):
 
-- `POST /internal/v1/tournaments/validate` — validate an official cup payload (`SimpleSearchObject` + `0x5a5a` metadata round-trip) without writing.
+- `POST /internal/v1/tournaments/validate` — validate an official cup payload (`SimpleSearchObject` + little-endian `0x5a5a` `ChunkData` round-trip, `<= 512` bytes) without writing.
 - `PUT /internal/v1/tournaments` — create/update an official cup (`official = true`; players cannot modify or delete official cups via NEX).
 - `DELETE /internal/v1/tournaments/{id}` — soft-delete an official cup.
 - `GET /internal/v1/tournaments/{id}/participants?season=` — export Switch subject hex PIDs, scores, and teams for Rewards grants.

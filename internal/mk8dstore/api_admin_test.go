@@ -54,4 +54,26 @@ func TestMK8DAdminAuthAndValidation(t *testing.T) {
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("reversed dates: want 400, got %d", recBad.Code)
 	}
+
+	// Encoded ChunkData exceeding 0x200 (512) bytes fails with 400 even when rune count <= 512.
+	tooBigDesc := strings.Repeat("a", 250)
+	bigReq := httptest.NewRequest(http.MethodPost, "/internal/v1/tournaments/validate",
+		strings.NewReader(`{"name":"Cup","description":"`+tooBigDesc+`","start":"2026-12-19T00:00:00Z","end":"2026-12-21T00:00:00Z"}`))
+	bigReq.Header.Set("X-Internal-Key", "top-secret")
+	recBig := httptest.NewRecorder()
+	h.ServeHTTP(recBig, bigReq)
+	if recBig.Code != http.StatusBadRequest || !strings.Contains(recBig.Body.String(), "metadata exceeds 512 bytes") {
+		t.Fatalf("oversized metadata: code=%d body=%s", recBig.Code, recBig.Body.String())
+	}
+
+	// Encoded ChunkData exactly within 512 bytes passes.
+	fitDesc := strings.Repeat("a", 200)
+	fitReq := httptest.NewRequest(http.MethodPost, "/internal/v1/tournaments/validate",
+		strings.NewReader(`{"name":"Cup","description":"`+fitDesc+`","start":"2026-12-19T00:00:00Z","end":"2026-12-21T00:00:00Z"}`))
+	fitReq.Header.Set("X-Internal-Key", "top-secret")
+	recFit := httptest.NewRecorder()
+	h.ServeHTTP(recFit, fitReq)
+	if recFit.Code != http.StatusOK {
+		t.Fatalf("fitting metadata: code=%d body=%s", recFit.Code, recFit.Body.String())
+	}
 }

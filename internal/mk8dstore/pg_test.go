@@ -460,3 +460,69 @@ func TestFormatTime(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildTournamentSearchWhere(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	future := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
+	// DateTime::Future is treated as unset (no starts/ends bounds).
+	where, args, err := buildTournamentSearchWhere(protocols.MK8DTournamentSearch{DateTime: future})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(where, "starts") || strings.Contains(where, "ends") || len(args) != 0 {
+		t.Fatalf("future dt should be unset: where=%q args=%v", where, args)
+	}
+
+	// Zero DateTime is also unset.
+	where, args, err = buildTournamentSearchWhere(protocols.MK8DTournamentSearch{})
+	if err != nil || strings.Contains(where, "starts") || len(args) != 0 {
+		t.Fatalf("zero dt: where=%q args=%v err=%v", where, args, err)
+	}
+
+	// Normal DateTime without ID/code applies starts/ends window.
+	where, args, err = buildTournamentSearchWhere(protocols.MK8DTournamentSearch{DateTime: now})
+	if err != nil || !strings.Contains(where, "starts <=") || !strings.Contains(where, "ends >=") || len(args) != 2 {
+		t.Fatalf("normal dt: where=%q args=%v err=%v", where, args, err)
+	}
+
+	// Hyphenated code is normalized and skips starts/ends even with a non-zero DateTime.
+	where, args, err = buildTournamentSearchWhere(protocols.MK8DTournamentSearch{
+		Code:     " 9011-1089-7879 ",
+		DateTime: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(where, "starts") || strings.Contains(where, "ends") {
+		t.Fatalf("code lookup applied date filter: %q", where)
+	}
+	if !strings.Contains(where, "community_code = $1") || len(args) != 1 || args[0] != "901110897879" {
+		t.Fatalf("code lookup: where=%q args=%v", where, args)
+	}
+
+	// Exact ID lookup skips starts/ends even with a non-zero DateTime.
+	where, args, err = buildTournamentSearchWhere(protocols.MK8DTournamentSearch{
+		ID:       900001,
+		DateTime: now,
+	})
+	if err != nil || strings.Contains(where, "starts") || len(args) != 1 || args[0] != int64(900001) {
+		t.Fatalf("id lookup: where=%q args=%v err=%v", where, args, err)
+	}
+
+	// Hyphen-only code collapses to empty and retains the date filter.
+	where, args, err = buildTournamentSearchWhere(protocols.MK8DTournamentSearch{
+		Code:     " --- ",
+		DateTime: now,
+	})
+	if err != nil || strings.Contains(where, "community_code") || !strings.Contains(where, "starts <=") || len(args) != 2 {
+		t.Fatalf("blank code: where=%q args=%v err=%v", where, args, err)
+	}
+
+	// Unknown operator returns an error.
+	if _, _, err := buildTournamentSearchWhere(protocols.MK8DTournamentSearch{
+		Conditions: []protocols.MK8DSearchCondition{{Value: 1, Operator: 99}},
+	}); err == nil {
+		t.Fatal("expected error for unknown operator")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,7 +184,10 @@ func (r *OfficialCupRequest) normalizeAndValidate() (Descriptor, error) {
 		d.ID = *r.ID
 	}
 	meta := EncodeTournamentMetadata(d)
-	if n, _ := parseMetadata(meta); n != r.Name {
+	if len(meta) > maxTournamentMetaBytes {
+		return Descriptor{}, fmt.Errorf("%w: metadata exceeds 512 bytes", ErrBadCup)
+	}
+	if tm, ok := parseTournamentMetaOrder(meta, binary.LittleEndian); !ok || tm.Name != r.Name {
 		return Descriptor{}, fmt.Errorf("%w: metadata round-trip failed", ErrBadCup)
 	}
 	return d, nil

@@ -12,6 +12,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/prudplite"
@@ -404,6 +405,16 @@ func searchTournaments(env *Env, msg *rmc.RMCMessage) []byte {
 				return errorResp(msg, rmc.ResultInvalidArgument)
 			}
 			stored, err = env.MK8D.SearchTournaments(ctx, q)
+			owner := "0"
+			if q.Owner != 0 {
+				owner = redact.Tag(q.Owner)
+			}
+			dt := "none"
+			if !q.DateTime.IsZero() && q.DateTime.Year() < 9999 {
+				dt = q.DateTime.UTC().Format(time.RFC3339)
+			}
+			log.Printf("[%s] mk8d: search id=%d owner=%s code=%q dt=%s conds=%d hits=%d",
+				env.Name, q.ID, owner, q.Code, dt, len(q.Conditions), len(stored))
 		} else {
 			stored, err = env.MK8D.ListTournaments(ctx, maxTournaments)
 		}
@@ -457,13 +468,16 @@ func readMK8DSearchParam(body []byte) (MK8DTournamentSearch, error) {
 	if q.Code, err = s.String(); err != nil {
 		return q, err
 	}
+	q.Code = strings.ReplaceAll(strings.TrimSpace(q.Code), "-", "")
 	q.Offset, q.Limit, err = readResultRange(s)
 	if err != nil {
 		return q, err
 	}
 	if s.Remaining() >= 8 {
 		if dt, err := s.U64(); err == nil && dt != 0 {
-			q.DateTime = switchnex.ParseDateTime(dt)
+			if t := switchnex.ParseDateTime(dt); !t.IsZero() && t.Year() < 9999 {
+				q.DateTime = t
+			}
 		}
 	}
 	return q, nil
