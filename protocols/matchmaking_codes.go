@@ -504,8 +504,30 @@ func getFavoriteTournaments(env *Env, c *prudplite.Connection, msg *rmc.RMCMessa
 	if err != nil {
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
+	if len(ids) == 0 {
+		return emptyList(msg)
+	}
+	ctx, cancel = ctxDB()
+	stored, err := env.MK8D.GetTournamentsByIDs(ctx, ids)
+	cancel()
+	if err != nil {
+		return errorResp(msg, rmc.ResultInvalidArgument)
+	}
+	byID := make(map[uint32]MK8DTournament, len(stored))
+	for _, t := range stored {
+		byID[t.ID] = t
+	}
+	ordered := make([]MK8DTournament, 0, len(stored))
+	for _, id := range ids {
+		if t, ok := byID[id]; ok {
+			ordered = append(ordered, t)
+		}
+	}
 	w := rmc.NewWriter()
-	writeU32List(w, ids)
+	w.List(len(ordered))
+	for _, t := range ordered {
+		w.Struct(t.Version, TournamentWithID(t.Blob, t.ID))
+	}
 	return success(msg, w.Bytes())
 }
 

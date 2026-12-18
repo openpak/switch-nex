@@ -10,6 +10,7 @@
 
 ## Unreleased
 
+- Align `mario-kart-8-deluxe` `MatchmakeExtension` (`0x6D`) and `Ranking` (`0x70`) tournament/competition handlers (gated on `env.mk8dReady()`) with `NintendoClients` `matchmaking_mk8d.proto` / `ranking_mk8d.proto`: return ordered `list<SimpleSearchObject>` from `0x41` (`GetFavoriteCompetition`), implement `0x3B` (`JoinMatchmakeSessionWithExtraParticipants`) returning `buffer session_key`, route `0x3D`/`0x3E` to `CreateCompetition`/`DeleteCompetition`, log hex and return `NotImplemented` for undocumented `0x42`/`0x43` without mutating tournaments, and return bool `true` from `0x70/0x11` (`UploadCompetitionRankingScore`) while leaving non-MK8D titles unchanged (`openpak/prds#587`).
 - Raise `animal-crossing-new-horizons` core `title-storage` limits to `32 MiB` max object size and `256 MiB` account quota when `SWITCH_NEX_CORE_STORAGE=datastore` is enabled, supporting ACNH 3.0+ Slumber Islands (`openpak/prds#582`).
 - Treat NEX `DateTime::Future` (`year >= 9999`, e.g. `9999-12-31 23:59:59`) as an unset date bound in `coredatastore` `SearchObject` queries so clients like ACNH 3.0 Slumber Islands find saved slots instead of filtering with `created >= 9999-12-31` (`openpak/prds#582`).
 

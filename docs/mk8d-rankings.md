@@ -63,7 +63,7 @@ Ranking (protocol 0x70). The method numbers are the MK8D wiki's decimal ids in h
 | 0x04 UploadCommonData | kept in memory and in Postgres |
 | 0x09 GetRanking, 0x0C ByPIDList, 0x0D ByUniqueIDList | real `RankingResult` (rows, total, sinceTime) |
 | 0x10 GetCompetitionRankingScore | seasons current-N..current, top 20 per season, highest score first |
-| 0x11 UploadCompetitionRankingScore | stores; answers ONE zero byte (kept as measured) |
+| 0x11 UploadCompetitionRankingScore | stores; answers bool `true` for MK8D (non-MK8D titles keep one zero byte) |
 | 0x12 GetCompetitionInfo | competitions by participants |
 | 0x13 UploadScorePack | stores the metadata blob and the score; answers ONE zero byte |
 | 0x14 GetScorePack | one qBuffer per requested PID, in order |
@@ -76,10 +76,7 @@ the listed players with their GLOBAL rank. Rank calculation 0 is standard (1224,
 ordinal (1234). The group filter (`groupIndex`/`groupNum`) selects entries whose `groups[groupIndex]`
 equals `groupNum`; index 0xFF means no filter. The time scope is ignored (boards never reset).
 
-Matchmake Extension tournaments (0x6D, ids 0x39 search, 0x42 create, 0x43 delete as already measured): with a
-store the descriptor is persisted, gets a durable id (written into the descriptor's leading object id when the
-console sent 0), and name / attributes / start / end are parsed best-effort for the site. The raw descriptor
-is the source of truth and is always stored.
+Matchmake Extension tournaments (0x6D, gated on `env.MK8D != nil`): `0x36` `CreateSimpleSearchObject` (returns `u32` id), `0x37` `UpdateSimpleSearchObject`, `0x38` `DeleteSimpleSearchObject`, `0x39` `SearchSimpleSearchObject` (with `SimpleSearchParam`), `0x3A` `SearchSimpleSearchObjectByObjectIds`, `0x3B` `JoinMatchmakeSessionWithExtraParticipants` (returns `buffer session_key`), `0x3D` `CreateCompetition` (echoes the stored `SimpleSearchObject`), `0x3E` `DeleteCompetition`, `0x3F` `RegisterFavoriteCompetition`, `0x40` `UnregisterFavoriteCompetition`, and `0x41` `GetFavoriteCompetition` (returns `list<SimpleSearchObject>` in favorite order). `0x42` `GetTeamParticipants` and `0x43` `FindCommunityByOwner` have undocumented schemas; for MK8D they log the request hex and return `NotImplemented` without mutating tournaments (non-MK8D titles keep `0x42`/`0x43` as create/delete). With a store the descriptor is persisted, gets a durable id (written into the descriptor's leading object id when the console sent 0), and name / attributes / start / end are parsed best-effort for the site. The raw descriptor is the source of truth and is always stored.
 
 DataStore (protocol 0x73, `DSMK8D`, only with a store and a bucket): 0x18 PreparePostObject (presigned S3 POST),
 0x1A / 0x25 CompletePostObject(s), 0x19 PrepareGetObject (presigned GET), 0x08 GetMeta, 0x09 GetMetas,
@@ -109,8 +106,8 @@ Still to verify on a console:
 3. The competition upload field order (id, season, unknown, score, team, team score, first-upload flag,
    metadata) and that the competition id equals the tournament id. The wiki lists only types. Unknown
    competition ids create a placeholder tournament row so scores are never lost.
-4. `UploadCompetitionRankingScore` answering one zero byte (a bool false per the wiki) is kept from the
-   measured server; whether `true` is wanted is unknown.
+4. `UploadCompetitionRankingScore` answers bool `true` for MK8D (matching `ranking_mk8d.proto` and MK8 Wii U;
+   non-MK8D titles keep one zero byte); live console confirmation is still pending.
 5. Ghost objects: that a ghost uses a persistence slot, that `name`/`tags`/`metaBinary` carry nothing the
    server needs. Every `PreparePostObject` body is logged in hex (`mk8d: PreparePostObject ... hex=`) and the
    raw parameter is stored in `mk8d.objects.raw`, with the meta binary shown as `meta_hex`.
@@ -143,7 +140,7 @@ Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-I
 - `DELETE /internal/v1/tournaments/{id}` — soft-delete an official cup.
 - `GET /internal/v1/tournaments/{id}/participants?season=` — export Switch subject hex PIDs, scores, and teams for Rewards grants.
 
-MK8D NEX MatchmakeExtension (`0x6D`) handlers `0x36..0x41` (`CreateSimpleSearchObject`, `UpdateSimpleSearchObject`, `DeleteSimpleSearchObject`, `SearchSimpleSearchObject` with `SimpleSearchParam`, `SearchSimpleSearchObjectByObjectIds`, `Register/Unregister/GetFavoriteCompetition`) are gated on `env.MK8D != nil` so non-MK8D titles keep room codes and probes unchanged. Competition score uploads emit `kart_tournaments_entered` keyed per season as `mk8d:<tournament_id>:<season>` and aggregate real `TeamScores`. Note that MK8D live tournament/cup flows (`0x36..0x41` and `0x70/0x10..0x12`) still await end-to-end Switch/Harbor capture.
+MK8D NEX MatchmakeExtension (`0x6D`) handlers `0x36..0x43` (`Create/Update/DeleteSimpleSearchObject`, `SearchSimpleSearchObject` with `SimpleSearchParam`, `SearchSimpleSearchObjectByObjectIds`, `JoinMatchmakeSessionWithExtraParticipants`, `CreateCompetition`, `DeleteCompetition`, `Register/Unregister/GetFavoriteCompetition` with `0x41` returning `list<SimpleSearchObject>`, and `0x42`/`0x43` returning `NotImplemented` after logging request hex) are gated on `env.MK8D != nil` so non-MK8D titles keep room codes, probes, and legacy `0x42`/`0x43` create/delete unchanged. Competition score uploads emit `kart_tournaments_entered` keyed per season as `mk8d:<tournament_id>:<season>` and aggregate real `TeamScores`. Note that MK8D live tournament/cup flows (`0x36..0x43` and `0x70/0x10..0x12`) still await end-to-end Switch/Harbor capture.
 
 Only finished, public (permission 0) ghosts are listed or served.
 

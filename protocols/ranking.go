@@ -6,7 +6,7 @@
 //	0x0C GetRankingByPIDList     -> empty RankingResult
 //	0x0D GetRankingByUniqueIDList-> empty RankingResult
 //	0x10 GetCompetitionRanking   -> empty board
-//	0x11 SubmitScore             -> ONE zero byte
+//	0x11 SubmitScore             -> bool true for MK8D; ONE zero byte otherwise
 //	0x12 GetCompetitionInfo      -> empty competition list
 //	0x13 SubmitTime              -> ONE zero byte
 //	0x16 GetCommonDataByPIDList  -> one entry per requested PID, IN ORDER
@@ -127,6 +127,9 @@ func rankingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []by
 
 	case methodRankingSubmitScore: // UploadCompetitionRankingScore
 		competitionUpload(env, c, msg)
+		if env.mk8dReady() {
+			return boolTrue(msg)
+		}
 		// Answered with one zero byte, not an empty body (kept as measured).
 		return success(msg, []byte{0})
 

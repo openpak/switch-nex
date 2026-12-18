@@ -414,8 +414,8 @@ func TestMK8DOneZeroByteAnswersAndCompetition(t *testing.T) {
 		w.Bool(true)
 		w.QBuffer([]byte{7, 8})
 	})
-	if r := rankCall(t, e, 9, methodRankingSubmitScore, up.Bytes()); !bytes.Equal(r, []byte{0}) {
-		t.Fatalf("0x11 answer %x", r)
+	if r := rankCall(t, e, 9, methodRankingSubmitScore, up.Bytes()); !bytes.Equal(r, []byte{1}) {
+		t.Fatalf("0x11 answer %x, want bool true (01)", r)
 	}
 	if len(f.comp) != 1 {
 		t.Fatal("competition score not stored")
@@ -524,13 +524,13 @@ func TestMK8DTournamentsAreDurableWithStore(t *testing.T) {
 	blob.U64(3)
 	create := rmc.NewWriter()
 	create.Struct(1, blob.Bytes())
-	_, resp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x42, create.Bytes())))
+	_, resp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3D, create.Bytes())))
 	if code != 0 || len(f.tours) != 1 {
-		t.Fatalf("create: code %#x tours %d", code, len(f.tours))
+		t.Fatalf("create 0x3D: code %#x tours %d", code, len(f.tours))
 	}
-	_, content, err := rmc.NewReader(resp).Struct()
-	if err != nil {
-		t.Fatal(err)
+	ver, content, err := rmc.NewReader(resp).Struct()
+	if err != nil || ver != 1 {
+		t.Fatalf("create 0x3D struct ver=%d err=%v", ver, err)
 	}
 	if id, _ := content.U32(); id != 1 {
 		t.Fatalf("echoed descriptor keeps object id %d, want the assigned 1", id)
@@ -541,11 +541,11 @@ func TestMK8DTournamentsAreDurableWithStore(t *testing.T) {
 	}
 	del := rmc.NewWriter()
 	del.U32(1)
-	if _, _, code := decodeResponse(Dispatch(e, conn(4), request(ProtoMatchmakeExt, 0x43, del.Bytes()))); code == 0 {
+	if _, _, code := decodeResponse(Dispatch(e, conn(4), request(ProtoMatchmakeExt, 0x3E, del.Bytes()))); code == 0 {
 		t.Fatal("a stranger deleted a tournament")
 	}
-	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x43, del.Bytes()))); code != 0 || len(f.tours) != 0 {
-		t.Fatal("owner delete failed")
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3E, del.Bytes()))); code != 0 || len(f.tours) != 0 {
+		t.Fatal("owner delete via 0x3E failed")
 	}
 }
 
@@ -790,6 +790,16 @@ func TestMK8DTournament0x36To0x41AndSmashSeparation(t *testing.T) {
 	if n, _ := fr.ListHeader(); n != 1 {
 		t.Fatalf("0x41 count=%d", n)
 	}
+	ver, entry, err := fr.Struct()
+	if err != nil || ver != 1 {
+		t.Fatalf("0x41 entry struct ver=%d err=%v", ver, err)
+	}
+	if gotID, _ := entry.U32(); gotID != id {
+		t.Fatalf("0x41 entry id=%d, want %d", gotID, id)
+	}
+	if fr.Remaining() != 0 {
+		t.Fatalf("0x41 trailing bytes=%d", fr.Remaining())
+	}
 	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x40, favReq.Bytes()))); code != 0 {
 		t.Fatalf("0x40 unregister fav err=%#x", code)
 	}
@@ -828,5 +838,182 @@ func TestMK8DTournament0x36To0x41AndSmashSeparation(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Fatalf("Smash 0x3A body=%x: got %d err=%v, want %d", tc.body, got, err, tc.want)
 		}
+	}
+}
+
+func TestMK8DFavoriteCompetitionsEmptyAndOrderedDescriptors(t *testing.T) {
+	e, _, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+
+	// Empty favorites -> empty list (4 zero bytes).
+	_, emptyResp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x41, nil)))
+	if code != 0 {
+		t.Fatalf("0x41 empty err=%#x", code)
+	}
+	er := rmc.NewReader(emptyResp)
+	if n, err := er.ListHeader(); err != nil || n != 0 || er.Remaining() != 0 {
+		t.Fatalf("0x41 empty resp=%x n=%d err=%v rem=%d", emptyResp, n, err, er.Remaining())
+	}
+
+	makeDesc := func(owner uint64, marker uint32) []byte {
+		b := rmc.NewWriter()
+		b.U32(0) // left 0 so TournamentWithID fills it in
+		b.U64(owner)
+		b.U32(marker)
+		w := rmc.NewWriter()
+		w.Struct(1, b.Bytes())
+		return w.Bytes()
+	}
+	for _, marker := range []uint32{0xAA, 0xBB} {
+		if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x36, makeDesc(3, marker)))); code != 0 {
+			t.Fatalf("0x36 create marker=%#x err=%#x", marker, code)
+		}
+	}
+	// Register favorite 2, a missing/deleted id 999, then 1.
+	for _, favID := range []uint32{2, 999, 1} {
+		w := rmc.NewWriter()
+		w.U32(favID)
+		if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3F, w.Bytes()))); code != 0 {
+			t.Fatalf("0x3F id=%d err=%#x", favID, code)
+		}
+	}
+	_, resp, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x41, nil)))
+	if code != 0 {
+		t.Fatalf("0x41 populated err=%#x", code)
+	}
+	r := rmc.NewReader(resp)
+	n, err := r.ListHeader()
+	if err != nil || n != 2 {
+		t.Fatalf("0x41 n=%d err=%v", n, err)
+	}
+	want := []struct {
+		id     uint32
+		marker uint32
+	}{{2, 0xBB}, {1, 0xAA}}
+	for i, w := range want {
+		ver, s, err := r.Struct()
+		if err != nil || ver != 1 {
+			t.Fatalf("0x41[%d] ver=%d err=%v", i, ver, err)
+		}
+		gotID, _ := s.U32()
+		_, _ = s.U64()
+		gotMarker, _ := s.U32()
+		if gotID != w.id || gotMarker != w.marker || s.Remaining() != 0 {
+			t.Fatalf("0x41[%d] id=%d marker=%#x rem=%d, want id=%d marker=%#x", i, gotID, gotMarker, s.Remaining(), w.id, w.marker)
+		}
+	}
+	if r.Remaining() != 0 {
+		t.Fatalf("0x41 trailing bytes=%d", r.Remaining())
+	}
+}
+
+func TestMK8DJoinWithExtraParticipants(t *testing.T) {
+	e, _, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+	e.FinalizeCreateSession = true
+	e.JoinEchoSession = true // 0x3B must still answer Buffer session_key, matching 0x1E
+
+	_, createdBody, code := decodeResponse(Dispatch(e, conn(10), request(ProtoMatchmakeExt, 0x06, sessionHolder(&Session{MaxParticipants: 12}))))
+	if code != 0 {
+		t.Fatalf("create session err=%#x", code)
+	}
+	created, err := readSession(rmc.NewReader(createdBody))
+	if err != nil || len(created.SessionKey) == 0 {
+		t.Fatalf("readSession err=%v keyLen=%d", err, len(created.SessionKey))
+	}
+
+	build0x3B := func(gid uint32, msg string, ignoreBL bool, count uint16, extra uint32) []byte {
+		w := rmc.NewWriter()
+		w.U32(gid)
+		w.String(msg)
+		w.Bool(ignoreBL)
+		w.U16(count)
+		w.U32(extra)
+		return w.Bytes()
+	}
+
+	// Truncated request is rejected as InvalidArgument.
+	trunc := rmc.NewWriter()
+	trunc.U32(created.GID)
+	trunc.String("hi")
+	if _, _, code := decodeResponse(Dispatch(e, conn(20), request(ProtoMatchmakeExt, 0x3B, trunc.Bytes()))); code != rmc.ResultInvalidArgument {
+		t.Fatalf("0x3B truncated err=%#x, want InvalidArgument", code)
+	}
+
+	// Unknown GID returns SessionVoid.
+	if _, _, code := decodeResponse(Dispatch(e, conn(20), request(ProtoMatchmakeExt, 0x3B, build0x3B(999999, "", false, 2, 1)))); code != rmc.ResultSessionVoid {
+		t.Fatalf("0x3B unknown gid err=%#x, want SessionVoid", code)
+	}
+
+	// Valid join returns session_key Buffer and increments ParticipationCount once (even on repeat).
+	for range 2 {
+		_, joinBody, code := decodeResponse(Dispatch(e, conn(20), request(ProtoMatchmakeExt, 0x3B, build0x3B(created.GID, "", true, 2, 1))))
+		if code != 0 {
+			t.Fatalf("0x3B join err=%#x", code)
+		}
+		jr := rmc.NewReader(joinBody)
+		key, err := jr.Buffer()
+		if err != nil || !bytes.Equal(key, created.SessionKey) || jr.Remaining() != 0 {
+			t.Fatalf("0x3B key=%x err=%v rem=%d, want %x", key, err, jr.Remaining(), created.SessionKey)
+		}
+	}
+	g, ok := e.Match.get(created.GID)
+	if !ok || !g.participants[20] || g.sess.ParticipationCount != 2 {
+		t.Fatalf("after 0x3B join: ok=%v joined=%v count=%d", ok, ok && g.participants[20], g.sess.ParticipationCount)
+	}
+
+	// Non-MK8D title gets NotImplemented for 0x3B.
+	other := testEnv()
+	other.Match = NewMatchmakingStore()
+	if _, _, code := decodeResponse(Dispatch(other, conn(20), request(ProtoMatchmakeExt, 0x3B, build0x3B(created.GID, "", false, 1, 0)))); code != rmc.ResultNotImplemented {
+		t.Fatalf("non-MK8D 0x3B err=%#x, want NotImplemented", code)
+	}
+}
+
+func TestMK8DCompetition0x42And0x43NotImplementedWithoutMutation(t *testing.T) {
+	e, f, _ := mk8dEnv()
+	e.Match = NewMatchmakingStore()
+
+	blob := rmc.NewWriter()
+	blob.U32(0)
+	blob.U64(3)
+	create := rmc.NewWriter()
+	create.Struct(1, blob.Bytes())
+
+	// 0x42 (GetTeamParticipants) must return NotImplemented and NOT create a tournament.
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x42, create.Bytes()))); code != rmc.ResultNotImplemented {
+		t.Fatalf("MK8D 0x42 err=%#x, want NotImplemented", code)
+	}
+	if len(f.tours) != 0 {
+		t.Fatalf("MK8D 0x42 mutated tours: %d", len(f.tours))
+	}
+
+	// Seed one tournament via 0x3D, then verify 0x43 (FindCommunityByOwner) does NOT delete it.
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x3D, create.Bytes()))); code != 0 || len(f.tours) != 1 {
+		t.Fatalf("MK8D 0x3D seed err=%#x tours=%d", code, len(f.tours))
+	}
+	del := rmc.NewWriter()
+	del.U32(1)
+	if _, _, code := decodeResponse(Dispatch(e, conn(3), request(ProtoMatchmakeExt, 0x43, del.Bytes()))); code != rmc.ResultNotImplemented {
+		t.Fatalf("MK8D 0x43 err=%#x, want NotImplemented", code)
+	}
+	if len(f.tours) != 1 {
+		t.Fatalf("MK8D 0x43 deleted tournament: tours=%d", len(f.tours))
+	}
+
+	// Non-MK8D keeps 0x42/0x43 as create/delete and gets NotImplemented for 0x3D/0x3E.
+	other := testEnv()
+	other.Match = NewMatchmakingStore()
+	if _, _, code := decodeResponse(Dispatch(other, conn(3), request(ProtoMatchmakeExt, 0x3D, create.Bytes()))); code != rmc.ResultNotImplemented {
+		t.Fatalf("non-MK8D 0x3D err=%#x, want NotImplemented", code)
+	}
+	if _, _, code := decodeResponse(Dispatch(other, conn(3), request(ProtoMatchmakeExt, 0x3E, del.Bytes()))); code != rmc.ResultNotImplemented {
+		t.Fatalf("non-MK8D 0x3E err=%#x, want NotImplemented", code)
+	}
+	if _, _, code := decodeResponse(Dispatch(other, conn(3), request(ProtoMatchmakeExt, 0x42, create.Bytes()))); code != 0 {
+		t.Fatalf("non-MK8D 0x42 err=%#x", code)
+	}
+	if _, _, code := decodeResponse(Dispatch(other, conn(3), request(ProtoMatchmakeExt, 0x43, del.Bytes()))); code != 0 {
+		t.Fatalf("non-MK8D 0x43 err=%#x", code)
 	}
 }

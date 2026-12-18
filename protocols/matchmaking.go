@@ -255,10 +255,18 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	case 0x1F: // GetSimplePlayingSession() -> list<(PID, gid, gameMode, attr0)>
 		return success(msg, simplePlayingSessionList(env, []uint64{c.PID}))
 
-	case 0x42: // TournamentCreate -> the descriptor, echoed
+	case 0x42: // MK8D GetTeamParticipants (undocumented schema); others: TournamentCreate
+		if env.mk8dReady() {
+			logHex(env, c.PID, "GetTeamParticipants", msg.Body)
+			return notImplemented(env, msg)
+		}
 		return createTournament(env, c, msg)
 
-	case 0x43: // TournamentDelete -> empty success (owner only)
+	case 0x43: // MK8D FindCommunityByOwner (undocumented schema); others: TournamentDelete
+		if env.mk8dReady() {
+			logHex(env, c.PID, "FindCommunityByOwner", msg.Body)
+			return notImplemented(env, msg)
+		}
 		return deleteTournament(env, c, msg, r)
 
 	case 0x22: // UpdateProgressScore(gid, u8)
@@ -387,6 +395,28 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		}
 		return success(msg, participantResultList(env, c, pids))
 
+	case 0x3B: // MK8D JoinMatchmakeSessionWithExtraParticipants
+		if !env.mk8dReady() {
+			return notImplemented(env, msg)
+		}
+		gid, err := r.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		if _, err := r.String(); err != nil { // join_message
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		if _, err := r.Bool(); err != nil { // ignore_blacklist
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		if _, err := r.U16(); err != nil { // participation_count
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		if _, err := r.U32(); err != nil { // extra_participants
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		return joinSessionByGID(env, c, msg, gid)
+
 	case 0x3C: // CustomGetSimplePlayingSession(list<PID>, bool includeSelf)
 		// This is how the friend list learns WHICH gathering to join. An empty
 		// answer is why a friend-join fails: the joiner never gets a gathering
@@ -442,6 +472,18 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 
 	case 0x39: // TournamentSearch -> list of tournament descriptors
 		return searchTournaments(env, msg)
+
+	case 0x3D: // MK8D CreateCompetition -> SimpleSearchObject echoed
+		if env.mk8dReady() {
+			return createTournament(env, c, msg)
+		}
+		return notImplemented(env, msg)
+
+	case 0x3E: // MK8D DeleteCompetition -> empty success (owner only)
+		if env.mk8dReady() {
+			return deleteTournament(env, c, msg, r)
+		}
+		return notImplemented(env, msg)
 
 	case 0x3F: // MK8D RegisterFavoriteCompetition / TournamentJoin -> empty success
 		if env.mk8dReady() {
@@ -1050,6 +1092,10 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 	if err != nil {
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
+	return joinSessionByGID(env, c, msg, gid)
+}
+
+func joinSessionByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gid uint32) []byte {
 	g, ok := env.Match.get(gid)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
@@ -1121,13 +1167,13 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 			Param2:    c.PID,
 		})
 	}
-	if msg.MethodID == 0x07 || msg.MethodID == 0x1E {
-		// The plain and Ex joins answer with the session key as a Buffer —
-		// not a bool and not a session. The NEX IDL reads both replies as
-		// session_key (checked against NintendoClients' IDL-generated
-		// matchmaking client), and PICO PARK joins with 0x1E and rejects
-		// both of the other shapes game-side in under two seconds with no
-		// follow-up. The 0x27 WithParam join below genuinely takes the
+	if msg.MethodID == 0x07 || msg.MethodID == 0x1E || (msg.MethodID == 0x3B && env.mk8dReady()) {
+		// The plain, Ex and MK8D WithExtraParticipants joins answer with the
+		// session key as a Buffer — not a bool and not a session. The NEX IDL
+		// reads those replies as session_key (checked against NintendoClients'
+		// IDL-generated matchmaking client), and PICO PARK joins with 0x1E and
+		// rejects both of the other shapes game-side in under two seconds with
+		// no follow-up. The 0x27 WithParam join below genuinely takes the
 		// session, as Golf's private rooms show.
 		if !was {
 			g.sess.ParticipationCount++
