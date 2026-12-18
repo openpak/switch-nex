@@ -27,7 +27,10 @@ default to MK8D 4.0.0's 150cc Fixed Period attributes
 with the team-game flag at 0-based index `3` and vehicles at index `4`),
 `repeat_type=3` (Fixed Period), `gameset_num=5` (12 races), `battle_time=4`,
 `end_daytime=395616`, `end_time=4800`, and `ChunkData` `revision=0x6a`,
-`version=0`, enforcing MK8D's `swkbd` limits of 20 runes for tournament names
+`version=0` in MK8D's chunk order `0, 2, 4, 5, 6, 7, 8, 3, 9, 10, 11, 1`
+(always emitting `0x0000` for empty chunks `7`, `8`, and `10`), `community_id=0`
+when omitted, a packed UTC `UpdateDate` (`YYMMDDHH` + `minute/10`) on upsert,
+enforcing MK8D's `swkbd` limits of 20 runes for tournament names
 and 12 runes for team names. Existing stored rows are unchanged, and
 player-created tournaments are never re-encoded: when a newly created
 tournament (`0x6D/0x3D` or `0x6D/0x36`) sends an empty `community_code`, the

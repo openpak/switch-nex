@@ -159,11 +159,6 @@ func (r *OfficialCupRequest) normalizeAndValidate() (Descriptor, error) {
 	if !is12Digits(r.CommunityCode) {
 		return Descriptor{}, fmt.Errorf("%w: community_code must be 12 ASCII digits", ErrBadCup)
 	}
-	if r.CommunityID == 0 {
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(r.CommunityCode))
-		r.CommunityID = h.Sum32() | 1
-	}
 	if r.Start == nil || r.End == nil || !r.End.After(*r.Start) {
 		return Descriptor{}, fmt.Errorf("%w: start and end are required with end after start", ErrBadCup)
 	}
@@ -228,6 +223,10 @@ func (s *Store) UpsertOfficialCup(ctx context.Context, req OfficialCupRequest) (
 		}
 	}
 	d.ID = uint32(id)
+	if d.UpdateDate == 0 {
+		now := time.Now().UTC()
+		d.UpdateDate = uint32((now.Year()%100)*10_000_000 + int(now.Month())*100_000 + now.Day()*1_000 + now.Hour()*10 + now.Minute()/10)
+	}
 	blob := EncodeSimpleSearchObject(uint32(id), 1, d)
 	_, err = s.pool.Exec(ctx, `INSERT INTO mk8d.tournaments (
   id, owner, version, blob, name, description, community_code, community_id, attributes,

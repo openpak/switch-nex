@@ -69,13 +69,27 @@ func TestEncodeTournamentMetadataLittleEndian(t *testing.T) {
 	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x01}) {
 		t.Fatalf("chunk 0 = %x, want 00010001", meta[2:6])
 	}
-	// Chunk 1 (version): id=1, len=4 LE [04 00], val=04 03 02 01.
-	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x04, 0x03, 0x02, 0x01}) {
-		t.Fatalf("chunk 1 = %x", meta[6:13])
-	}
 	// Chunk 2 (name): id=2, len=6 LE [06 00], UTF-16LE "Hi\0".
-	if !bytes.Equal(meta[13:22], []byte{0x02, 0x06, 0x00, 'H', 0x00, 'i', 0x00, 0x00, 0x00}) {
-		t.Fatalf("chunk 2 = %x", meta[13:22])
+	if !bytes.Equal(meta[6:15], []byte{0x02, 0x06, 0x00, 'H', 0x00, 'i', 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 2 = %x, want 020600480069000000", meta[6:15])
+	}
+	// Verify exact chunk order (0, 2, 4, 5, 6, 7, 8, 3, 9, 10, 11, 1) and empty 7/8/10.
+	var ids []byte
+	for p := 2; p < len(meta)-1; {
+		id := meta[p]
+		sz := int(binary.LittleEndian.Uint16(meta[p+1:]))
+		ids = append(ids, id)
+		if (id == 7 || id == 8 || id == 10) && !bytes.Equal(meta[p+3:p+3+sz], []byte{0x00, 0x00}) {
+			t.Fatalf("chunk %d = %x, want 0000", id, meta[p+3:p+3+sz])
+		}
+		if id == 1 && !bytes.Equal(meta[p:p+7], []byte{0x01, 0x04, 0x00, 0x04, 0x03, 0x02, 0x01}) {
+			t.Fatalf("chunk 1 = %x, want 01040004030201", meta[p:p+7])
+		}
+		p += 3 + sz
+	}
+	wantIDs := []byte{0, 2, 4, 5, 6, 7, 8, 3, 9, 10, 11, 1}
+	if !bytes.Equal(ids, wantIDs) {
+		t.Fatalf("chunk order = %v, want %v", ids, wantIDs)
 	}
 	if _, ok := parseTournamentMetaOrder(meta, binary.LittleEndian); !ok {
 		t.Fatal("LE metadata rejected by LE parser")
@@ -300,8 +314,8 @@ func TestEncodeTournamentMetadataPreservesZeroVersion(t *testing.T) {
 	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x6a}) {
 		t.Fatalf("chunk 0 = %x, want 0001006a", meta[2:6])
 	}
-	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
-		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[6:13])
+	if !bytes.Equal(meta[len(meta)-8:len(meta)-1], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[len(meta)-8:len(meta)-1])
 	}
 	tm, ok := parseTournamentMetaOrder(meta, binary.LittleEndian)
 	if !ok || tm.Revision != 0x6a || tm.Version != 0 || tm.Name != "A" {

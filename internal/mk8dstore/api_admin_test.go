@@ -109,8 +109,12 @@ func TestMK8DOfficialCupDefaultsAndLimits(t *testing.T) {
 	if !bytes.Equal(meta[2:6], []byte{0x00, 0x01, 0x00, 0x6a}) {
 		t.Fatalf("chunk 0 = %x, want 0001006a", meta[2:6])
 	}
-	if !bytes.Equal(meta[6:13], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
-		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[6:13])
+	// Chunk 1 (version) is emitted last, right before 0xff.
+	if !bytes.Equal(meta[len(meta)-8:len(meta)-1], []byte{0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) {
+		t.Fatalf("chunk 1 = %x, want 01040000000000", meta[len(meta)-8:len(meta)-1])
+	}
+	if d.CommunityID != 0 {
+		t.Fatalf("default community_id = %d, want 0", d.CommunityID)
 	}
 
 	// Team cup sets attribute[3]=2 (Team Game) and leaves attribute[4]=1 (Vehicles).
