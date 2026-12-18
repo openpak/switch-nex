@@ -25,7 +25,7 @@ import (
 //	MK8D_S3_ACCESS_KEY, MK8D_S3_SECRET_KEY
 //	MK8D_API_ADDR         read API listener (container network only)
 //	MK8D_LEADERBOARDS_ADDR, MK8D_LEADERBOARDS_KEY   core leaderboards gRPC and its internal key
-//	MK8D_CORE_ADDR, MK8D_CORE_KEY                    account core gRPC and its internal key (PID -> account links)
+//	MK8D_CORE_ADDR, MK8D_CORE_KEY                    account core gRPC and its internal key (PID -> account links and display names)
 //
 // Scores (time trials, tournaments) live in the core leaderboards service, not here; the rankings
 // contract the website reads is that service's (/t/mario-kart-8-deluxe). RANKINGS_ADDR is no longer
@@ -80,6 +80,9 @@ func configureMK8D(env *protocols.Env) {
 		Blobs:    blobs,
 		CoreDS:   env.CoreDataStore,
 		AdminKey: getenv("MK8D_TOURNAMENT_ADMIN_KEY"),
+	}
+	if st.Core != nil && st.Core.C != nil && st.Core.C.Names != nil {
+		api.Names = st.Core.C.Names
 	}
 	env.ReviewGhost = api.GhostReviewer()
 	if addr := getenv("MK8D_API_ADDR"); addr != "" {

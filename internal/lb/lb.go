@@ -41,10 +41,12 @@ type Identity interface {
 	PID(ctx context.Context, account string) (uint64, error)
 }
 
-// Client is the leaderboards gRPC client plus the identity map.
+// Client is the leaderboards gRPC client plus the identity map and optional account profile client.
 type Client struct {
-	LB pb.LeaderboardsClient
-	ID Identity
+	LB       pb.LeaderboardsClient
+	ID       Identity
+	Identity accountv1.IdentityClient
+	Names    *NameCache
 }
 
 // Dial connects both services. keys are sent as gRPC metadata x-internal-key.
@@ -53,11 +55,18 @@ func Dial(lbAddr, lbKey, coreAddr, coreKey string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := DialIdentity(coreAddr, coreKey)
+	cc, err := dial(coreAddr, coreKey)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{LB: pb.NewLeaderboardsClient(llc), ID: id}, nil
+	id := &links{c: accountv1.NewLinksClient(cc), m: map[string]cached{}}
+	ident := accountv1.NewIdentityClient(cc)
+	return &Client{
+		LB:       pb.NewLeaderboardsClient(llc),
+		ID:       id,
+		Identity: ident,
+		Names:    NewNameCache(id, ident),
+	}, nil
 }
 
 // DialIdentity connects the account core Links service for 64-bit Switch PID <-> account resolution.
@@ -159,7 +168,11 @@ func (l *links) PID(ctx context.Context, account string) (uint64, error) {
 	if perr != nil {
 		return 0, ErrNoLink
 	}
-	l.put(k, resp.GetSubjectId(), 10*time.Minute)
+	sub := subject(n)
+	l.put(k, sub, 10*time.Minute)
+	if account != "" {
+		l.put("p"+sub, strings.ToLower(account), 10*time.Minute)
+	}
 	return n, nil
 }
 
@@ -182,6 +195,22 @@ func (c *Client) MapTitle(ctx context.Context, t Title) error {
 // Account returns the account for a PID.
 func (c *Client) Account(ctx context.Context, pid uint64) (string, error) {
 	return c.ID.Account(ctx, pid)
+}
+
+// DisplayName returns the cached OpenPak display name for an account id, or "" when unavailable.
+func (c *Client) DisplayName(ctx context.Context, accountID string) (string, error) {
+	if c == nil || c.Names == nil {
+		return "", nil
+	}
+	return c.Names.DisplayName(ctx, accountID)
+}
+
+// DisplayNameByPID returns the cached OpenPak display name for a Switch PID, or "" when unavailable.
+func (c *Client) DisplayNameByPID(ctx context.Context, pid uint64) (string, error) {
+	if c == nil || c.Names == nil {
+		return "", nil
+	}
+	return c.Names.DisplayNameByPID(ctx, pid)
 }
 
 // All pages a whole board (best first), up to max entries.

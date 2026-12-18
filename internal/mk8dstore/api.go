@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openpak/switch-nex/internal/coredatastore"
+	"github.com/openpak/switch-nex/internal/lb"
 	"github.com/openpak/switch-nex/internal/smm2store"
 	"github.com/openpak/switch-nex/protocols"
 )
@@ -40,11 +41,13 @@ const (
 // PIDs are strings, errors {"error": "..."}). Container network only, never
 // published.
 type API struct {
-	cache    replayCache
-	Store    *Store
-	Blobs    *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
-	CoreDS   *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
-	AdminKey string               // MK8D_TOURNAMENT_ADMIN_KEY; empty leaves /internal/v1/tournaments/* returning 404
+	cache       replayCache
+	nameTimeout time.Duration // optional override for display-name batch timeout (defaults to 1.5s)
+	Store       *Store
+	Blobs       *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
+	CoreDS      *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
+	AdminKey    string               // MK8D_TOURNAMENT_ADMIN_KEY; empty leaves /internal/v1/tournaments/* returning 404
+	Names       lb.NameResolver      // optional OpenPak display-name resolver; defaults to Store.Core.C.Names when set
 }
 
 type page struct {
@@ -59,6 +62,7 @@ type page struct {
 type Object struct {
 	ID        uint64    `json:"id"`
 	Owner     string    `json:"owner"`
+	OwnerName string    `json:"owner_name,omitempty"`
 	Name      string    `json:"name"`
 	Size      int64     `json:"size"`
 	DataType  int       `json:"data_type"`
@@ -103,6 +107,7 @@ type course struct {
 type scoreItem struct {
 	Rank    int       `json:"rank"`
 	Player  string    `json:"player"`
+	Name    string    `json:"name,omitempty"`
 	Score   int64     `json:"score"`
 	Team    int       `json:"team"`
 	Updated time.Time `json:"updated"`
@@ -111,6 +116,7 @@ type scoreItem struct {
 type tournament struct {
 	ID            uint32      `json:"id"`
 	Owner         string      `json:"owner"`
+	OwnerName     string      `json:"owner_name,omitempty"`
 	Name          string      `json:"name"`
 	Description   string      `json:"description"`
 	Code          string      `json:"community_code"`
@@ -332,7 +338,11 @@ func (a *API) object(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.objectJSON(r.Context(), o))
+	j := a.objectJSON(r.Context(), o)
+	if names := a.resolvePIDs(r.Context(), []uint64{o.Owner}); names != nil {
+		j.OwnerName = names[o.Owner]
+	}
+	writeJSON(w, http.StatusOK, j)
 }
 
 // visible is a finished, public object.
@@ -394,7 +404,7 @@ func (a *API) objectJSON(ctx context.Context, o protocols.MK8DObject) Object {
 	if v.ms > 0 {
 		j.TimeMS = &v.ms
 		j.Time = FormatTime(v.ms)
-	} else if v.board != unassigned && a.Store.Core != nil {
+	} else if v.board != unassigned && a.Store != nil && a.Store.Core != nil {
 		if score, ok := a.Store.Core.PlayerScore(ctx, int64(v.board), o.Owner); ok {
 			j.TimeMS, j.Time = &score, FormatTime(score)
 		}
@@ -434,9 +444,16 @@ func (a *API) ghosts(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	pids := make([]uint64, 0, len(found))
+	for _, o := range found {
+		pids = append(pids, o.Owner)
+	}
+	names := a.resolvePIDs(r.Context(), pids)
 	out := make([]Object, 0, len(found))
 	for _, o := range found {
-		out = append(out, a.objectJSON(r.Context(), o))
+		j := a.objectJSON(r.Context(), o)
+		j.OwnerName = names[o.Owner]
+		out = append(out, j)
 	}
 	writeJSON(w, http.StatusOK, page{total, offset, limit, out})
 }
@@ -602,6 +619,7 @@ ORDER BY t.official DESC, t.created DESC, t.id DESC LIMIT $1 OFFSET $2`, limit, 
 	for i := range out {
 		a.fillParticipants(r.Context(), &out[i])
 	}
+	a.fillTournamentOwnerNames(r.Context(), out)
 	writeJSON(w, http.StatusOK, page{total, offset, limit, items(out)})
 }
 
@@ -642,17 +660,33 @@ func (a *API) populateTournament(ctx context.Context, t *tournament, season int6
 	}
 	t.Season = season
 	a.fillParticipants(ctx, t)
+	var pids []uint64
+	if !t.Official {
+		if pid := parsePID(t.Owner); pid != 0 {
+			pids = append(pids, pid)
+		}
+	}
 	t.Scores = []scoreItem{}
-	if a.Store == nil || a.Store.Core == nil {
-		return nil
+	if a.Store != nil && a.Store.Core != nil {
+		ss, total, err := a.Store.Core.SeasonPage(ctx, t.ID, uint32(season), offset, limit)
+		if err != nil {
+			return err
+		}
+		t.TotalScores = total
+		for _, s := range ss {
+			t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
+			if s.PID != 0 {
+				pids = append(pids, s.PID)
+			}
+		}
 	}
-	ss, total, err := a.Store.Core.SeasonPage(ctx, t.ID, uint32(season), offset, limit)
-	if err != nil {
-		return err
-	}
-	t.TotalScores = total
-	for _, s := range ss {
-		t.Scores = append(t.Scores, scoreItem{Rank: int(s.Rank), Player: strconv.FormatUint(s.PID, 10), Score: int64(s.Score), Team: int(s.TeamID), Updated: s.Updated})
+	if names := a.resolvePIDs(ctx, pids); len(names) > 0 {
+		if !t.Official {
+			t.OwnerName = names[parsePID(t.Owner)]
+		}
+		for i := range t.Scores {
+			t.Scores[i].Name = names[parsePID(t.Scores[i].Player)]
+		}
 	}
 	return nil
 }

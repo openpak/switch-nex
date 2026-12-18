@@ -59,7 +59,7 @@ remains unverified.
 | `MK8D_S3_ACCESS_KEY`, `MK8D_S3_SECRET_KEY` | MinIO credentials |
 | `MK8D_API_ADDR` | read API listener (production `:22854`) |
 | `MK8D_LEADERBOARDS_ADDR`, `MK8D_LEADERBOARDS_KEY` | core leaderboards gRPC (`127.0.0.1:20211` on the box) and `$LEADERBOARDS_INTERNAL_KEY`; required |
-| `MK8D_CORE_ADDR`, `MK8D_CORE_KEY` | account core gRPC (`127.0.0.1:20001`) and `$ACCOUNT_INTERNAL_KEY`; PID to account links; required |
+| `MK8D_CORE_ADDR`, `MK8D_CORE_KEY` | account core gRPC (`127.0.0.1:20001`) and `$ACCOUNT_INTERNAL_KEY`; PID to account links and display names; required |
 | `RANKINGS_ADDR` | no longer served for this title; the website reads the core's contract (`/t/mario-kart-8-deluxe`) |
 
 Values go through `os.ExpandEnv`, so the quadlet names `$PGPASSWORD` and the shared `.env` supplies it.
@@ -135,7 +135,7 @@ Still to verify on a console:
    server needs. Every `PreparePostObject` body is logged in hex (`mk8d: PreparePostObject ... hex=`) and the
    raw parameter is stored in `mk8d.objects.raw`, with the meta binary shown as `meta_hex`.
 6. The player's display name inside the 132-byte common data: the wiki documents no Deluxe layout, so the
-   API shows the PID and no `name`.
+   read API resolves optional display names from the account core rather than reading common data.
 7. ~~The tournament name is read from the metadata chunk format of the Wii U title (chunk 2 name, chunk 4
    description, UTF-16BE)~~ — confirmed little-endian on Switch (`0x5a5a` `ChunkData`, `uint16` LE lengths,
    `uint32` LE fields, UTF-16LE strings, `0x200`-byte cap, `0xff` terminator); big-endian is kept only as a
@@ -152,11 +152,13 @@ the same shape as the Mario Kart 8 (Wii U) API: lists are `{total, offset, limit
 | --- | --- |
 | `GET /api/v1/courses` | `{items: [{course, ranked, ghosts}]}` |
 | `GET /api/v1/courses/{n}/rankings` | `{rank, player, time_ms, time, updated, ghost?}`, fastest first |
-| `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (replay finish time) |
-| `GET /api/v1/objects/{id}` / `/body` | one ghost / its bytes as an attachment (`Cache-Control: public, max-age=3600`, 501 without a bucket) |
+| `GET /api/v1/courses/{n}/ghosts?owner=` | ghost Objects with `course`, `time_ms`, `time` (replay finish time), and optional `owner_name` (`name` remains the object's own name) |
+| `GET /api/v1/objects/{id}` / `/body` | one ghost (with optional `owner_name`; `name` remains the object's own name) / its bytes as an attachment (`Cache-Control: public, max-age=3600`, 501 without a bucket) |
 | `GET /api/v1/players/{pid}/rankings` | `{items: [{course, rank, of, time_ms, time}]}` |
-| `GET /api/v1/tournaments` | tournaments, official/newest first (`?official=true` filters to operator Weekend Cups; includes `repeat_type`, `gameset_num`, `icon_type`, `battle_time`, `red_team`, `blue_team`, `start_daytime..end_time`, `team_scores`, `current_season`) |
-| `GET /api/v1/tournaments/{id}?season=&limit=&offset=` | one tournament with a page of a season's scores (`season` defaults to current, `current_season` preserves the tournament's active season, `total_scores` is the season entry count, `limit` defaults to and caps at 100, `offset` defaults to 0) |
+| `GET /api/v1/tournaments` | tournaments, official/newest first (`?official=true` filters to operator Weekend Cups; includes `repeat_type`, `gameset_num`, `icon_type`, `battle_time`, `red_team`, `blue_team`, `start_daytime..end_time`, `team_scores`, `current_season`, and optional `owner_name` on non-official tournaments) |
+| `GET /api/v1/tournaments/{id}?season=&limit=&offset=` | one tournament (with optional `owner_name` when non-official) and a page of a season's scores (`season` defaults to current, `current_season` preserves the tournament's active season, `total_scores` is the season entry count, `limit` defaults to and caps at 100, `offset` defaults to 0; each score includes optional `name`) |
+
+Optional `name` and `owner_name` fields are resolved best-effort from the account core (`MK8D_CORE_ADDR`) via `Identity.GetAccount` (falling back to handle when `display_name` is empty), cached in memory (5-minute TTL, 60-second negative TTL for missing/empty entries, bounded to 4096 entries), with deduplication, bounded concurrency (8 workers), and a 1.5-second overall timeout per page. Lookups that fail or time out are omitted without failing the HTTP response.
 
 Behind `MK8D_TOURNAMENT_ADMIN_KEY` (`404` when unset, constant-time SHA-256 `X-Internal-Key`, `Cache-Control: no-store`):
 
