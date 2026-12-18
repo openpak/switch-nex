@@ -388,6 +388,40 @@ func (s *Scores) SeasonPage(ctx context.Context, comp, season uint32, offset, li
 	return out, int(resp.GetTotal()), nil
 }
 
+// PlayerSeasonEntry returns one player's score entry in a tournament season. A PID with no account
+// link or no score on the board returns (zero, false, nil).
+func (s *Scores) PlayerSeasonEntry(ctx context.Context, comp, season uint32, pid uint64) (protocols.CompetitionScore, bool, error) {
+	if s == nil || s.C == nil || s.C.ID == nil || s.C.LB == nil {
+		return protocols.CompetitionScore{}, false, nil
+	}
+	acct, err := s.C.ID.Account(ctx, pid)
+	if errors.Is(err, lb.ErrNoLink) {
+		return protocols.CompetitionScore{}, false, nil
+	}
+	if err != nil {
+		return protocols.CompetitionScore{}, false, err
+	}
+	resp, err := s.C.LB.ByAccounts(ctx, &pb.ByAccountsRequest{
+		Ref:      s.T.Ref(tournamentID(comp, season)),
+		Accounts: []string{acct},
+	})
+	if err != nil {
+		return protocols.CompetitionScore{}, false, err
+	}
+	if len(resp.GetEntries()) == 0 {
+		return protocols.CompetitionScore{}, false, nil
+	}
+	e := resp.GetEntries()[0]
+	return protocols.CompetitionScore{
+		Rank:     uint32(e.Position),
+		PID:      pid,
+		Score:    uint32(e.Score),
+		Updated:  time.UnixMilli(e.UpdatedUnixMs),
+		TeamID:   uint8(e.Columns["team"]),
+		Metadata: e.Info,
+	}, true, nil
+}
+
 // SeasonTeamScores sums each player's score per team (0..3) in one tournament season.
 func (s *Scores) SeasonTeamScores(ctx context.Context, comp, season uint32) ([]uint32, error) {
 	totals := make([]uint32, 4)

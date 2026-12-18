@@ -12,11 +12,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openpak/switch-nex/internal/coredatastore"
 	"github.com/openpak/switch-nex/internal/lb"
+	pb "github.com/openpak/switch-nex/internal/leaderboardspb"
 	"github.com/openpak/switch-nex/internal/smm2store"
 	"github.com/openpak/switch-nex/protocols"
 )
@@ -31,9 +33,12 @@ type S3Config = smm2store.S3Config
 func NewBlobs(cfg S3Config) *Blobs { return smm2store.NewBlobs(cfg) }
 
 const (
-	defaultLimit = 20
-	maxLimit     = 100
-	maxBody      = 8 << 20
+	defaultLimit                 = 20
+	maxLimit                     = 100
+	maxBody                      = 8 << 20
+	myScoreTimeout               = 1500 * time.Millisecond
+	playerTournamentsConcurrency = 8
+	playerTournamentsTimeout     = 2 * time.Second
 )
 
 // API is the internal read API the OpenKart site consumes: the same shape as
@@ -41,13 +46,15 @@ const (
 // PIDs are strings, errors {"error": "..."}). Container network only, never
 // published.
 type API struct {
-	cache       replayCache
-	nameTimeout time.Duration // optional override for display-name batch timeout (defaults to 1.5s)
-	Store       *Store
-	Blobs       *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
-	CoreDS      *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
-	AdminKey    string               // MK8D_TOURNAMENT_ADMIN_KEY; empty leaves /internal/v1/tournaments/* returning 404
-	Names       lb.NameResolver      // optional OpenPak display-name resolver; defaults to Store.Core.C.Names when set
+	cache                    replayCache
+	nameTimeout              time.Duration // optional override for display-name batch timeout (defaults to 1.5s)
+	myScoreTimeout           time.Duration // optional override for ?player= lookup timeout (defaults to 1.5s)
+	playerTournamentsTimeout time.Duration // optional override for player tournaments scan timeout (defaults to 2s)
+	Store                    *Store
+	Blobs                    *Blobs               // ghost bodies; nil (and no CoreDS): /body answers 501
+	CoreDS                   *coredatastore.Store // when set (SWITCH_NEX_CORE_STORAGE=datastore), ghost reads come from title-storage
+	AdminKey                 string               // MK8D_TOURNAMENT_ADMIN_KEY; empty leaves /internal/v1/tournaments/* returning 404
+	Names                    lb.NameResolver      // optional OpenPak display-name resolver; defaults to Store.Core.C.Names when set
 }
 
 type page struct {
@@ -98,6 +105,17 @@ type playerRank struct {
 	Time   string `json:"time"`
 }
 
+type playerTournament struct {
+	ID       uint32    `json:"id"`
+	Name     string    `json:"name"`
+	Official bool      `json:"official,omitempty"`
+	Season   int64     `json:"season"`
+	Rank     int       `json:"rank"`
+	Score    int64     `json:"score"`
+	Team     int       `json:"team"`
+	Updated  time.Time `json:"updated"`
+}
+
 type course struct {
 	Course int `json:"course"`
 	Ranked int `json:"ranked"`
@@ -141,6 +159,7 @@ type tournament struct {
 	TotalScores   int         `json:"total_scores,omitempty"`
 	Created       time.Time   `json:"created"`
 	Scores        []scoreItem `json:"scores,omitempty"`
+	MyScore       *scoreItem  `json:"my_score,omitempty"`
 }
 
 var errNotFound = errors.New("not found")
@@ -162,6 +181,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/objects/{id}", a.object)
 	mux.HandleFunc("GET /api/v1/objects/{id}/body", a.body)
 	mux.HandleFunc("GET /api/v1/players/{pid}/rankings", a.playerRankings)
+	mux.HandleFunc("GET /api/v1/players/{pid}/tournaments", a.playerTournaments)
 	mux.HandleFunc("GET /api/v1/tournaments", a.tournaments)
 	mux.HandleFunc("GET /api/v1/tournaments/{id}", a.tournament)
 	a.registerAdminRoutes(mux)
@@ -326,6 +346,141 @@ func (a *API) playerRankings(w http.ResponseWriter, r *http.Request) {
 		out = append(out, playerRank{Course: int(p.Course), Rank: int(p.Rank), Of: int(p.Of), TimeMS: p.Score, Time: FormatTime(p.Score)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items(out)})
+}
+
+type tournamentRef struct {
+	ID       uint32
+	Name     string
+	Official bool
+	Season   int64
+}
+
+func (a *API) playerTournaments(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUint(w, r, "pid", 64)
+	if !ok {
+		return
+	}
+	limit, offset, ok := pagingDefault(w, r, 50)
+	if !ok {
+		return
+	}
+	if a.Store == nil || a.Store.Core == nil || a.Store.Core.C == nil || a.Store.Core.C.ID == nil || a.Store.Core.C.LB == nil {
+		writeJSON(w, http.StatusOK, page{0, offset, limit, []playerTournament{}})
+		return
+	}
+	acct, err := a.Store.Core.C.ID.Account(r.Context(), pid)
+	if errors.Is(err, lb.ErrNoLink) || acct == "" && err == nil {
+		writeJSON(w, http.StatusOK, page{0, offset, limit, []playerTournament{}})
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	rows, err := a.Store.pool.Query(r.Context(), `SELECT id, name, official, season FROM mk8d.tournaments WHERE NOT deleted ORDER BY official DESC, updated DESC, id DESC LIMIT 100`)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer rows.Close()
+	var refs []tournamentRef
+	for rows.Next() {
+		var id int64
+		var ref tournamentRef
+		if err := rows.Scan(&id, &ref.Name, &ref.Official, &ref.Season); err != nil {
+			fail(w, err)
+			return
+		}
+		ref.ID = uint32(id)
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+	rows.Close()
+	matches := a.matchPlayerTournaments(r.Context(), acct, refs)
+	writeJSON(w, http.StatusOK, paginatePlayerTournaments(matches, offset, limit))
+}
+
+func (a *API) matchPlayerTournaments(ctx context.Context, acct string, refs []tournamentRef) []playerTournament {
+	if a.Store == nil || a.Store.Core == nil || a.Store.Core.C == nil || a.Store.Core.C.LB == nil || len(refs) == 0 {
+		return nil
+	}
+	timeout := a.playerTournamentsTimeout
+	if timeout <= 0 {
+		timeout = playerTournamentsTimeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	jobs := make(chan tournamentRef, len(refs))
+	queued := 0
+	for _, ref := range refs {
+		if ref.Season <= 0 {
+			continue
+		}
+		jobs <- ref
+		queued++
+	}
+	close(jobs)
+	if queued == 0 {
+		return nil
+	}
+
+	workers := min(playerTournamentsConcurrency, queued)
+	var mu sync.Mutex
+	var matches []playerTournament
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for ref := range jobs {
+				if rctx.Err() != nil {
+					return
+				}
+				resp, err := a.Store.Core.C.LB.ByAccounts(rctx, &pb.ByAccountsRequest{
+					Ref:      a.Store.Core.T.Ref(tournamentID(ref.ID, uint32(ref.Season))),
+					Accounts: []string{acct},
+				})
+				if err != nil || len(resp.GetEntries()) == 0 {
+					continue
+				}
+				e := resp.GetEntries()[0]
+				mu.Lock()
+				matches = append(matches, playerTournament{
+					ID:       ref.ID,
+					Name:     ref.Name,
+					Official: ref.Official,
+					Season:   ref.Season,
+					Rank:     int(e.Position),
+					Score:    e.Score,
+					Team:     int(e.Columns["team"]),
+					Updated:  time.UnixMilli(e.UpdatedUnixMs),
+				})
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	sort.Slice(matches, func(i, j int) bool {
+		if !matches[i].Updated.Equal(matches[j].Updated) {
+			return matches[i].Updated.After(matches[j].Updated)
+		}
+		return matches[i].ID > matches[j].ID
+	})
+	return matches
+}
+
+func paginatePlayerTournaments(matches []playerTournament, offset, limit int) page {
+	total := len(matches)
+	if offset >= total {
+		return page{total, offset, limit, []playerTournament{}}
+	}
+	end := min(offset+limit, total)
+	return page{total, offset, limit, items(matches[offset:end])}
 }
 
 func (a *API) object(w http.ResponseWriter, r *http.Request) {
@@ -641,6 +796,17 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var playerPID uint64
+	var hasPlayer bool
+	if v := r.URL.Query().Get("player"); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			badRequest(w, "player must be a number")
+			return
+		}
+		playerPID = n
+		hasPlayer = true
+	}
 	t, err := scanTournament(a.Store.pool.QueryRow(r.Context(), `SELECT `+tournamentCols+` FROM mk8d.tournaments t WHERE t.id=$1 AND NOT t.deleted`, int64(id)))
 	if err != nil {
 		fail(w, err)
@@ -650,7 +816,45 @@ func (a *API) tournament(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if hasPlayer {
+		a.fillTournamentMyScore(r.Context(), &t, playerPID)
+	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+func (a *API) fillTournamentMyScore(ctx context.Context, t *tournament, pid uint64) {
+	pidStr := strconv.FormatUint(pid, 10)
+	for i := range t.Scores {
+		if t.Scores[i].Player == pidStr {
+			cp := t.Scores[i]
+			t.MyScore = &cp
+			return
+		}
+	}
+	if a.Store == nil || a.Store.Core == nil || t.Season <= 0 {
+		return
+	}
+	timeout := a.myScoreTimeout
+	if timeout <= 0 {
+		timeout = myScoreTimeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	sc, ok, err := a.Store.Core.PlayerSeasonEntry(rctx, t.ID, uint32(t.Season), pid)
+	if err != nil || !ok {
+		return
+	}
+	item := scoreItem{
+		Rank:    int(sc.Rank),
+		Player:  pidStr,
+		Score:   int64(sc.Score),
+		Team:    int(sc.TeamID),
+		Updated: sc.Updated,
+	}
+	if names := a.resolvePIDs(ctx, []uint64{pid}); len(names) > 0 {
+		item.Name = names[pid]
+	}
+	t.MyScore = &item
 }
 
 func (a *API) populateTournament(ctx context.Context, t *tournament, season int64, offset, limit int) error {
