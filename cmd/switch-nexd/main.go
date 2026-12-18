@@ -531,6 +531,10 @@ var titles = []title{
 		e.JoinRecapParticipate = true
 		e.JoinEchoSession = true
 		e.Ranking = true
+		// Isolate GameMode (Race/Battle/Tournament) and Attribs[0] (tournament ID)
+		// so tournament queues (gameMode=5) never land in Worldwide/Battle rooms
+		// or other tournaments (openpak/prds#587).
+		e.MatchModeAttribute = true
 	}},
 	{"super-mario-bros-35", 22160, "", func(e *protocols.Env) {
 		e.Pia = protocols.LegacyPia()
