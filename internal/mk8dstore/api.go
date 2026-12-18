@@ -525,6 +525,13 @@ func scanTournament(row pgx.Row) (tournament, error) {
 	return t, nil
 }
 
+// isTeam reports whether the tournament uses teams (attribute[3] == 2 on MK8D)
+// or defines explicit team labels. Solo cups leave all players in team 0, so
+// callers must not attach team_scores for them.
+func (t *tournament) isTeam() bool {
+	return (len(t.Attributes) > 3 && t.Attributes[3] == 2) || t.RedTeam != "" || t.BlueTeam != ""
+}
+
 // fillParticipants counts the players on the tournament's current season and computes team totals.
 func (a *API) fillParticipants(ctx context.Context, t *tournament) {
 	if a.Store.Core == nil {
@@ -532,6 +539,9 @@ func (a *API) fillParticipants(ctx context.Context, t *tournament) {
 	}
 	if n, err := a.Store.Core.Participants(ctx, t.ID, uint32(t.Season)); err == nil {
 		t.Participants = int64(n)
+	}
+	if !t.isTeam() {
+		return
 	}
 	if ts, err := a.Store.Core.SeasonTeamScores(ctx, t.ID, uint32(t.Season)); err == nil {
 		for _, v := range ts {
