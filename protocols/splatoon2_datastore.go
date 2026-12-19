@@ -20,6 +20,7 @@
 package protocols
 
 import (
+	"encoding/binary"
 	"log"
 	"slices"
 
@@ -30,11 +31,30 @@ import (
 )
 
 const (
-	s2PlayLogDataType = uint16(0x7001)
-	s2PlayLogTag      = "s2_playlog"
-	s2CoconutMaxItems = 32
-	s2PlayLogMaxSize  = 256 << 10 // 256 KiB cap for PreparePostPlayLog
+	s2PlayLogDataType     = uint16(0x7001)
+	s2PlayLogTag          = "s2_playlog"
+	s2CoconutMaxItems     = 32
+	s2PlayLogMaxSize      = 256 << 10 // 256 KiB cap for PreparePostPlayLog
+	s2CoconutMetaMinBytes = 0x1B8     // 440B header before compressed 320x120 drawing
+	s2CoconutHeaderSize   = 0x1A0     // expected uint64 headerSize at +0x08 (main.bin 0x388388)
 )
+
+// isValidS2CoconutMeta validates the CoconutMetaInfo.MetaBinary layout expected
+// by Splatoon 2 v5.5.2 CoconutMgr (main.bin 0x388378..0x3883b4). Returning an
+// entry with an empty MetaBinary causes an immediate NULL-pointer dereference
+// in the game client right before Inkopolis News.
+func isValidS2CoconutMeta(meta []byte) bool {
+	if len(meta) < s2CoconutMetaMinBytes {
+		return false
+	}
+	totalSize := binary.LittleEndian.Uint64(meta[0:8])
+	headerSize := binary.LittleEndian.Uint64(meta[8:16])
+	drawingLen := binary.LittleEndian.Uint64(meta[0x1B0:0x1B8])
+	if totalSize != uint64(len(meta)) || headerSize != s2CoconutHeaderSize {
+		return false
+	}
+	return drawingLen <= uint64(len(meta)-s2CoconutMetaMinBytes)
+}
 
 func splatoon2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]byte, bool) {
 	if msg.MethodID < 0x2F || msg.MethodID > 0x45 {
@@ -116,6 +136,9 @@ func s2GetCoconutObjects(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
 	n := 0
 	for _, mi := range metas {
 		if mi.DataType == s2PlayLogDataType || slices.Contains(mi.Tags, s2PlayLogTag) {
+			continue
+		}
+		if !isValidS2CoconutMeta(mi.MetaBinary) {
 			continue
 		}
 		getInfo, gde := ds.PrepareGet(pid, coredatastore.PrepareGetParam{DataID: mi.DataID})

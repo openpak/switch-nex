@@ -2,6 +2,7 @@
 package protocols
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/openpak/switch-nex/prudplite"
@@ -125,8 +126,13 @@ func TestSplatoon2CoconutAndPlayLogCoreBacked(t *testing.T) {
 	env.DataStore = DSEmptySuccess
 	env.CoreDataStore = store
 
-	// 1. Player 7 posts an Inkopolis Square drawing via standard 0x18 PreparePostObject + 0x1A CompletePostObject.
-	metaBin := []byte{0xDE, 0xAD, 0xBE, 0xEF}
+	// 1. Player 7 posts a valid Inkopolis Square Coconut drawing (with valid 0x1B8+ MetaBinary)
+	// AND a non-Coconut object with empty MetaBinary (which must be filtered out because Splatoon 2's
+	// CoconutMgr dereferences MetaBinary.data() unconditionally and crashes on empty MetaBinary).
+	metaBin := make([]byte, s2CoconutMetaMinBytes+16)
+	binary.LittleEndian.PutUint64(metaBin[0:8], uint64(len(metaBin)))
+	binary.LittleEndian.PutUint64(metaBin[8:16], s2CoconutHeaderSize)
+	binary.LittleEndian.PutUint64(metaBin[0x1B0:0x1B8], 16)
 	postBody := dsCall(t, env, 7, 0x18, buildPreparePost("plaza-drawing", 1, 16, 0xFFFF, metaBin))
 	_, pi, err := rmc.NewReader(postBody).Struct()
 	if err != nil {
@@ -139,6 +145,17 @@ func TestSplatoon2CoconutAndPlayLogCoreBacked(t *testing.T) {
 	comp := rmc.NewWriter()
 	comp.StructOf(0, func(w *rmc.Writer) { w.U64(drawingID); w.Bool(true) })
 	dsCall(t, env, 7, 0x1A, comp.Bytes())
+
+	// Non-Coconut object with empty MetaBinary (matches prod objects id=49/94 that crashed Inkopolis News).
+	emptyMetaPost := dsCall(t, env, 7, 0x18, buildPreparePost("", 0, 452, 0xFFFF, nil))
+	_, epi, err := rmc.NewReader(emptyMetaPost).Struct()
+	if err != nil {
+		t.Fatalf("0x18 empty-meta struct: %v", err)
+	}
+	emptyID, _ := epi.U64()
+	compEmpty := rmc.NewWriter()
+	compEmpty.StructOf(0, func(w *rmc.Writer) { w.U64(emptyID); w.Bool(true) })
+	dsCall(t, env, 7, 0x1A, compEmpty.Bytes())
 
 	// 2. Player 7 posts a PlayLog via 0x42 PreparePostPlayLog + 0x1A CompletePostObject.
 	plBody := dsCall(t, env, 7, 0x42, []byte{0, 0, 0, 0, 0})

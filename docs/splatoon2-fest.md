@@ -24,7 +24,7 @@ All Ranking state (Splatfest votes/scores, League Battle teams, X Power leaderbo
 
 Standard DataStore methods (`0x01..0x2E`) are served by `CoreDataStore` (`title-storage`). Custom Splatoon 2 methods (`0x2F..0x45`, `protocols/splatoon2_datastore.go`):
 
-- `0x31` `GetCoconutObjects` (`CoconutGetParam` -> `(list<CoconutGetInfo>, list<qResult>)`): serves Inkopolis Square player drawings backed by `CoreDataStore`, excluding PlayLog objects.
+- `0x31` `GetCoconutObjects` (`CoconutGetParam` -> `(list<CoconutGetInfo>, list<qResult>)`): serves Inkopolis Square player drawings backed by `CoreDataStore`, excluding PlayLog objects and filtering out entries without a valid `0x1B8+` Coconut `MetaBinary` header (`totalSize == len`, `headerSize == 0x1A0`, `drawingLen <= len - 0x1B8`) because Splatoon 2's `CoconutMgr` dereferences `MetaBinary.data()` unconditionally and crashes on empty metadata.
 - `0x32` Coconut post action (`Struct{dataId u64, str1 String, str2 String}` -> empty).
 - `0x37` `GetAnemoOrder` (empty -> `Struct(0){int32 gearKind, int32 gearId, int32 mainSkill, int32 price}`): returns pending Annie's Gear Shop / OpenPak Rewards gear order for Murch (`-1,-1,-1,-1` when none).
 - `0x38` `CompleteAnemoOrder` (`Struct(0){int32, int32, int32, int32}` -> empty): called by Murch after pickup; clears the pending order and emits `splatoon2_anemo_pickups` to Rewards.
