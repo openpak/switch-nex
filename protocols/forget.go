@@ -43,9 +43,24 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 	for _, t := range e.festivals.fests {
 		for _, p := range pids {
 			delete(t.votes, p)
+			delete(t.scoreTeams, p)
+			delete(t.matches, p)
 		}
 	}
 	e.festivals.mu.Unlock()
+
+	e.s2Ranking.mu.Lock()
+	for _, board := range e.s2Ranking.xpowers {
+		for _, p := range pids {
+			delete(board, p)
+		}
+	}
+	for _, rights := range e.s2Ranking.eventRights {
+		for _, p := range pids {
+			delete(rights, p)
+		}
+	}
+	e.s2Ranking.mu.Unlock()
 
 	e.armsFests.mu.Lock()
 	for _, t := range e.armsFests.tallies {

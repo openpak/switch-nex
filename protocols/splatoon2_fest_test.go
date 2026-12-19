@@ -33,9 +33,12 @@ func TestSplatoon2Festival(t *testing.T) {
 	call(methodRankingS2UploadFestivalScore, score.Bytes())
 	body := env.festivals.festivalResult(9)
 	r := rmc.NewReader(body)
-	_, in, err := r.Struct()
+	ver, in, err := r.Struct()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ver != 1 {
+		t.Fatalf("FestivalResult version = %d, want 1", ver)
 	}
 	id, _ := in.U32()
 	n, _ := in.U32()
@@ -49,11 +52,15 @@ func TestSplatoon2Festival(t *testing.T) {
 	for i := range sc {
 		sc[i], _ = in.U32()
 	}
-	if id != 9 || n != 1 || np != 3 || parts != [3]uint32{0, 1, 0} || sc != [3]uint32{0, 500, 0} || in.Remaining() != 8 {
-		t.Fatalf("result id=%d n=%d parts=%v scores=%v rest=%d", id, n, parts, sc, in.Remaining())
+	_, _ = in.U64() // updatedTime
+	_, _ = in.U8()  // v1 flag
+	n64, _ := in.ListHeader()
+	var sc64 [3]uint64
+	for i := range sc64 {
+		sc64[i], _ = in.U64()
 	}
-	if _, ok := call(0x19, nil); ok {
-		t.Fatal("GetEventMatchResult must stay unhandled")
+	if id != 9 || n != 1 || np != 3 || parts != [3]uint32{0, 1, 0} || sc != [3]uint32{0, 500, 0} || n64 != 3 || sc64 != [3]uint64{0, 500, 0} || in.Remaining() != 0 {
+		t.Fatalf("result id=%d n=%d parts=%v scores=%v scores64=%v rest=%d", id, n, parts, sc, sc64, in.Remaining())
 	}
 
 	// FestivalViews sorts newest first, tracks leader, and clears leader on ties.

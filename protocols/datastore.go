@@ -34,6 +34,11 @@ func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 			return body
 		}
 	}
+	if env.Name == "splatoon-2" {
+		if body, ok := splatoon2DataStore(env, c, msg); ok {
+			return body
+		}
+	}
 	if env.CoreDataStore != nil {
 		if env.DataStore == DSSMM2 {
 			if body, ok := smm2DataStore(env, c, msg); ok {

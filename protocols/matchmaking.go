@@ -58,6 +58,13 @@ func NewMatchmakingStore() *MatchmakingStore {
 	return &MatchmakingStore{byGID: map[uint32]*gathering{}, next: uint32(time.Now().Unix()) % (1 << 20)}
 }
 
+func (m *MatchmakingStore) allocGID() uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.next++
+	return m.next
+}
+
 func (m *MatchmakingStore) create(sess *Session) uint32 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -248,6 +255,17 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
 		return success(msg, playingSessionList(env, pids))
+
+	case 0x11: // CreatePersistentGathering -> u32 gid
+		w := rmc.NewWriter()
+		w.U32(env.Match.allocGID())
+		return success(msg, w.Bytes())
+
+	case 0x12, 0x13: // UpdatePersistentGathering / DeletePersistentGathering -> empty
+		return success(msg, nil)
+
+	case 0x14, 0x15, 0x16: // BrowsePersistentGathering / FindPersistentGatheringById / ByOwner -> list<PersistentGathering>
+		return emptyList(msg)
 
 	case 0x1E: // JoinMatchmakeSessionEx(gid, string, bool, u16, list<URL>)
 		return joinByGID(env, c, msg, r)
@@ -446,6 +464,9 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	case 0x36:
 		if env.mk8dReady() {
 			return createTournamentMK8D(env, c, msg)
+		}
+		if env.Name == "splatoon-2" {
+			return emptyList(msg)
 		}
 		return notImplemented(env, msg)
 

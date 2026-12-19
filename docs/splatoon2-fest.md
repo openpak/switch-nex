@@ -1,37 +1,42 @@
-# Splatoon 2 Splatfest on Ranking (0x70)
+# Splatoon 2 Ranking (0x70) and Custom DataStore (0x73)
 
-Source of the layouts: the public NintendoClients wiki page
-[Ranking Protocol (Splatoon 2)](https://github.com/kinnay/NintendoClients/wiki/Ranking-Protocol-(Splatoon-2))
-(mirrored at nintendo-wiki.pretendo.network). Nothing here is from a capture.
+Wire layouts verified directly against Splatoon 2 v5.5.2 (`0100F8F0000A2000`, `RankingProtocolClient` and `DataStoreProtocolClient`).
+
+## Ranking (0x70)
 
 | Method | Name | Request | Response | Status |
 | --- | --- | --- | --- | --- |
-| 0x12 (18) | GetFestivalResult | festivalId u32 | FestivalResult | implemented |
-| 0x13 (19) | UploadFestivalVote | struct{festivalId u32, themeId u8} | none | implemented |
-| 0x14 (20) | UploadFestivalScore | struct{uniqueId u64, region u8, festivalId u32, teamId u8, score u32, battleGatheringId u32, battleResult u32, applicationBuffer qBuffer} | none | implemented |
-| 0x15 (21) | DeleteFestival | festivalId u32 | none | implemented |
-| 0x19 (25) | GetEventMatchResult | not public | not public | **gap**, NotImplemented |
-| 0x18 / 0x1A | UploadEventMatchResult / AcquireEventMatchRight | not public | not public | gap |
-| 0x10 / 0x11 | UploadLeaguePoint / GetLeagueResult | public, not done | | still answered with the generic 0x10/0x11 handlers; out of scope |
-| 0x16, 0x17 | UploadXPower / GetXPowerRanking | not public | | gap |
+| 0x10 (16) | UploadLeaguePoint | `LeaguePointUploadParam` (`tagId u64`, `leagueType u8`, `leagueId String`, `point u32`, `map<u64, LeagueMember>`, `applicationBuffer qBuffer`) | none | implemented (`splatoon2_ranking.go`) |
+| 0x11 (17) | GetLeagueResult | `leagueId String`, `tagId u64` | `LeagueResult` (`LeaguePointRecord`, `rank u32`, `total u32`, `bestPoint u32`) | implemented (`splatoon2_ranking.go`) |
+| 0x12 (18) | GetFestivalResult | `festivalId u32` | `FestivalResult` (revision 1: v0 fields + `u8` + `list<u64>` 64-bit team scores) | implemented (`splatoon2_fest.go`) |
+| 0x13 (19) | UploadFestivalVote | `struct{festivalId u32, themeId u8}` | none | implemented (`splatoon2_fest.go`) |
+| 0x14 (20) | UploadFestivalScore | `FestivalUploadScoreParam` (v0 + v1 `clout u32`, `mode u8`) | none | implemented (`splatoon2_fest.go`) |
+| 0x15 (21) | DeleteFestival | `festivalId u32` | none | implemented (`splatoon2_fest.go`) |
+| 0x16 (22) | UploadXPower | `XPowerUploadParam` (`seasonId String`, `name String`, `rule u8`, `xPower u32`, `weaponId u32`, `param2 u32`, `applicationBuffer qBuffer`) | `XPowerRankData` | implemented (`splatoon2_ranking.go`) |
+| 0x17 (23) | GetXPowerRanking | `list<XPowerRankingParam>` (`seasonId String`, `rule u8`, `offset u32`, `length u32`) | `list<XPowerRanking>` | implemented (`splatoon2_ranking.go`) |
+| 0x18 (24) | UploadEventMatchResult | `EventMatchResult` (`eventId u32`, `flag u8`, `list<EventMatchEntry>`, `timestamp DateTime`, `label String`) | none | implemented (`splatoon2_ranking.go`) |
+| 0x19 (25) | GetEventMatchResult | `eventId u32` | `list<EventMatchResult>` | implemented (`splatoon2_ranking.go`) |
+| 0x1A (26) | AcquireEventMatchRight | `EventMatchRightParam` (`eventId u32`, `flag u8`, `pids list<u64>`) | none | implemented (`splatoon2_ranking.go`) |
 
-Note the task brief called 0x70.19 "festival rank": the public page names it **UploadFestivalVote**
-(a write with no response). The earlier Wii U stub answered an empty list for it; here it records the
-vote and answers an empty success.
+All Ranking state (Splatfest votes/scores, League Battle teams, X Power leaderboards, and Event Match results) is persisted through `scorestore` blobs (`persist.go`) and survives restarts.
 
-FestivalResult is written as structure revision 0 (festivalId, numParticipants, teamParticipants
-list<u32>, teamScores list<u32>, updatedTime DateTime). Revision 1 of the structure adds a u8 and makes
-the scores u64; clients read by the header version, so revision 0 is a valid answer. Three team slots
-are always written (a two-team fest leaves the third at zero). Votes are one per player (last wins);
-scores add up. State is in memory (`protocols/splatoon2_fest.go`), reset on restart, capped at 64 fests.
+## Custom DataStore (0x73)
 
-All of this is gated on the title name `splatoon-2`: the same method ids mean other things on other
-titles (0x12 GetCompetitionInfo, 0x13 SubmitTime).
+Standard DataStore methods (`0x01..0x2E`) are served by `CoreDataStore` (`title-storage`). Custom Splatoon 2 methods (`0x2F..0x45`, `protocols/splatoon2_datastore.go`):
 
-## Read-only HTTP tally (`GET /api/v1/fests.json`)
+- `0x31` `GetCoconutObjects` (`CoconutGetParam` -> `(list<CoconutGetInfo>, list<qResult>)`): serves Inkopolis Square player drawings backed by `CoreDataStore`, excluding PlayLog objects.
+- `0x32` Coconut post action (`Struct{dataId u64, str1 String, str2 String}` -> empty).
+- `0x37` `GetOnlinePlayPenalty` (empty -> `Struct(0){u32, u32, u32, u32}`).
+- `0x42` `PreparePostPlayLog` (-> `DataStoreReqPostInfo` backed by `CoreDataStore`, tagged `s2_playlog`).
+- `0x43` `PrepareGetPlayLog` (`PlayLogPrepareGetParam` -> `DataStoreReqGetInfo`).
+- `0x2F`, `0x30`, `0x33..0x36`, `0x38..0x41`, `0x44`, `0x45`: battle, Salmon Run, and telemetry uploads (empty success).
 
-When running as `splatoon-2`, the health listener (`:22322`) also serves a read-only JSON
-view of all recorded Splatfest tallies for Pakka and companion dashboards:
+## Read-only HTTP tallies (`:22322`)
+
+When running as `splatoon-2`, the health listener (`:22322`) serves:
+- `GET /api/v1/fests.json` — recorded Splatfest tallies and leader for Pakka and companion dashboards
+- `GET /api/v1/league.json` — recorded League Battle Pair/Team leaderboards (also rendered by `nx-baas` on `app.splatoon2.nintendo.net/in_app/league_match_ranking/`)
+- `GET /api/v1/xpower.json` — recorded X Rank leaderboards per season and rule
 
 ```json
 {"game":"s2","fests":[{"id":9,"participants":1,"team_participants":[0,1,0],"team_scores":[0,500,0],"leader":1}]}
@@ -55,18 +60,3 @@ X-Internal-Key: <NX_INTERNAL_KEY>
 ```
 
 Answers `Cache-Control: no-store`, `503` when `NX_INTERNAL_KEY` is unset, `401` on bad/missing key, and `400` on invalid festival id.
-
-## What a capture must show (the gaps)
-
-1. 0x19 GetEventMatchResult: request body (expect an event id and maybe a tag/region) and what the
-   game does with an empty list vs NotImplemented. Capture the call from the event-match (Squad
-   Battle / "Splatfest Tricolor"?) screen: bytes of the request and, from Nintendo's reply if ever
-   available, the response. Without a reply a decoded client-side parse (Ghidra) is the only source.
-2. Whether the Switch build wants FestivalResult revision 1 (unnamed u8, u64 scores), and what the u8 is.
-3. How many teams a fest carries (two, or three for Tricolor), which fixes the list length and the
-   valid `themeId`/`teamId` range (currently 0..2).
-4. Whether `numParticipants` is the sum of team participants (assumed) and whether `teamScores` is
-   points or a battle count.
-5. Whether the festival id in these calls equals `FestivalId` in `fesdata/Festival.byaml`.
-6. Which of 0x12/0x13/0x14 the lobby calls at fest start, and whether a missing GetFestivalResult
-   blocks the fest screen.

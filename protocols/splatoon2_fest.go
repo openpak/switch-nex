@@ -125,16 +125,18 @@ func (s *festivalStore) tally(id uint32, create bool) *festTally {
 func (s *festivalStore) festivalResult(id uint32) []byte {
 	s.mu.Lock()
 	var parts [fest2Teams]uint32
-	var scores [fest2Teams]uint32
+	var scores32 [fest2Teams]uint32
+	var scores64 [fest2Teams]uint64
 	if t := s.tally(id, false); t != nil {
 		for _, team := range t.votes {
 			parts[team]++
 		}
 		for i, v := range t.scores {
+			scores64[i] = v
 			if v > 0xffffffff {
 				v = 0xffffffff
 			}
-			scores[i] = uint32(v)
+			scores32[i] = uint32(v)
 		}
 	}
 	s.mu.Unlock()
@@ -143,7 +145,7 @@ func (s *festivalStore) festivalResult(id uint32) []byte {
 		total += p
 	}
 	w := rmc.NewWriter()
-	w.StructOf(0, func(w *rmc.Writer) {
+	w.StructOf(1, func(w *rmc.Writer) {
 		w.U32(id)
 		w.U32(total)
 		w.List(fest2Teams)
@@ -151,10 +153,15 @@ func (s *festivalStore) festivalResult(id uint32) []byte {
 			w.U32(p)
 		}
 		w.List(fest2Teams)
-		for _, v := range scores {
+		for _, v := range scores32 {
 			w.U32(v)
 		}
 		w.U64(nowDateTime())
+		w.U8(0)
+		w.List(fest2Teams)
+		for _, v := range scores64 {
+			w.U64(v)
+		}
 	})
 	return w.Bytes()
 }
@@ -192,7 +199,7 @@ func rankingSplatoon2(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (r
 		return success(msg, nil), true
 
 	case methodRankingS2UploadFestivalScore:
-		_, in, err := r.Struct()
+		ver, in, err := r.Struct()
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
@@ -203,6 +210,21 @@ func rankingSplatoon2(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (r
 		score, e4 := in.U32()
 		if e0 != nil || e1 != nil || e2 != nil || e3 != nil || e4 != nil || team >= fest2Teams {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if ver >= 1 {
+			// v4.0+ sends battleGatheringId, battleResult, applicationBuffer, then clout u32 and mode u8.
+			if _, err := in.U32(); err == nil {
+				if _, err := in.U32(); err == nil {
+					if _, err := in.QBuffer(); err == nil && in.Remaining() >= 5 {
+						if clout, err := in.U32(); err == nil {
+							_, _ = in.U8()
+							if score == 0 && clout > 0 {
+								score = clout
+							}
+						}
+					}
+				}
+			}
 		}
 		var sums [fest2Teams]uint64
 		var matchNum uint64
@@ -268,5 +290,5 @@ func rankingSplatoon2(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (r
 		env.deleteBlob(nsFestSum, fmt.Sprint(id))
 		return success(msg, nil), true
 	}
-	return nil, false
+	return rankingSplatoon2Extra(env, c, msg)
 }

@@ -656,14 +656,9 @@ var titles = []title{
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
-		// This title takes an empty body for every DataStore method, GetMeta
-		// included — not the NotFound the others want.
 		e.DataStore = protocols.DSEmptySuccess
-		// Not console-measured for this title: applied from the pattern that held
-		// on every Switch NEX title actually tested on 2026-09-25 (Risk of Rain,
-		// Risk of Rain Returns, Streets of Rage 4). Nothing here was ever measured
-		// working WITHOUT them -- this title has simply never been on a console.
-		// FinalizeParams stays off (it breaks ACNH).
+		e.FindByParticipant = true
+		e.MatchModeAttribute = true
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
@@ -1614,6 +1609,8 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	mux.HandleFunc("GET /internal/network", s.networkStats)
 	if s.env.Name == "splatoon-2" {
 		mux.HandleFunc("GET /api/v1/fests.json", s.splatoon2Fests)
+		mux.HandleFunc("GET /api/v1/league.json", s.splatoon2League)
+		mux.HandleFunc("GET /api/v1/xpower.json", s.splatoon2XPower)
 		mux.HandleFunc("GET /internal/v1/fests/{id}/participants", s.splatoon2FestParticipants)
 	}
 	if s.env.Name == "arms" {
@@ -1634,6 +1631,18 @@ func (s *service) splatoon2Fests(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=30")
 	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "fests": s.env.FestivalViews()})
+}
+
+func (s *service) splatoon2League(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "leagues": s.env.LeagueViews()})
+}
+
+func (s *service) splatoon2XPower(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "xpowers": s.env.XPowerViews()})
 }
 
 // handleAuthRMC answers the auth-connection RMCs: TicketGranting 0x0A methods

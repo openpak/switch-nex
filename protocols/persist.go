@@ -28,6 +28,9 @@ const (
 	nsArmsFestSum    = "arms_fest_sum"    // key "<id>" -> JSON [3]ArmsSlotSummary
 	nsArmsFestPlayer = "arms_fest_player" // key "<id>/<pid>" -> JSON armsPlayerStat
 	nsT99EventPlayer = "t99_event_player" // key "<eventID>/<pid>" -> JSON t99PlayerStat
+	nsS2League       = "s2_league"        // key "<leagueId>/<tagHex>" -> JSON s2LeagueRecord
+	nsS2XPower       = "s2_xpower"        // key "<seasonId>/<rule>/<pidHex>" -> JSON s2XPowerEntry
+	nsS2Event        = "s2_event"         // key "<eventId>" -> JSON []s2EventResult
 )
 
 func (e *Env) putBlob(ns, k string, v []byte) {
@@ -250,6 +253,40 @@ func (e *Env) hydrate() {
 				e.t99Events.mu.Unlock()
 				n++
 			}
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2League); err == nil {
+			e.s2Ranking.mu.Lock()
+			for _, v := range m {
+				var rec s2LeagueRecord
+				if json.Unmarshal(v, &rec) == nil && rec.LeagueID != "" {
+					e.s2Ranking.loadLeagueLocked(rec)
+					n++
+				}
+			}
+			e.s2Ranking.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2XPower); err == nil {
+			e.s2Ranking.mu.Lock()
+			for _, v := range m {
+				var en s2XPowerEntry
+				if json.Unmarshal(v, &en) == nil && en.SeasonID != "" {
+					e.s2Ranking.loadXPowerLocked(en)
+					n++
+				}
+			}
+			e.s2Ranking.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2Event); err == nil {
+			e.s2Ranking.mu.Lock()
+			for k, v := range m {
+				evID, err1 := strconv.ParseUint(k, 10, 32)
+				var res []s2EventResult
+				if err1 == nil && json.Unmarshal(v, &res) == nil {
+					e.s2Ranking.loadEventLocked(uint32(evID), res)
+					n++
+				}
+			}
+			e.s2Ranking.mu.Unlock()
 		}
 		if n > 0 {
 			log.Printf("[%s] persist: restored %d records", e.Name, n)

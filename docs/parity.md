@@ -65,7 +65,7 @@ Per-title matchmaking rules measured on the measured server implementation and i
 | Luigi's Mansion 3 (22190) | MM, MMX, MME, NAT, UT, Ranking, presence 0x79; legacy Pia | **implemented**: 0x79 stub |
 | Mario Strikers: Battle League (22300) | MM, MMX, MME, NAT, UT, Ranking, DS, plus a bring-up shape table on 0x6E/0x73/0x78/0x79/0x7A; Pia 5.19 | **implemented** incl. the bring-up table (`protocols/strikers.go`) |
 | Minecraft (22310) | MM, MMX, MME, NAT, UT, Ranking | **implemented**; SNI `g28c77600-lp1.s.n.srv.nintendo.net` (from the emulator's own DNS redirect log, 2026-09-18 — recorded nowhere else public; the prior implementation's console agent uses a `g2*` hosts wildcard instead) |
-| Splatoon 2 (22320) | MM (+0x3C), MMX, MME, NAT, UT (+2/5), Ranking, DS (**empty success for every method, GetMeta included**); legacy Pia | **implemented** |
+| Splatoon 2 (22320) | MM (+0x3C, +0x11..0x16/0x36, `FindByParticipant`, `MatchModeAttribute`), MMX, MME, NAT, UT (+2/5/9/10), Ranking (full 0x10..0x1A: League, Splatfest v1, X Power, Event Match), DS (core 0x01..0x2E + custom 0x2F..0x45 Coconut/PlayLog); legacy Pia | **implemented** |
 | Super Mario Maker 2 (22330) | MM, MMX, MME, NAT, UT, Ranking, DS + title methods | **implemented**: GetUsers answers (empty UserInfo list, per-PID NotFound) — see deviation 1 |
 | Super Mario Odyssey (22340) | SC, UT, Ranking, DS — no matchmaking at all; balloon methods 0x73.0x2F-0x35 NotImplemented; `prudps` | **implemented** incl. balloon NotImplemented stance |
 | Super Smash Bros. Ultimate (22350) | MM, MMX, MME, NAT, UT, Ranking, DS (empty-list stub); arena codes 0x37/0x38; the 0x3A pre-match probe; Pia 5.19 | **implemented** |

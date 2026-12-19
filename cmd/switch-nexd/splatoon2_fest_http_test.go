@@ -87,4 +87,18 @@ func TestSplatoon2FestsEndpoint(t *testing.T) {
 	if rec2.Code != http.StatusNotFound {
 		t.Fatalf("non-splatoon-2 fests: want 404, got %d", rec2.Code)
 	}
+
+	// League & X Power read-only HTTP views.
+	for _, ep := range []string{"/api/v1/league.json", "/api/v1/xpower.json"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("splatoon-2 %s: status %d", ep, rec.Code)
+		}
+		recOther := httptest.NewRecorder()
+		other.healthMux(nil).ServeHTTP(recOther, httptest.NewRequest("GET", ep, nil))
+		if recOther.Code != http.StatusNotFound {
+			t.Fatalf("non-splatoon-2 %s: want 404, got %d", ep, recOther.Code)
+		}
+	}
 }
