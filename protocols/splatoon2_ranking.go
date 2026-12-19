@@ -107,12 +107,13 @@ type s2RankingStore struct {
 
 // LeagueTeamView is the read-only JSON summary of one League Battle team entry.
 type LeagueTeamView struct {
-	TagID      uint64 `json:"tag_id"`
-	LeagueType uint8  `json:"league_type"`
-	Rank       uint32 `json:"rank"`
-	Point      uint32 `json:"point"`
-	BestPoint  uint32 `json:"best_point"`
-	Members    int    `json:"members"`
+	TagID      uint64   `json:"tag_id"`
+	LeagueType uint8    `json:"league_type"`
+	Rank       uint32   `json:"rank"`
+	Point      uint32   `json:"point"`
+	BestPoint  uint32   `json:"best_point"`
+	Members    int      `json:"members"`
+	Players    []string `json:"players,omitempty"`
 }
 
 // LeagueBoardView is the read-only JSON summary of one League Battle rotation.
@@ -195,7 +196,8 @@ func (s *s2RankingStore) loadEventLocked(eventID uint32, res []s2EventResult) {
 }
 
 // LeagueViews returns recorded Splatoon 2 League Battle leaderboards, newest league ID first.
-func (e *Env) LeagueViews() []LeagueBoardView {
+// When resolveName is non-nil, resolved player display names are attached per team.
+func (e *Env) LeagueViews(resolveName func(uint64) string) []LeagueBoardView {
 	e.hydrate()
 	st := &e.s2Ranking
 	st.mu.Lock()
@@ -210,6 +212,19 @@ func (e *Env) LeagueViews() []LeagueBoardView {
 		ranked := sortedLeagueRecords(st.leagues[id])
 		teams := make([]LeagueTeamView, 0, len(ranked))
 		for i, r := range ranked {
+			var players []string
+			if resolveName != nil && len(r.Members) > 0 {
+				seen := map[uint64]bool{}
+				for _, m := range r.Members {
+					if m.PID == 0 || seen[m.PID] {
+						continue
+					}
+					seen[m.PID] = true
+					if name := resolveName(m.PID); name != "" {
+						players = append(players, name)
+					}
+				}
+			}
 			teams = append(teams, LeagueTeamView{
 				TagID:      r.TagID,
 				LeagueType: r.LeagueType,
@@ -217,6 +232,7 @@ func (e *Env) LeagueViews() []LeagueBoardView {
 				Point:      r.Point,
 				BestPoint:  r.BestPoint,
 				Members:    len(r.Members),
+				Players:    players,
 			})
 		}
 		out = append(out, LeagueBoardView{LeagueID: id, Teams: teams})
@@ -427,9 +443,24 @@ func rankingSplatoon2Extra(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 		st.loadLeagueLocked(rec)
 		st.mu.Unlock()
 		env.keepS2League(rec)
-		if env.Scores != nil && c != nil && c.PID != 0 {
+		if env.Scores != nil {
 			ctx, cancel := scoreCtx()
-			_ = env.Scores.Submit(ctx, env.Name, "league-"+leagueID, c.PID, int64(rec.BestPoint), scorestore.Desc, false)
+			aggBoard := s2LeagueAggregateBoard(ltype)
+			seen := map[uint64]bool{}
+			submitPID := func(pid uint64) {
+				if pid == 0 || seen[pid] {
+					return
+				}
+				seen[pid] = true
+				_ = env.Scores.Submit(ctx, env.Name, "league-"+leagueID, pid, int64(rec.BestPoint), scorestore.Desc, false)
+				_ = env.Scores.Submit(ctx, env.Name, aggBoard, pid, int64(rec.BestPoint), scorestore.Desc, false)
+			}
+			for _, m := range rec.Members {
+				submitPID(m.PID)
+			}
+			if c != nil {
+				submitPID(c.PID)
+			}
 			cancel()
 		}
 		log.Printf("[%s] ranking: pid=%s league=%s tag=%d type=%d point=%d", env.Name, redact.Tag(c.PID), leagueID, tagID, ltype, point)
@@ -520,6 +551,7 @@ func rankingSplatoon2Extra(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 		if env.Scores != nil && pid != 0 {
 			ctx, cancel := scoreCtx()
 			_ = env.Scores.Submit(ctx, env.Name, fmt.Sprintf("xpower-%s-%d", seasonID, rule), pid, int64(en.BestPower), scorestore.Desc, false)
+			_ = env.Scores.Submit(ctx, env.Name, s2XPowerAggregateBoard(rule), pid, int64(en.BestPower), scorestore.Desc, false)
 			cancel()
 		}
 		log.Printf("[%s] ranking: pid=%s xpower season=%s rule=%d power=%d rank=%d", env.Name, redact.Tag(pid), seasonID, rule, xPower, rank)
@@ -750,4 +782,30 @@ func (e *Env) keepS2Event(eventID uint32, res []s2EventResult) {
 		return
 	}
 	e.putBlob(nsS2Event, fmt.Sprintf("%d", eventID), b)
+}
+
+func s2LeagueAggregateBoard(leagueType uint8) string {
+	switch leagueType {
+	case 0:
+		return "league-pair"
+	case 1:
+		return "league-team"
+	default:
+		return fmt.Sprintf("league-type-%d", leagueType)
+	}
+}
+
+func s2XPowerAggregateBoard(rule uint8) string {
+	switch rule {
+	case 0:
+		return "xpower-splat-zones"
+	case 1:
+		return "xpower-tower-control"
+	case 2:
+		return "xpower-rainmaker"
+	case 3:
+		return "xpower-clam-blitz"
+	default:
+		return fmt.Sprintf("xpower-rule-%d", rule)
+	}
 }

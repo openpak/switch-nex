@@ -82,9 +82,21 @@ func TestSplatoon2LeagueRanking(t *testing.T) {
 		t.Fatalf("league result rank=%d total=%d best=%d, want 2/2/18505", rank, total, best)
 	}
 
-	views := env.LeagueViews()
+	views := env.LeagueViews(func(pid uint64) string {
+		switch pid {
+		case 100:
+			return "Pearl"
+		case 101:
+			return "Marina"
+		default:
+			return ""
+		}
+	})
 	if len(views) != 1 || len(views[0].Teams) != 2 || views[0].Teams[0].TagID != 9002 || views[0].Teams[0].BestPoint != 21400 {
 		t.Fatalf("league views: %+v", views)
+	}
+	if len(views[0].Teams[1].Players) != 2 || views[0].Teams[1].Players[0] != "Pearl" || views[0].Teams[1].Players[1] != "Marina" {
+		t.Fatalf("league team players: %+v", views[0].Teams[1].Players)
 	}
 }
 

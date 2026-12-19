@@ -35,8 +35,8 @@ Standard DataStore methods (`0x01..0x2E`) are served by `CoreDataStore` (`title-
 
 When running as `splatoon-2`, the health listener (`:22322`) serves:
 - `GET /api/v1/fests.json` — recorded Splatfest tallies and leader for Pakka and companion dashboards
-- `GET /api/v1/league.json` — recorded League Battle Pair/Team leaderboards (also rendered by `nx-baas` on `app.splatoon2.nintendo.net/in_app/league_match_ranking/`)
-- `GET /api/v1/xpower.json` — recorded X Rank leaderboards per season and rule
+- `GET /api/v1/league.json` — recorded League Battle Pair/Team leaderboards with resolved player nicknames (rendered by OpenSplat at `splat.openpak.org/splatoon2` and by `nx-baas` on `app.splatoon2.nintendo.net/in_app/league_match_ranking/`)
+- `GET /api/v1/xpower.json` — recorded X Rank leaderboards per season and rule (rendered by OpenSplat; also mirrored into `openpak-leaderboards` under `league-pair`, `league-team`, and `xpower-{splat-zones,tower-control,rainmaker,clam-blitz}`)
 
 ```json
 {"game":"s2","fests":[{"id":9,"participants":1,"team_participants":[0,1,0],"team_scores":[0,500,0],"leader":1}]}

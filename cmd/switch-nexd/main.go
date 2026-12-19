@@ -1636,7 +1636,11 @@ func (s *service) splatoon2Fests(w http.ResponseWriter, _ *http.Request) {
 func (s *service) splatoon2League(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=30")
-	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "leagues": s.env.LeagueViews()})
+	var resolve func(uint64) string
+	if s.ids != nil {
+		resolve = s.ids.displayName
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"game": "s2", "leagues": s.env.LeagueViews(resolve)})
 }
 
 func (s *service) splatoon2XPower(w http.ResponseWriter, _ *http.Request) {
