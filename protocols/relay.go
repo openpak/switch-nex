@@ -338,6 +338,9 @@ func (e *Env) canSeat(g *gathering, pid uint64) bool {
 	if e.Eagle || e.directCompatibleWith(g, pid) {
 		return true
 	}
+	if e.nativeRelayReady(g.sess.GID) {
+		return true
+	}
 	if e.UseRelay && !e.RelayProbeOnly && e.Connectivity != nil {
 		a, ok := e.relayLeaseID(pid)
 		if ok {

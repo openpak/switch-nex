@@ -1352,6 +1352,9 @@ func main() {
 				log.Fatal(err)
 			}
 		}
+		if err := configureNativeRelay(svc.env, t.base, *stationAddress); err != nil {
+			log.Fatal(err)
+		}
 		if ms := sessionMetrics(t.name, svc.env); len(ms) > 0 {
 			if svc.env.Rewards == nil {
 				svc.env.Rewards = emit.FromEnv("switch-nex-" + t.name)

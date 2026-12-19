@@ -306,3 +306,41 @@ func TestNativeDescriptorPrivateOnly(t *testing.T) {
 		t.Fatal("probe not configured")
 	}
 }
+
+func TestNativeRelayPortsAndConfiguration(t *testing.T) {
+	// Verify nativeRelayPortOffset (base+4) collides with no title's ports.
+	used := map[int]string{}
+	for _, tt := range titles {
+		for _, off := range []int{0, 1, 2, 3, rankingsPortOffset} {
+			used[tt.base+off] = tt.name
+		}
+	}
+	for _, tt := range titles {
+		if o, clash := used[tt.base+nativeRelayPortOffset]; clash {
+			t.Errorf("%s native relay port %d collides with %s", tt.name, tt.base+nativeRelayPortOffset, o)
+		}
+	}
+
+	// Disabled by default.
+	t.Setenv("SWITCH_NEX_NATIVE_RELAY_TITLES", "")
+	_, _, svc := start(t, "super-smash-bros-ultimate")
+	if err := configureNativeRelay(svc.env, 22350, "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutual exclusion with Eagle.
+	t.Setenv("SWITCH_NEX_NATIVE_RELAY_TITLES", "tetris-99")
+	_, _, eagleSvc := start(t, "tetris-99")
+	if err := configureNativeRelay(eagleSvc.env, 23150, "127.0.0.1"); err == nil {
+		t.Fatal("native relay accepted on Eagle title")
+	}
+
+	// Enabled explicitly on SSBU with an ephemeral UDP port on loopback.
+	t.Setenv("SWITCH_NEX_NATIVE_RELAY_TITLES", "super-smash-bros-ultimate")
+	t.Setenv("SWITCH_NEX_NATIVE_RELAY_BIND", "127.0.0.1")
+	t.Setenv("SWITCH_NEX_NATIVE_RELAY_PORT", "22354")
+	if err := configureNativeRelay(svc.env, 22350, "127.0.0.1"); err != nil {
+		t.Fatalf("configureNativeRelay: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.env.CloseNativeRelay() })
+}

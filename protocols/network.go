@@ -50,6 +50,7 @@ func (e *Env) NetworkSnapshot() map[string]uint64 {
 		}
 	}
 	add(e)
+	e.nativeRelay.stats(out)
 	if snap := e.verified.Load(); snap != nil && time.Now().Before(snap.until) {
 		for _, r := range snap.pairs {
 			if time.Now().Before(r.ExpiresAt) {

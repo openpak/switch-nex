@@ -552,6 +552,7 @@ func createSessionAs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, ses
 		g.participants[c.PID] = true
 		g.version = env.AppVersion(c.PID)
 		g.auto = auto
+		env.registerNativeRelay(g)
 	}
 	leaveOtherGatherings(env, c.PID, gid)
 	log.Printf("[%s] matchmake: created gid=%d pid=%s max=%d open=%v version=%q", env.Name, gid, redact.Tag(c.PID), sess.MaxParticipants, sess.OpenParticipation, env.AppVersion(c.PID))
@@ -823,7 +824,7 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, sess *Session, criteria []*searchCriteria, mayWait, mayProve bool, loggedNATSkip map[uint32]bool) (resp []byte, wait uint32) {
 	var pending *gathering
 	rooms := env.Match.byAge()
-	if env.UseRelay && !env.RelayProbeOnly {
+	if (env.UseRelay && !env.RelayProbeOnly) || env.nativeRelay != nil {
 		// Preserve age order within each class. Direct-compatible rooms go first.
 		sort.SliceStable(rooms, func(i, j int) bool {
 			return env.directCompatibleWith(rooms[i], c.PID) && !env.directCompatibleWith(rooms[j], c.PID)
@@ -859,11 +860,13 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 			continue
 		}
 		if !g.participants[c.PID] {
+			directOK := env.directCompatibleWith(g, c.PID)
 			g.participants[c.PID] = true
 			env.Network.Joins.Add(1)
-			if !env.directCompatibleWith(g, c.PID) {
+			if !directOK {
 				env.Network.RelayAdmitted.Add(1)
 			}
+			env.syncNativeRelayHosts(g)
 			candidate.ParticipationCount++
 			// The working server's shape: the joiner is announced to everyone, itself
 			// included, then gets one Participate per member already there. Pia
@@ -1099,6 +1102,8 @@ func (e *Env) Disconnected(pid uint64) {
 				e.deleteGathering(g.sess.GID)
 				log.Printf("[%s] matchmake: gid=%d deleted (last participant disconnected)", e.Name, g.sess.GID)
 			}
+		} else {
+			e.syncNativeRelayHosts(g)
 		}
 	}
 }
@@ -1143,9 +1148,14 @@ func joinSessionByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gi
 	}
 	leaveOtherGatherings(env, c.PID, gid)
 	was := g.participants[c.PID]
+	directOK := was || env.directCompatibleWith(g, c.PID)
 	g.participants[c.PID] = true
 	if !was {
 		env.Network.Joins.Add(1)
+		if !directOK {
+			env.Network.RelayAdmitted.Add(1)
+		}
+		env.syncNativeRelayHosts(g)
 		env.ensurePairRelays(gid, c.PID)
 	}
 	if !was && env.JoinMutePushes {
@@ -1343,6 +1353,7 @@ func leaveGathering(env *Env, gid uint32, g *gathering, pid uint64) (deleted boo
 		log.Printf("[%s] matchmake: gid=%d deleted (last participant left)", env.Name, gid)
 		return true
 	}
+	env.syncNativeRelayHosts(g)
 	migrateIfHostLeft(env, gid, g, pid)
 	// A leave that skipped the old bookkeeping could leave the owner pointing
 	// at someone no longer in the room; repair it while there is still
@@ -1570,6 +1581,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if g, ok := env.Match.get(gid); ok {
 			g.participants[c.PID] = true
 			g.version = env.AppVersion(c.PID)
+			env.registerNativeRelay(g)
 		}
 		return success(msg, func() []byte {
 			w := rmc.NewWriter()
@@ -1625,9 +1637,14 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 							log.Printf("[%s] matchmake: participate gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
 							return errorResp(msg, rmc.ResultSessionVoid)
 						}
+						directOK := env.directCompatibleWith(g, c.PID)
 						g.participants[c.PID] = true
 						g.sess.ParticipationCount++
 						env.Network.Joins.Add(1)
+						if !directOK {
+							env.Network.RelayAdmitted.Add(1)
+						}
+						env.syncNativeRelayHosts(g)
 						env.ensurePairRelays(gid, c.PID)
 						env.eagleHandoff(gid, c.PID)
 						env.notifyGathering(gid, c.PID, notificationEvent{

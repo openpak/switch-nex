@@ -417,6 +417,39 @@ Set `HARBOR_RELAY_TEST_CLIENT` to the built Harbor relay-selfcheck executable
 when running the integration test to also exercise two independent client
 proofs, admission, forwarded bytes and release.
 
+### Native Pia UDP relay (opt-in)
+
+Switch NEX includes an opt-in authenticated UDP relay implementing Pia's native
+`NexNatRelay` protocol (`NEX 0x03/0x06 GetRelaySignatureKey` + 44-byte
+`0xF5 0xD0 0x00 0x00` datagrams signed with `MD5(SessionKey[4:20] || header[0:28] || payload[0:min(n, 50)])`).
+It is **disabled by default** and mutually exclusive with Eagle, pair relays
+(`SWITCH_NEX_RELAY_TITLES` / `SWITCH_NEX_RELAY_PROBE_TITLES`) and native probes
+(`SWITCH_NEX_NATIVE_PROBE`).
+
+* `SWITCH_NEX_NATIVE_RELAY_TITLES`: comma-separated exact title slugs to enable
+  (for example `mario-kart-8-deluxe,super-smash-bros-ultimate`).
+* `SWITCH_NEX_NATIVE_RELAY_ADDRESS`: public IPv4 literal (`address_type=2`) or
+  DNS hostname (`address_type=1`) returned in `GetRelaySignatureKey`. Defaults
+  to `-station-address`.
+* `SWITCH_NEX_NATIVE_RELAY_PORT`: UDP port override. Defaults to `<title base + 4>`
+  (auth `base`, secure `base+1`, healthz `base+2`, Eagle `base+3`, native relay
+  `base+4`, rankings `base+5`).
+* `SWITCH_NEX_NATIVE_RELAY_BIND`: optional local bind IP (defaults to all IPv4
+  interfaces, or loopback when advertising a loopback address).
+* `SWITCH_NEX_NATIVE_RELAY_GAME_SERVER_ID`: optional `uint32` override (hex
+  `0x...` or decimal) returned in `GetRelaySignatureKey`; defaults to the title's
+  port base.
+
+Sessions are registered on room create using the room's 32-byte `SessionKey`
+and unregistered immediately when the gathering closes. Datagrams must carry an
+active `(game_server_id, session_key_id)` pair, pass constant-time MD5
+verification, and fall within `+-180s` of server time. Fallback destination
+addresses are restricted to currently seated participants' NEX connection IPs.
+Aggregate counters (`native_relay_sessions`, `native_relay_forwarded_packets`,
+`native_relay_forwarded_bytes`, `native_relay_dropped_packets`,
+`native_relay_bad_auth`, `native_relay_bad_timestamp`) appear on
+`GET /internal/network`. Unset `SWITCH_NEX_NATIVE_RELAY_TITLES` to revert.
+
 ### Native NEX measurement
 
 The [NAT traversal method 6 layout](https://github.com/kinnay/NintendoClients/wiki/NAT-Traversal-Protocol)

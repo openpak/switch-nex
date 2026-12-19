@@ -74,6 +74,7 @@ type Env struct {
 	harborUsers    map[uint64]harborLogin
 	harborPairs    map[[2]string]*harborPair
 	lab            *nativeLab
+	nativeRelay    *NativeRelayServer
 	UseRelay       bool
 	RelayProbeOnly bool // controlled client measurements, no forwarding
 	relayLinks     map[uint32]map[string]*pairRelay
@@ -333,6 +334,9 @@ func (e *Env) BindPlayGroups(groups map[uint64]*Env, endpoint *prudplite.Endpoin
 		}
 		group.BindPush(endpoint)
 		group.push.allowed = func(pid uint64) bool { return groups[pid] == group }
+		if e.nativeRelay != nil {
+			group.nativeRelay = e.nativeRelay
+		}
 	}
 }
 

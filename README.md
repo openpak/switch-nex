@@ -62,7 +62,8 @@ and on a new secure connection's initial `Register`/`RegisterEx` so network chan
 effect immediately. Strict NAT (NAT Type C/D) peers are not seated with incompatible
 moderate/strict peers on auto-matchmaking (logged as an incompatible-NAT skip), explicit
 room joins, or pre-P2P endpoint lookups (`GetSessionURLs` / `GetParticipantsURLs`), unless
-they are on the same household LAN or covered by a verified pair relay. Only the gathering
+they are on the same household LAN, covered by a verified pair relay, or served by an
+enabled native Pia UDP relay (`SWITCH_NEX_NATIVE_RELAY_TITLES`). Only the gathering
 owner may unregister or delete a room.
 See [player troubleshooting](https://docs.openpak.org/players/troubleshooting/#strict-or-low-nat-in-peer-to-peer-rooms).
 

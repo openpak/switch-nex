@@ -73,7 +73,9 @@ type NativeRelayDescriptor struct {
 
 func (env *Env) relaySignatureKey() []byte {
 	d := env.NativeProbe
-	if env.lab != nil && env.lab.closed.Load() {
+	if env.nativeRelay != nil {
+		d = env.nativeRelay.Descriptor()
+	} else if env.lab != nil && env.lab.closed.Load() {
 		d = NativeRelayDescriptor{}
 	}
 	w := rmc.NewWriter()
