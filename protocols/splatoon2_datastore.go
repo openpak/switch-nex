@@ -7,10 +7,13 @@
 //
 //	0x31 (49) GetCoconutObjects(CoconutGetParam) -> (list<CoconutGetInfo>, list<qResult>)
 //	0x32 (50) Report/RegisterCoconutPost(Struct{dataId u64, str1, str2}) -> empty
-//	0x37 (55) GetOnlinePlayPenalty() -> Struct{u32, u32, u32, u32}
+//	0x37 (55) GetAnemoOrder() -> Struct(0){int32 gearKind, int32 gearId, int32 mainSkill, int32 price}
+//	0x38 (56) CompleteAnemoOrder(Struct(0){int32, int32, int32, int32}) -> empty
+//	0x3D (61) UploadVSBattleResult(...) -> empty (recorded in PlayLog history & Rewards)
 //	0x42 (66) PreparePostPlayLog(PlayLogPreparePostParam) -> DataStoreReqPostInfo
 //	0x43 (67) PrepareGetPlayLog(PlayLogPrepareGetParam) -> DataStoreReqGetInfo
-//	0x2F, 0x30, 0x33..0x36, 0x38..0x41, 0x44, 0x45: battle/coop/telemetry uploads -> empty
+//	0x45 (69) UploadCoopResult(...) -> empty (recorded in PlayLog history & Rewards)
+//	0x2F, 0x30, 0x33..0x36, 0x39..0x3C, 0x3E..0x41, 0x44: telemetry uploads -> empty
 //
 // Standard DataStore methods (0x01..0x2E, used for uploading Inkopolis Square Coconut
 // drawings via PreparePostObject/CompletePostObject) fall through to coreDataStoreHandler.
@@ -46,14 +49,22 @@ func splatoon2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		return s2GetCoconutObjects(env, pid, msg), true
 	case 0x32: // Coconut post report/link -> empty
 		return s2CoconutAction(env, pid, msg), true
-	case 0x37: // GetOnlinePlayPenalty -> Struct(0){u32, u32, u32, u32}
-		return s2GetPenalty(msg), true
+	case 0x37: // GetAnemoOrder (Murch SplatNet Gear Shop check) -> Struct(0){i32, i32, i32, i32}
+		return s2GetAnemoOrder(env, pid, msg), true
+	case 0x38: // CompleteAnemoOrder (Murch pickup receipt) -> empty
+		return s2CompleteAnemoOrder(env, pid, msg), true
+	case 0x3D: // VS battle result upload -> empty
+		recordS2PlayLog(env, pid, "vs", 0, len(msg.Body), "VS Battle")
+		return success(msg, nil), true
 	case 0x42: // PreparePostPlayLog -> DataStoreReqPostInfo
 		return s2PreparePostPlayLog(env, pid, msg), true
 	case 0x43: // PrepareGetPlayLog -> DataStoreReqGetInfo
 		return s2PrepareGetPlayLog(env, pid, msg), true
+	case 0x45: // Salmon Run result upload -> empty
+		recordS2PlayLog(env, pid, "salmon_run", 0, len(msg.Body), "Salmon Run")
+		return success(msg, nil), true
 	default:
-		// 0x2F, 0x30, 0x33..0x36, 0x38..0x41, 0x44, 0x45 all have empty response handlers in main.bin.
+		// Remaining custom methods all have empty response handlers in main.bin.
 		return success(msg, nil), true
 	}
 }
@@ -164,23 +175,14 @@ func s2CoconutAction(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
 	return success(msg, nil)
 }
 
-func s2GetPenalty(msg *rmc.RMCMessage) []byte {
-	w := rmc.NewWriter()
-	w.StructOf(0, func(w *rmc.Writer) {
-		w.U32(0)
-		w.U32(0)
-		w.U32(0)
-		w.U32(0)
-	})
-	return success(msg, w.Bytes())
-}
-
 func s2PreparePostPlayLog(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
 	ds := env.CoreDataStore
 	if ds == nil {
+		id := env.dataID.Add(1)
+		recordS2PlayLog(env, pid, "playlog", id, len(msg.Body), "PlayLog")
 		w := rmc.NewWriter()
 		w.StructOf(0, func(w *rmc.Writer) {
-			w.U64(env.dataID.Add(1))
+			w.U64(id)
 			w.String("")
 			w.EmptyList()
 			w.EmptyList()
@@ -203,6 +205,7 @@ func s2PreparePostPlayLog(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
 	if de != nil {
 		return dsErrResp(msg, de)
 	}
+	recordS2PlayLog(env, pid, "playlog", info.DataID, len(msg.Body), "PlayLog")
 	w := rmc.NewWriter()
 	w.StructOf(0, func(w *rmc.Writer) {
 		w.U64(info.DataID)

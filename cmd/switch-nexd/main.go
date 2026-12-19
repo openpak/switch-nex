@@ -1615,6 +1615,10 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 		mux.HandleFunc("GET /api/v1/league.json", s.splatoon2League)
 		mux.HandleFunc("GET /api/v1/xpower.json", s.splatoon2XPower)
 		mux.HandleFunc("GET /internal/v1/fests/{id}/participants", s.splatoon2FestParticipants)
+		mux.HandleFunc("GET /internal/v1/s2/anemo/{pid}", s.splatoon2AnemoGet)
+		mux.HandleFunc("PUT /internal/v1/s2/anemo/{pid}", s.splatoon2AnemoPut)
+		mux.HandleFunc("DELETE /internal/v1/s2/anemo/{pid}", s.splatoon2AnemoDelete)
+		mux.HandleFunc("GET /internal/v1/s2/playlogs/{pid}", s.splatoon2PlayLogsGet)
 	}
 	if s.env.Name == "arms" {
 		s.registerArmsFestaRoutes(mux)

@@ -44,17 +44,47 @@ func TestSplatoon2CustomDataStore(t *testing.T) {
 		t.Fatalf("0x32 expected empty body, got %dB", len(b))
 	}
 
-	// 0x37 OnlinePlayPenalty -> Struct(0){0,0,0,0}
-	pen := decodeSuccessBody(t, call(0x37, nil))
-	_, pin, err := rmc.NewReader(pen).Struct()
+	// 0x37 GetAnemoOrder with no pending order -> Struct(0){-1,-1,-1,-1}
+	anemoEmpty := decodeSuccessBody(t, call(0x37, nil))
+	_, pin, err := rmc.NewReader(anemoEmpty).Struct()
 	if err != nil {
 		t.Fatalf("0x37 struct: %v", err)
 	}
 	for i := range 4 {
 		v, err := pin.U32()
-		if err != nil || v != 0 {
-			t.Fatalf("0x37 field %d = %d err=%v", i, v, err)
+		if err != nil || v != 0xffffffff {
+			t.Fatalf("0x37 empty field %d = %#x err=%v, want 0xffffffff", i, v, err)
 		}
+	}
+
+	// Queue an Annie's Gear Shop order, verify 0x37 returns it, then complete via 0x38.
+	if err := env.SetS2AnemoOrder(42, AnemoOrder{GearKind: 2, GearID: 3000, MainSkill: 201, Price: 0, Source: "rewards", Label: "Studio Headphones"}); err != nil {
+		t.Fatalf("SetS2AnemoOrder: %v", err)
+	}
+	anemoQueued := decodeSuccessBody(t, call(0x37, nil))
+	_, qin, err := rmc.NewReader(anemoQueued).Struct()
+	if err != nil {
+		t.Fatalf("0x37 queued struct: %v", err)
+	}
+	k, _ := qin.U32()
+	gid, _ := qin.U32()
+	sk, _ := qin.U32()
+	pr, _ := qin.U32()
+	if k != 2 || gid != 3000 || sk != 201 || pr != 0 {
+		t.Fatalf("0x37 queued = (%d,%d,%d,%d), want (2,3000,201,0)", k, gid, sk, pr)
+	}
+	completeReq := rmc.NewWriter()
+	completeReq.StructOf(0, func(w *rmc.Writer) {
+		w.U32(2)
+		w.U32(3000)
+		w.U32(201)
+		w.U32(0)
+	})
+	if b := decodeSuccessBody(t, call(0x38, completeReq.Bytes())); len(b) != 0 {
+		t.Fatalf("0x38 expected empty body, got %dB", len(b))
+	}
+	if st := env.S2AnemoStatus(42); st.Pending != nil || st.CompletedCount != 1 {
+		t.Fatalf("after 0x38 pickup: %+v", st)
 	}
 
 	// 0x42 PreparePostPlayLog -> DataStoreReqPostInfo struct

@@ -62,6 +62,13 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 	}
 	e.s2Ranking.mu.Unlock()
 
+	e.s2Companion.mu.Lock()
+	for _, p := range pids {
+		delete(e.s2Companion.anemo, p)
+		delete(e.s2Companion.playlogs, p)
+	}
+	e.s2Companion.mu.Unlock()
+
 	e.armsFests.mu.Lock()
 	for _, t := range e.armsFests.tallies {
 		for _, p := range pids {

@@ -31,6 +31,8 @@ const (
 	nsS2League       = "s2_league"        // key "<leagueId>/<tagHex>" -> JSON s2LeagueRecord
 	nsS2XPower       = "s2_xpower"        // key "<seasonId>/<rule>/<pidHex>" -> JSON s2XPowerEntry
 	nsS2Event        = "s2_event"         // key "<eventId>" -> JSON []s2EventResult
+	nsS2Anemo        = "s2_anemo"         // key "<pidHex>" -> JSON AnemoStatus
+	nsS2PlayLog      = "s2_playlog"       // key "<pidHex>" -> JSON []PlayLogEntry
 )
 
 func (e *Env) putBlob(ns, k string, v []byte) {
@@ -287,6 +289,30 @@ func (e *Env) hydrate() {
 				}
 			}
 			e.s2Ranking.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2Anemo); err == nil {
+			e.s2Companion.mu.Lock()
+			for k, v := range m {
+				pid, err1 := strconv.ParseUint(k, 16, 64)
+				var st AnemoStatus
+				if err1 == nil && json.Unmarshal(v, &st) == nil {
+					e.s2Companion.loadAnemoLocked(pid, st)
+					n++
+				}
+			}
+			e.s2Companion.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2PlayLog); err == nil {
+			e.s2Companion.mu.Lock()
+			for k, v := range m {
+				pid, err1 := strconv.ParseUint(k, 16, 64)
+				var list []PlayLogEntry
+				if err1 == nil && json.Unmarshal(v, &list) == nil {
+					e.s2Companion.loadPlayLogsLocked(pid, list)
+					n++
+				}
+			}
+			e.s2Companion.mu.Unlock()
 		}
 		if n > 0 {
 			log.Printf("[%s] persist: restored %d records", e.Name, n)

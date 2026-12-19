@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/openpak/switch-nex/protocols"
@@ -100,5 +101,30 @@ func TestSplatoon2FestsEndpoint(t *testing.T) {
 		if recOther.Code != http.StatusNotFound {
 			t.Fatalf("non-splatoon-2 %s: want 404, got %d", ep, recOther.Code)
 		}
+	}
+
+	// Internal Anemo gear order & PlayLog history endpoints.
+	reqPut := httptest.NewRequest("PUT", "/internal/v1/s2/anemo/171", strings.NewReader(`{"gear_kind":2,"gear_id":3000,"main_skill":201,"price":0,"source":"rewards","label":"Studio Headphones"}`))
+	reqPut.Header.Set("X-Internal-Key", "secret")
+	recPut := httptest.NewRecorder()
+	mux.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK || !strings.Contains(recPut.Body.String(), `"gear_id":3000`) {
+		t.Fatalf("anemo put: status=%d body=%s", recPut.Code, recPut.Body.String())
+	}
+
+	reqDel := httptest.NewRequest("DELETE", "/internal/v1/s2/anemo/171", nil)
+	reqDel.Header.Set("X-Internal-Key", "secret")
+	recDel := httptest.NewRecorder()
+	mux.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK || !strings.Contains(recDel.Body.String(), `"pending":null`) {
+		t.Fatalf("anemo delete: status=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+
+	reqPL := httptest.NewRequest("GET", "/internal/v1/s2/playlogs/171", nil)
+	reqPL.Header.Set("X-Internal-Key", "secret")
+	recPL := httptest.NewRecorder()
+	mux.ServeHTTP(recPL, reqPL)
+	if recPL.Code != http.StatusOK || !strings.Contains(recPL.Body.String(), `"entries":[]`) {
+		t.Fatalf("playlogs get: status=%d body=%s", recPL.Code, recPL.Body.String())
 	}
 }
