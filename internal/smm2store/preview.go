@@ -33,6 +33,28 @@ func (a *API) preview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := protocols.SMM2RelationKey(id, uint8(kind))
+	a.servePreviewBlob(w, r, key, "image/jpeg")
+}
+
+func (a *API) previewComment(w http.ResponseWriter, r *http.Request) {
+	b := a.Blobs
+	expiry, err := strconv.ParseInt(r.PathValue("expires"), 10, 64)
+	sig := r.PathValue("signature")
+	path := strings.TrimSuffix(r.URL.Path, "/"+sig)
+	if err != nil || expiry <= b.now().Unix() || !hmac.Equal([]byte(sig), []byte(b.previewSignature(path))) {
+		http.Error(w, "invalid or expired preview", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	if !protocols.SMM2ValidCommentID(id) {
+		http.NotFound(w, r)
+		return
+	}
+	a.servePreviewBlob(w, r, protocols.SMM2CommentPictureKey(id), "")
+}
+
+func (a *API) servePreviewBlob(w http.ResponseWriter, r *http.Request, key, forcedContentType string) {
+	b := a.Blobs
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, b.internalGet(key), nil)
 	if err != nil {
 		http.Error(w, "preview unavailable", 502)
@@ -48,7 +70,14 @@ func (a *API) preview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
+	ct := forcedContentType
+	if ct == "" {
+		ct = resp.Header.Get("Content-Type")
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))

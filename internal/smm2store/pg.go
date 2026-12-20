@@ -77,7 +77,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pool.Exec(ctx, schema+resultsSchema); err != nil {
+	if _, err := pool.Exec(ctx, schema+resultsSchema+commentsSchema); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -180,18 +180,19 @@ c.clear_condition, c.clear_magnitude, c.status, c.created, c.updated, c.plays, c
 c.body_size, COALESCE((SELECT jsonb_object_agg(r.typ::text, r.size) FROM smm2.relations r WHERE r.data_id=c.data_id), '{}'::jsonb),
 COALESCE((SELECT player FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY seq LIMIT 1),0),
 COALESCE((SELECT player FROM smm2.results WHERE course=c.data_id AND clear_ms>0 ORDER BY clear_ms,seq LIMIT 1),0),
-COALESCE((SELECT min(clear_ms) FROM smm2.results WHERE course=c.data_id AND clear_ms>0),0)`
+COALESCE((SELECT min(clear_ms) FROM smm2.results WHERE course=c.data_id AND clear_ms>0),0),
+(SELECT count(*) FROM smm2.comments cm WHERE cm.course=c.data_id AND cm.status=1)`
 
 func scanCourse(row pgx.Row) (protocols.SMM2Course, error) {
 	var (
-		c                                              protocols.SMM2Course
-		id, owner, cc, pl, cl, at, st, bs, first, best int64
-		sty, th, di, t1, t2, status, mag               int32
-		created, updated                               time.Time
-		rel                                            map[string]int64
+		c                                                        protocols.SMM2Course
+		id, owner, cc, pl, cl, at, st, bs, first, best, comments int64
+		sty, th, di, t1, t2, status, mag                         int32
+		created, updated                                         time.Time
+		rel                                                      map[string]int64
 	)
 	err := row.Scan(&id, &owner, &c.Name, &c.Description, &sty, &th, &di, &t1, &t2, &cc, &mag, &status,
-		&created, &updated, &pl, &cl, &at, &st, &bs, &rel, &first, &best, &c.RecordMS)
+		&created, &updated, &pl, &cl, &at, &st, &bs, &rel, &first, &best, &c.RecordMS, &comments)
 	if err != nil {
 		return c, err
 	}
@@ -200,7 +201,7 @@ func scanCourse(row pgx.Row) (protocols.SMM2Course, error) {
 	c.Style, c.Theme, c.Difficulty, c.Tag1, c.Tag2 = uint8(sty), uint8(th), uint8(di), uint8(t1), uint8(t2)
 	c.ClearCondition, c.ClearMagnitude, c.Status = uint32(cc), uint16(mag), int(status)
 	c.Created, c.Updated = created, updated
-	c.Plays, c.Clears, c.Attempts, c.Stars, c.BodySize = uint32(pl), uint32(cl), uint32(at), uint32(st), uint32(bs)
+	c.Plays, c.Clears, c.Attempts, c.Stars, c.Comments, c.BodySize = uint32(pl), uint32(cl), uint32(at), uint32(st), uint32(comments), uint32(bs)
 	c.Rel = map[uint8]uint32{}
 	for k, v := range rel {
 		var n uint8

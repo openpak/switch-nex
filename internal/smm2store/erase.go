@@ -67,6 +67,33 @@ func (s *Store) ErasePIDs(ctx context.Context, pids []uint64, blobs *Blobs) (int
 			}
 		}
 	}
+	if blobs != nil && (len(ids) > 0 || len(courses) > 0) {
+		crows, err := s.pool.Query(ctx, `SELECT id FROM smm2.comments WHERE kind = 0 AND (player = ANY($1) OR course = ANY($2))`, ids, courses)
+		if err != nil {
+			return 0, err
+		}
+		var picIDs []string
+		for crows.Next() {
+			var cid string
+			if err := crows.Scan(&cid); err != nil {
+				crows.Close()
+				return 0, err
+			}
+			picIDs = append(picIDs, cid)
+		}
+		crows.Close()
+		if err := crows.Err(); err != nil {
+			return 0, err
+		}
+		for _, cid := range picIDs {
+			if err := blobs.Delete(protocols.SMM2CommentPictureKey(cid)); err != nil {
+				return 0, err
+			}
+			if err := blobs.Delete(protocols.SMM2CommentRelKey(cid)); err != nil {
+				return 0, err
+			}
+		}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err

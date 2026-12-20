@@ -104,6 +104,7 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	if a.Blobs != nil && a.Blobs.cfg.PreviewURL != "" && a.Blobs.cfg.Secret != "" {
 		mux.HandleFunc("GET /preview/{expires}/relation/{course}/{kind}/{signature}", a.preview)
+		mux.HandleFunc("GET /preview/{expires}/comment/{id}/{signature}", a.previewComment)
 	}
 	mux.HandleFunc("GET /v1/courses", a.auth(a.listCourses))
 	mux.HandleFunc("GET /v1/courses/{id}", a.auth(a.getCourse))

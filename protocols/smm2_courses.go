@@ -72,6 +72,7 @@ type SMM2Course struct {
 	Clears              uint32
 	Attempts            uint32
 	Stars               uint32 // hearts
+	Comments            uint32
 	BodySize            uint32
 	Rel                 map[uint8]uint32 // relation type -> uploaded size
 	Raw                 []byte           // PreparePostCourseParam as received
@@ -106,6 +107,11 @@ type SMM2Backend interface {
 	RecordFetch(ctx context.Context, course, player uint64) error
 	Vote(ctx context.Context, course, player uint64, liked bool) (bool, error)
 	PlayerCourseStates(ctx context.Context, player uint64, courseIDs []uint64) (map[uint64]SMM2PlayerCourseState, error)
+	CreateComment(ctx context.Context, cm SMM2Comment) error
+	CompleteComment(ctx context.Context, owner uint64, commentID string, pictureSize uint32) (bool, error)
+	CommentOwnedBy(ctx context.Context, commentID string, player uint64) (bool, error)
+	DeleteComment(ctx context.Context, caller uint64, commentID string) (bool, error)
+	ListComments(ctx context.Context, course uint64, offset, limit int) ([]SMM2Comment, bool, error)
 	History(ctx context.Context, kind SMM2History, pid uint64, offset, limit int) ([]SMM2Course, error)
 	MakerByCode(ctx context.Context, code string) (SMM2Maker, bool, error)
 	TouchUser(ctx context.Context, pid uint64) error
@@ -309,22 +315,29 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		id, _ := p.U64()
 		// The remaining u32 is an option mask.
 		canRate := false
+		canComment := false
 		if id != 0 && c.PID != 0 {
 			got, err := env.SMM2.GetCourses(ctx, []uint64{id})
 			if err != nil {
 				return errorResp(msg, rmc.ResultSystemError), true
 			}
-			if cr, ok := got[id]; ok && cr.Status == SMM2Complete && cr.Owner != c.PID {
-				states, err := env.SMM2.PlayerCourseStates(ctx, c.PID, []uint64{id})
-				if err != nil {
-					return errorResp(msg, rmc.ResultSystemError), true
+			if cr, ok := got[id]; ok && cr.Status == SMM2Complete {
+				canComment = true
+				if cr.Owner != c.PID {
+					states, err := env.SMM2.PlayerCourseStates(ctx, c.PID, []uint64{id})
+					if err != nil {
+						return errorResp(msg, rmc.ResultSystemError), true
+					}
+					canRate = !states[id].Voted
 				}
-				canRate = !states[id].Voted
 			}
 		}
-		var rateReason uint32
+		var rateReason, commentReason uint32
 		if !canRate {
 			rateReason = 2
+		}
+		if !canComment {
+			commentReason = 2
 		}
 		w := rmc.NewWriter()
 		w.StructOf(0, func(result *rmc.Writer) {
@@ -332,12 +345,17 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			result.Bool(canRate)
 			result.U32(rateReason)
 			result.EmptyList()
-			// Comments remain unavailable.
-			result.Bool(false)
-			result.U32(0)
-			result.EmptyList()
+			result.Bool(canComment)
+			result.U32(commentReason)
+			if canComment {
+				u8u32Map(result, smm2MaxPlayerComms, smm2MaxPlayerComms)
+			} else {
+				result.EmptyList()
+			}
 		})
 		return success(msg, w.Bytes()), true
+	case 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F:
+		return smm2CommentMethods(ctx, env, c, msg, r)
 	case 0x60: // PostPlayResult
 		return smm2PostResult(ctx, env.SMM2, c, msg), true
 	case 0x68: // PostRatingInfo: 0 = skip/none, 1 = like, 2 = boo.
@@ -495,6 +513,33 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			if u[i], err = p.U32(); err != nil {
 				return errorResp(msg, rmc.ResultInvalidArgument), true
 			}
+		}
+		if u[0] == 0 { // Step 2 of picture comment upload: auxiliary relation blob keyed by comment ID.
+			commentID := strings.TrimSpace(ds)
+			if !SMM2ValidCommentID(commentID) || c.PID == 0 || u[1] > smm2RelationMax {
+				return errorResp(msg, rmc.ResultInvalidArgument), true
+			}
+			owned, err := env.SMM2.CommentOwnedBy(ctx, commentID, c.PID)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			if !owned {
+				return errorResp(msg, rmc.ResultDataStoreNotFound), true
+			}
+			relID := commentID + "_rel"
+			url, fields, err := env.SMM2Blobs.PostForm(SMM2CommentRelKey(commentID), smm2RelationMax, smm2URLTTL)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			w := rmc.NewWriter()
+			w.StructOf(0, func(w *rmc.Writer) {
+				w.String(relID)
+				w.String(url)
+				w.EmptyList()
+				formList(w, fields)
+				w.Buffer(nil)
+			})
+			return success(msg, w.Bytes()), true
 		}
 		typ, ok := relationType(u)
 		if !ok || u[1] > smm2RelationMax {
@@ -807,7 +852,7 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course, st SMM2PlayerCo
 			w.U32(cr.RecordMS)
 			w.U32(0)
 		})
-		u8u32Map(w, 0) // comment stats: 0 comments
+		u8u32Map(w, cr.Comments) // comment stats: 0 comments
 		var playStatus, ratingStatus uint8
 		if cr.DataID != 0 {
 			switch {

@@ -18,6 +18,7 @@ type memBackend struct {
 	fetches  map[[2]uint64]bool
 	votes    map[[2]uint64]bool
 	states   map[[2]uint64]SMM2PlayerCourseState
+	comments []*SMM2Comment
 	mu       sync.Mutex
 	users    map[uint64]*smm2User
 	courses  map[uint64]*SMM2Course
@@ -651,7 +652,7 @@ func TestSMM2PlayRequests(t *testing.T) {
 		req    []byte
 		want   string
 	}{
-		{61, w.Bytes(), "001a0000007b00000000000000000200000000000000000000000000000000"},
+		{61, w.Bytes(), "001a0000007b00000000000000000200000000000000000200000000000000"},
 		{134, []byte{2}, "000800000000000000100e0000"},
 		{134, []byte{3}, "000800000000000000100e0000"},
 
@@ -1074,7 +1075,7 @@ func TestSMM2WorldRecordReplayAndPlayResult(t *testing.T) {
 		body []byte
 		want uint32
 	}{
-		{prepRel(88, fmt.Sprint(id), 0, 100), rmc.ResultInvalidArgument},
+		{prepRel(88, fmt.Sprint(id), 0, 100), rmc.ResultDataStoreNotFound},
 		{prepRel(88, fmt.Sprint(id), 14, 100), rmc.ResultInvalidArgument},
 		{prepRel(88, fmt.Sprint(id), 6, smm2RelationMax+1), rmc.ResultInvalidArgument},
 		{prepRel(88, "", 6, 100), rmc.ResultInvalidArgument},
@@ -1132,8 +1133,9 @@ func TestSMM2RatingsAndCourseStatus(t *testing.T) {
 		reason, _ := res.U32()
 		_, _ = res.ListHeader()
 		commentOK, _ := res.Bool()
-		if commentOK {
-			t.Fatal("comments unexpectedly enabled")
+		commentReason, _ := res.U32()
+		if !commentOK || commentReason != 0 {
+			t.Fatalf("comments unexpectedly disabled: ok=%v reason=%d", commentOK, commentReason)
 		}
 		return ok, reason
 	}

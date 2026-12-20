@@ -11,6 +11,7 @@ is set. Unset, it behaves as before (profiles in memory, empty Course World list
 | Courses (metadata, stats, status, the raw upload parameter) | `smm2.courses`, ids from `smm2.course_ids` (start 1000000) |
 | Thumbnails and replays | `smm2.relations` (size per relation type), bytes in the bucket |
 | Course fetches (pause-menu rating eligibility) | `smm2.fetches` (`(course, player)`); never counts as a play |
+| Course comments (text, stamps, drawings) | `smm2.comments` (status, coordinates, text/stamp/picture metadata); drawings in `comment/<id>` and `comment_rel/<id>` |
 | Level body (`.bcd`) | MinIO bucket `nex-smm2`, key `course/<dataId>.bcd` |
 | Course thumbnail / replay | `relation/<dataId>/<type>` (1 one-screen, 2 entire, 3 report, 4–5 course assets) |
 | Play / world-record replay | `replay/<dataId>/<type>/<objectId>` (types 6–13, player-uploaded before `PostPlayResult`) |
@@ -28,13 +29,17 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | --- | --- |
 | 66 `PreparePostObjectCourse` | new pending course (cap 32 per maker), answers `DataStoreReqPostInfo` with the S3 POST form |
 | 68 `CompletePostObjectsCourse`, 26 `CompletePostObject` | course becomes visible; body size read back from the bucket |
-| 132 `PreparePostRelationObject` | S3 POST form for owner course assets (types 1–5) or player play/world-record replays on published courses (types 6–13, unique object ID) |
+| 132 `PreparePostRelationObject` | S3 POST form for comment picture aux blobs (type 0, keyed by owned `comment_id`), owner course assets (types 1–5), or player play/world-record replays on published courses (types 6–13, unique object ID) |
 | 25 `PrepareGetObject` | presigned GET for a visible course body; records non-owner fetch in `smm2.fetches` for pause-menu voting |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
 | 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists with signed thumbnail URLs and per-caller play/rating status (`play_status`: 0/2/3, `rating_status`: 1/2/3/4) |
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
-| 61 `CanPostRatingAndComment` | grants rating permission (`true`, reason `0`) for an unvoted published course by another maker, or `false` (reason `2`) otherwise; comments remain disabled |
+| 61 `CanPostRatingAndComment` | grants rating permission (`true`, reason `0`) for an unvoted published course by another maker (`false`, reason `2` otherwise) and comment permission (`true`, reason `0`, limit map `{0: 50, 1: 50}`) on any published course |
+| 88–90 `PreparePostObjectCommentPicture` / `CompletePostObject(s)CommentPicture` | three-step hand-drawn comment upload (`0x58` → `0x84` type `0` → `0x5A`, with idempotent `0x59`); stored under `comment/<id>` and served via `/preview/` when `SMM2_PREVIEW_URL` is set |
+| 91 `PostCommentText`, 92 `PostCommentStamp` | creates a visible text (`kind=1`) or stamp (`kind=2`) comment on a published course (capped at 50 per player per course, 200 per course) and returns its ID |
+| 93 `DeleteComment` | deletes a comment when called by either its author or the course creator |
+| 94 `SearchCommentsInOrder`, 95 `SearchComments` | lists visible comments on a published course newest first (`0x5E` paginated with `reachedEnd`, `0x5F` up to 100 in-course comments) |
 | 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result (version 0/1 with optional replay relation IDs; acknowledges pause-menu `attempts=0` reports without counting a play). An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
@@ -77,7 +82,7 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
   has a zero ID and blank code. Confirm the client accepts that convention,
   both option masks and DataStore::NotFound with two independent profiles.
   Test a published course, maker, unknown code and deleted test upload.
-* Comments and bookmarks are still unavailable.
+* Bookmarks are still unavailable.
 
 ## Single-course results
 
@@ -91,7 +96,7 @@ Version 3.0.3 sends a version 1 report (51 bytes when replay strings are empty, 
 
 ### Console previews
 
-Course World truncates thumbnail URLs at 255 bytes. Set `SMM2_PREVIEW_URL` to a short public origin and route only GET requests under `/preview/` there to the title’s `SMM2_API_ADDR` listener. Keep the internal `/v1/` routes private. The preview handler verifies the expiry and HMAC before fetching a one-screen or entire thumbnail from storage. It returns the original JPEG bytes with a content length. Course bodies still use direct S3 downloads. With no preview origin or listener, the server falls back to direct signed S3 URLs for thumbnails, which can exceed the game’s limit.
+Course World truncates thumbnail and comment picture URLs at 255 bytes. Set `SMM2_PREVIEW_URL` to a short public origin and route only GET requests under `/preview/` there to the title’s `SMM2_API_ADDR` listener. Keep the internal `/v1/` routes private. The preview handler verifies the expiry and HMAC before fetching a one-screen/entire thumbnail or comment picture from storage. It returns the original image bytes with a content length. Course bodies still use direct S3 downloads. With no preview origin or listener, the server falls back to direct signed S3 URLs, which can exceed the game’s limit.
 
 ## Read API (for the course site)
 
