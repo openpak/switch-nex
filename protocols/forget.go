@@ -68,6 +68,7 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 		delete(e.s2Companion.playlogs, p)
 	}
 	e.s2Companion.mu.Unlock()
+	e.s2Companion.rewardsSync.forgetPIDs(pids)
 
 	e.armsFests.mu.Lock()
 	for _, t := range e.armsFests.tallies {

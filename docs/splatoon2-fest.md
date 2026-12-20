@@ -26,15 +26,15 @@ Standard DataStore methods (`0x01..0x2E`) are served by `CoreDataStore` (`title-
 
 - `0x31` `GetCoconutObjects` (`CoconutGetParam` -> `(list<CoconutGetInfo>, list<qResult>)`): serves Inkopolis Square player drawings backed by `CoreDataStore`, excluding PlayLog objects and filtering out entries without a valid `0x1B8+` Coconut `MetaBinary` header (`totalSize == len`, `headerSize == 0x1A0`, `drawingLen <= len - 0x1B8`) because Splatoon 2's `CoconutMgr` dereferences `MetaBinary.data()` unconditionally and crashes on empty metadata.
 - `0x32` Coconut post action (`Struct{dataId u64, str1 String, str2 String}` -> empty).
-- `0x37` `GetAnemoOrder` (empty -> `Struct(0){int32 gearKind, int32 gearId, int32 mainSkill, int32 price}`): returns pending Annie's Gear Shop / OpenPak Rewards gear order for Murch (`-1,-1,-1,-1` when none).
-- `0x38` `CompleteAnemoOrder` (`Struct(0){int32, int32, int32, int32}` -> empty): called by Murch after pickup; clears the pending order and emits `splatoon2_anemo_pickups` to Rewards.
+- `0x37` `GetAnemoOrder` (empty -> `Struct(0){int32 gearKind, int32 gearId, int32 mainSkill, int32 price}`): auto-syncs owned `splatoon-2` items from OpenPak Rewards (`GET /internal/v1/adapter/inventory`, ETag-cached, using `REWARDS_URL` or `REWARDS_EVENTS_URL` + `REWARDS_KEY`/`REWARDS_EVENTS_KEY`) into the player's persisted delivery queue, promotes into `Pending` when empty, and returns the pending Annie's Gear Shop / OpenPak Rewards gear order for Murch (`-1,-1,-1,-1` when none).
+- `0x38` `CompleteAnemoOrder` (`Struct(0){int32, int32, int32, int32}` -> empty): called by Murch after pickup; clears the pending order, immediately promotes the next queued item (if any), and emits `splatoon2_anemo_pickups` to Rewards.
 - `0x3D` (VS battle result) and `0x45` (Salmon Run result): empty success, recording Battle History entries and emitting `splatoon2_battles` to Rewards.
 - `0x42` `PreparePostPlayLog` (-> `DataStoreReqPostInfo` backed by `CoreDataStore`, tagged `s2_playlog`), also recording PlayLog history and emitting `splatoon2_battles`.
 - `0x43` `PrepareGetPlayLog` (`PlayLogPrepareGetParam` -> `DataStoreReqGetInfo`).
 - `0x2F`, `0x30`, `0x33..0x36`, `0x39..0x3C`, `0x3E..0x41`, `0x44`: telemetry uploads (empty success).
 
 Internal companion endpoints on `:22322` (guarded by `X-Internal-Key: $NX_INTERNAL_KEY`):
-- `GET|PUT|DELETE /internal/v1/s2/anemo/{pid}` — inspect, queue, or cancel a player's Murch SplatNet / Rewards gear order
+- `GET|PUT|DELETE /internal/v1/s2/anemo/{pid}` — inspect (with live Rewards sync and `queue`), queue (appending behind an active order rather than overwriting), or cancel a player's Murch SplatNet / Rewards gear order (promoting the next queued item; supports `?index=<n>`, `?scope=queue`, and `?scope=all`)
 - `GET /internal/v1/s2/playlogs/{pid}` — read a player's last 50 PlayLog / VS / Salmon Run entries
 
 ## Read-only HTTP tallies (`:22322`)

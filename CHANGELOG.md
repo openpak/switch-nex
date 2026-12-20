@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **Splatoon 2 automatic Rewards gear delivery queue (`protocols/splatoon2_anemo.go`, `protocols/splatoon2_anemo_rewards.go`, `cmd/switch-nexd/splatoon2_fest_http.go`, `openpak/prds#654`):**
+  - Auto-sync owned `splatoon-2` items from OpenPak Rewards (`GET /internal/v1/adapter/inventory` via `REWARDS_URL` / `REWARDS_EVENTS_URL` with ETag caching and lazy catalog label lookup) into a persisted per-player Murch delivery queue (`s2_anemo` blob, cleared on account erasure) whenever the console calls `0x73/0x37 GetAnemoOrder` or OpenSplat reads `/internal/v1/s2/anemo/{pid}`.
+  - Automatically populate `Pending` when empty and immediately promote the next queued item on Murch pickup (`0x73/0x38 CompleteAnemoOrder`) or active cancellation (`DELETE /internal/v1/s2/anemo/{pid}`).
+  - Updated `PUT /internal/v1/s2/anemo/{pid}` to queue behind an active order instead of overwriting it, and added `?index=<n>` and `?scope=queue|all` queue management options on `DELETE`.
+
 - **Private Battle / MatchmakeExtension (`0x6D`) fixes (`openpak/prds#641`):**
   - Parse optional trailing NEX 4.0 `JoinMatchmakeSessionParam` fields (`AdditionalParticipants`, `GIDForParticipationCheck`, `Option`, `Behavior`, `StrUserPassword`, `StrSystemPassword`) in `0x6D/0x27` (`JoinMatchmakeSessionWithParam`), enforcing `UserPassword` (`0x000300D5`), `SystemPassword` (`0x000300D6`), and `MaxParticipants` (`0x000300C8`) while preserving PICO PARK's `ResultSessionVoid` full-room response and password-free `0x07`/`0x1E`/`0x3B` joins.
   - Keep `UserPasswordEnabled` synced with `UserPassword` on session creation (`0x06`/`0x26`, including under `ForceOpenParticipation`) and partial updates (`0x6D/0x2C` flag `0x0100`).

@@ -14,10 +14,12 @@
 package protocols
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,9 @@ const (
 	s2MaxAnemoOrders    = 4096
 )
 
+// ErrBadAnemoQueueIndex indicates an out-of-range Splatoon 2 delivery queue index.
+var ErrBadAnemoQueueIndex = errors.New("invalid anemo queue index")
+
 // AnemoOrder is a pending Splatoon 2 SplatNet / Rewards gear order awaiting pickup from Murch.
 type AnemoOrder struct {
 	GearKind  int32     `json:"gear_kind"`  // 0=Shoes, 1=Clothes, 2=Head
@@ -39,14 +44,18 @@ type AnemoOrder struct {
 	Price     int32     `json:"price"`      // In-game gold coins paid to Murch (0 for Rewards redemptions)
 	Source    string    `json:"source,omitempty"`
 	Label     string    `json:"label,omitempty"`
+	ItemID    string    `json:"item_id,omitempty"`
+	GameRef   string    `json:"game_ref,omitempty"`
 	OrderedAt time.Time `json:"ordered_at"`
 }
 
 // AnemoStatus is a player's current Murch SplatNet Gear Shop order state.
 type AnemoStatus struct {
-	Pending        *AnemoOrder `json:"pending"`
-	CompletedCount int         `json:"completed_count"`
-	LastPickedUpAt *time.Time  `json:"last_picked_up_at,omitempty"`
+	Pending        *AnemoOrder      `json:"pending"`
+	Queue          []AnemoOrder     `json:"queue,omitempty"`
+	Delivered      map[string]int64 `json:"delivered,omitempty"`
+	CompletedCount int              `json:"completed_count"`
+	LastPickedUpAt *time.Time       `json:"last_picked_up_at,omitempty"`
 }
 
 // PlayLogEntry records one uploaded Splatoon 2 PlayLog or battle/Salmon Run completion.
@@ -60,10 +69,54 @@ type PlayLogEntry struct {
 }
 
 type s2CompanionStore struct {
-	mu       sync.Mutex
-	anemo    map[uint64]*AnemoStatus
-	playlogs map[uint64][]PlayLogEntry
-	seq      uint64
+	mu          sync.Mutex
+	anemo       map[uint64]*AnemoStatus
+	playlogs    map[uint64][]PlayLogEntry
+	seq         uint64
+	rewardsSync s2RewardsSyncState
+}
+
+func cloneAnemoStatus(st *AnemoStatus) AnemoStatus {
+	if st == nil {
+		return AnemoStatus{}
+	}
+	cp := *st
+	if st.Pending != nil {
+		o := *st.Pending
+		cp.Pending = &o
+	}
+	if len(st.Queue) > 0 {
+		cp.Queue = append([]AnemoOrder(nil), st.Queue...)
+	} else {
+		cp.Queue = nil
+	}
+	if len(st.Delivered) > 0 {
+		cp.Delivered = make(map[string]int64, len(st.Delivered))
+		for k, v := range st.Delivered {
+			cp.Delivered[k] = v
+		}
+	} else {
+		cp.Delivered = nil
+	}
+	if st.LastPickedUpAt != nil {
+		t := *st.LastPickedUpAt
+		cp.LastPickedUpAt = &t
+	}
+	return cp
+}
+
+func promoteAnemoLocked(cur *AnemoStatus) bool {
+	if cur == nil || cur.Pending != nil || len(cur.Queue) == 0 {
+		return false
+	}
+	next := cur.Queue[0]
+	cur.Pending = &next
+	if len(cur.Queue) > 1 {
+		cur.Queue = append([]AnemoOrder(nil), cur.Queue[1:]...)
+	} else {
+		cur.Queue = nil
+	}
+	return true
 }
 
 func (s *s2CompanionStore) loadAnemoLocked(pid uint64, st AnemoStatus) {
@@ -73,15 +126,7 @@ func (s *s2CompanionStore) loadAnemoLocked(pid uint64, st AnemoStatus) {
 	if _, exists := s.anemo[pid]; !exists && len(s.anemo) >= s2MaxAnemoOrders {
 		return
 	}
-	cp := st
-	if st.Pending != nil {
-		o := *st.Pending
-		cp.Pending = &o
-	}
-	if st.LastPickedUpAt != nil {
-		t := *st.LastPickedUpAt
-		cp.LastPickedUpAt = &t
-	}
+	cp := cloneAnemoStatus(&st)
 	s.anemo[pid] = &cp
 }
 
@@ -95,29 +140,34 @@ func (s *s2CompanionStore) loadPlayLogsLocked(pid uint64, list []PlayLogEntry) {
 	s.playlogs[pid] = append([]PlayLogEntry(nil), list...)
 }
 
-// S2AnemoStatus returns a player's pending Murch gear order and completion count.
-func (e *Env) S2AnemoStatus(pid uint64) AnemoStatus {
+func (e *Env) s2AnemoStatus(pid uint64, forceRevalidate bool) AnemoStatus {
+	e.syncS2Rewards(context.Background(), pid, forceRevalidate)
 	e.hydrate()
 	st := &e.s2Companion
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	cur := st.anemo[pid]
 	if cur == nil {
+		st.mu.Unlock()
 		return AnemoStatus{}
 	}
-	cp := *cur
-	if cur.Pending != nil {
-		o := *cur.Pending
-		cp.Pending = &o
+	promoted := promoteAnemoLocked(cur)
+	snap := cloneAnemoStatus(cur)
+	st.mu.Unlock()
+	if promoted {
+		e.keepS2Anemo(pid, snap)
 	}
-	if cur.LastPickedUpAt != nil {
-		t := *cur.LastPickedUpAt
-		cp.LastPickedUpAt = &t
-	}
-	return cp
+	snap.Delivered = nil
+	return snap
 }
 
-// SetS2AnemoOrder queues a SplatNet / Rewards gear order for Murch delivery in Splatoon 2.
+// S2AnemoStatus syncs newly redeemed Splatoon 2 Rewards gear and returns the player's pending
+// Murch gear order, waiting delivery queue, and completion count.
+func (e *Env) S2AnemoStatus(pid uint64) AnemoStatus {
+	return e.s2AnemoStatus(pid, true)
+}
+
+// SetS2AnemoOrder writes a SplatNet / Rewards gear order into Pending when empty, or appends it
+// to the player's delivery queue when an order is already awaiting pickup from Murch.
 func (e *Env) SetS2AnemoOrder(pid uint64, order AnemoOrder) error {
 	if pid == 0 {
 		return errors.New("pid is required")
@@ -128,11 +178,21 @@ func (e *Env) SetS2AnemoOrder(pid uint64, order AnemoOrder) error {
 	if order.GearID < 0 || order.MainSkill < 0 || order.Price < 0 {
 		return errors.New("gear_id, main_skill, and price must be non-negative")
 	}
+	order.Label = strings.TrimSpace(order.Label)
 	if len(order.Label) > 120 {
 		order.Label = order.Label[:120]
 	}
+	order.Source = strings.TrimSpace(order.Source)
 	if len(order.Source) > 32 {
 		order.Source = order.Source[:32]
+	}
+	order.ItemID = strings.TrimSpace(order.ItemID)
+	if len(order.ItemID) > 96 {
+		order.ItemID = order.ItemID[:96]
+	}
+	order.GameRef = strings.TrimSpace(order.GameRef)
+	if len(order.GameRef) > 64 {
+		order.GameRef = order.GameRef[:64]
 	}
 	if order.OrderedAt.IsZero() {
 		order.OrderedAt = time.Now().UTC()
@@ -149,32 +209,103 @@ func (e *Env) SetS2AnemoOrder(pid uint64, order AnemoOrder) error {
 		cur = &AnemoStatus{}
 		st.anemo[pid] = cur
 	}
-	cpOrder := order
-	cur.Pending = &cpOrder
-	snap := *cur
-	snap.Pending = &cpOrder
+	if order.ItemID != "" {
+		if cur.Delivered == nil {
+			cur.Delivered = map[string]int64{}
+		}
+		if _, seen := cur.Delivered[order.ItemID]; !seen {
+			cur.Delivered[order.ItemID] = order.OrderedAt.Unix()
+		}
+	}
+	if cur.Pending == nil {
+		cpOrder := order
+		cur.Pending = &cpOrder
+	} else if !sameAnemoOrder(*cur.Pending, order) {
+		dup := false
+		for _, existing := range cur.Queue {
+			if sameAnemoOrder(existing, order) {
+				dup = true
+				break
+			}
+		}
+		if !dup && len(cur.Queue) < s2AnemoMaxQueue {
+			cur.Queue = append(cur.Queue, order)
+		}
+	}
+	snap := cloneAnemoStatus(cur)
 	st.mu.Unlock()
 
 	e.keepS2Anemo(pid, snap)
-	log.Printf("[%s] anemo: queued pid=%s kind=%d gear=%d skill=%d price=%d source=%q",
-		e.Name, redact.Tag(pid), order.GearKind, order.GearID, order.MainSkill, order.Price, order.Source)
+	log.Printf("[%s] anemo: queued pid=%s kind=%d gear=%d skill=%d price=%d source=%q queue=%d",
+		e.Name, redact.Tag(pid), order.GearKind, order.GearID, order.MainSkill, order.Price, order.Source, len(snap.Queue))
 	return nil
 }
 
-// CancelS2AnemoOrder clears a player's pending Murch gear order.
+// CancelS2AnemoOrder clears a player's pending Murch gear order and immediately promotes the next
+// queued item (if any) into Pending.
 func (e *Env) CancelS2AnemoOrder(pid uint64) {
 	e.hydrate()
 	st := &e.s2Companion
 	st.mu.Lock()
 	cur := st.anemo[pid]
-	if cur == nil || cur.Pending == nil {
+	if cur == nil || (cur.Pending == nil && len(cur.Queue) == 0) {
 		st.mu.Unlock()
 		return
 	}
 	cur.Pending = nil
-	snap := *cur
+	promoteAnemoLocked(cur)
+	snap := cloneAnemoStatus(cur)
 	st.mu.Unlock()
 	e.keepS2Anemo(pid, snap)
+}
+
+// DeleteS2AnemoQueueItem removes one waiting item from the player's Splatoon 2 delivery queue.
+func (e *Env) DeleteS2AnemoQueueItem(pid uint64, index int) error {
+	e.hydrate()
+	st := &e.s2Companion
+	st.mu.Lock()
+	cur := st.anemo[pid]
+	if cur == nil || index < 0 || index >= len(cur.Queue) {
+		st.mu.Unlock()
+		return fmt.Errorf("%w: %d", ErrBadAnemoQueueIndex, index)
+	}
+	next := make([]AnemoOrder, 0, len(cur.Queue)-1)
+	next = append(next, cur.Queue[:index]...)
+	next = append(next, cur.Queue[index+1:]...)
+	cur.Queue = next
+	snap := cloneAnemoStatus(cur)
+	st.mu.Unlock()
+	e.keepS2Anemo(pid, snap)
+	return nil
+}
+
+// ClearS2AnemoOrders clears waiting queued items, and optionally also clears the active Pending order.
+func (e *Env) ClearS2AnemoOrders(pid uint64, includePending bool) {
+	e.hydrate()
+	st := &e.s2Companion
+	st.mu.Lock()
+	cur := st.anemo[pid]
+	if cur == nil {
+		st.mu.Unlock()
+		return
+	}
+	changed := false
+	if len(cur.Queue) > 0 {
+		cur.Queue = nil
+		changed = true
+	}
+	if includePending && cur.Pending != nil {
+		cur.Pending = nil
+		changed = true
+	}
+	var snap AnemoStatus
+	if changed {
+		snap = cloneAnemoStatus(cur)
+	}
+	st.mu.Unlock()
+	if changed {
+		e.keepS2Anemo(pid, snap)
+	}
 }
 
 // S2PlayLogs returns a player's most recent recorded PlayLog / battle entries, newest first.
@@ -193,7 +324,7 @@ func (e *Env) S2PlayLogs(pid uint64) []PlayLogEntry {
 }
 
 func s2GetAnemoOrder(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
-	status := env.S2AnemoStatus(pid)
+	status := env.s2AnemoStatus(pid, false)
 	w := rmc.NewWriter()
 	w.StructOf(0, func(w *rmc.Writer) {
 		if status.Pending == nil {
@@ -245,8 +376,9 @@ func s2CompleteAnemoOrder(env *Env, pid uint64, msg *rmc.RMCMessage) []byte {
 		cur.CompletedCount++
 		cur.LastPickedUpAt = &now
 	}
+	promoteAnemoLocked(cur)
 	count := cur.CompletedCount
-	snap := *cur
+	snap := cloneAnemoStatus(cur)
 	st.mu.Unlock()
 
 	env.keepS2Anemo(pid, snap)

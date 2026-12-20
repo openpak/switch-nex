@@ -104,7 +104,7 @@ func TestSplatoon2FestsEndpoint(t *testing.T) {
 	}
 
 	// Internal Anemo gear order & PlayLog history endpoints.
-	reqPut := httptest.NewRequest("PUT", "/internal/v1/s2/anemo/171", strings.NewReader(`{"gear_kind":2,"gear_id":3000,"main_skill":201,"price":0,"source":"rewards","label":"Studio Headphones"}`))
+	reqPut := httptest.NewRequest("PUT", "/internal/v1/s2/anemo/171", strings.NewReader(`{"gear_kind":2,"gear_id":3000,"main_skill":201,"price":0,"source":"rewards","item_id":"s2-h-1","label":"Studio Headphones"}`))
 	reqPut.Header.Set("X-Internal-Key", "secret")
 	recPut := httptest.NewRecorder()
 	mux.ServeHTTP(recPut, reqPut)
@@ -112,12 +112,39 @@ func TestSplatoon2FestsEndpoint(t *testing.T) {
 		t.Fatalf("anemo put: status=%d body=%s", recPut.Code, recPut.Body.String())
 	}
 
+	// Second PUT queues behind the active order rather than replacing it.
+	reqPut2 := httptest.NewRequest("PUT", "/internal/v1/s2/anemo/171", strings.NewReader(`{"gear_kind":1,"gear_id":5006,"main_skill":104,"price":0,"source":"rewards","item_id":"s2-c-1","label":"Black Inky Rider"}`))
+	reqPut2.Header.Set("X-Internal-Key", "secret")
+	recPut2 := httptest.NewRecorder()
+	mux.ServeHTTP(recPut2, reqPut2)
+	if recPut2.Code != http.StatusOK || !strings.Contains(recPut2.Body.String(), `"gear_id":3000`) || !strings.Contains(recPut2.Body.String(), `"queue":[`) || !strings.Contains(recPut2.Body.String(), `"gear_id":5006`) {
+		t.Fatalf("anemo second put should queue: status=%d body=%s", recPut2.Code, recPut2.Body.String())
+	}
+
+	// Bad queue index returns 400.
+	reqBadIdx := httptest.NewRequest("DELETE", "/internal/v1/s2/anemo/171?index=5", nil)
+	reqBadIdx.Header.Set("X-Internal-Key", "secret")
+	recBadIdx := httptest.NewRecorder()
+	mux.ServeHTTP(recBadIdx, reqBadIdx)
+	if recBadIdx.Code != http.StatusBadRequest {
+		t.Fatalf("anemo bad index: want 400, got %d", recBadIdx.Code)
+	}
+
+	// Cancelling active order promotes queued 5006; cancelling again leaves pending:null.
 	reqDel := httptest.NewRequest("DELETE", "/internal/v1/s2/anemo/171", nil)
 	reqDel.Header.Set("X-Internal-Key", "secret")
 	recDel := httptest.NewRecorder()
 	mux.ServeHTTP(recDel, reqDel)
-	if recDel.Code != http.StatusOK || !strings.Contains(recDel.Body.String(), `"pending":null`) {
-		t.Fatalf("anemo delete: status=%d body=%s", recDel.Code, recDel.Body.String())
+	if recDel.Code != http.StatusOK || !strings.Contains(recDel.Body.String(), `"gear_id":5006`) {
+		t.Fatalf("anemo delete should promote 5006: status=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+
+	reqDel2 := httptest.NewRequest("DELETE", "/internal/v1/s2/anemo/171", nil)
+	reqDel2.Header.Set("X-Internal-Key", "secret")
+	recDel2 := httptest.NewRecorder()
+	mux.ServeHTTP(recDel2, reqDel2)
+	if recDel2.Code != http.StatusOK || !strings.Contains(recDel2.Body.String(), `"pending":null`) {
+		t.Fatalf("anemo final delete: status=%d body=%s", recDel2.Code, recDel2.Body.String())
 	}
 
 	reqPL := httptest.NewRequest("GET", "/internal/v1/s2/playlogs/171", nil)

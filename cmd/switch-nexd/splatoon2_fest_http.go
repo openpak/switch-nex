@@ -4,8 +4,10 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/openpak/switch-nex/protocols"
 )
@@ -118,7 +120,33 @@ func (s *service) splatoon2AnemoDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad pid", http.StatusBadRequest)
 		return
 	}
-	s.env.CancelS2AnemoOrder(pid)
+	q := r.URL.Query()
+	if rawIdx := strings.TrimSpace(q.Get("index")); rawIdx != "" {
+		idx, err := strconv.Atoi(rawIdx)
+		if err != nil || idx < 0 {
+			http.Error(w, "invalid queue index", http.StatusBadRequest)
+			return
+		}
+		if err := s.env.DeleteS2AnemoQueueItem(pid, idx); err != nil {
+			if errors.Is(err, protocols.ErrBadAnemoQueueIndex) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.env.S2AnemoStatus(pid))
+		return
+	}
+	switch strings.TrimSpace(q.Get("scope")) {
+	case "queue":
+		s.env.ClearS2AnemoOrders(pid, false)
+	case "all":
+		s.env.ClearS2AnemoOrders(pid, true)
+	default:
+		s.env.CancelS2AnemoOrder(pid)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.env.S2AnemoStatus(pid))
 }
