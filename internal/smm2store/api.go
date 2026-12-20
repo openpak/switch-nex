@@ -34,6 +34,11 @@ type API struct {
 var styles = []string{"Super Mario Bros.", "Super Mario Bros. 3", "Super Mario World", "New Super Mario Bros. U", "Super Mario 3D World"}
 var themes = []string{"Ground", "Underground", "Castle", "Airship", "Underwater", "Ghost House", "Snow", "Desert", "Sky", "Forest"}
 var difficulties = []string{"Easy", "Normal", "Expert", "Super Expert"}
+var courseTags = []string{
+	"", "Standard", "Puzzle-Solving", "Speedrun", "Autoscroll", "Auto-Mario",
+	"Short and Sweet", "Multiplayer Versus", "Themed", "Music", "Art",
+	"Technical", "Shooter", "Boss Battle", "Single Player", "Link",
+}
 
 type courseJSON struct {
 	Game         string    `json:"game"`
@@ -49,11 +54,14 @@ type courseJSON struct {
 	Tags         []string  `json:"tags"`
 	Created      time.Time `json:"created"`
 	Updated      time.Time `json:"updated"`
-	Stars        uint32    `json:"stars"`
-	Plays        uint32    `json:"plays"`
-	Clears       uint32    `json:"clears"`
-	Attempts     uint32    `json:"attempts"`
-	HasThumbnail bool      `json:"has_thumbnail"`
+	Stars         uint32    `json:"stars"`
+	Plays         uint32    `json:"plays"`
+	Clears        uint32    `json:"clears"`
+	Attempts      uint32    `json:"attempts"`
+	Comments      uint32    `json:"comments,omitempty"`
+	WorldRecordMS uint32    `json:"world_record_ms,omitempty"`
+	UploadTimeMS  uint32    `json:"upload_time_ms,omitempty"`
+	HasThumbnail  bool      `json:"has_thumbnail"`
 }
 
 type makerJSON struct {
@@ -78,12 +86,21 @@ func (a *API) courseJSON(c protocols.SMM2Course, names map[uint64]string) course
 	if _, e := c.Rel[protocols.SMM2RelEntire]; e {
 		has = true
 	}
+	tags := make([]string, 0, 2)
+	if t := pick(courseTags, c.Tag1); t != "" {
+		tags = append(tags, t)
+	}
+	if t := pick(courseTags, c.Tag2); t != "" && c.Tag2 != c.Tag1 {
+		tags = append(tags, t)
+	}
 	return courseJSON{
 		Game: "smm2", ID: protocols.SMM2CourseCode(c.DataID), DataID: c.DataID, Name: c.Name, Description: c.Description,
 		MakerID: protocols.SMM2MakerCode(c.Owner), MakerName: names[c.Owner],
 		Style: pick(styles, c.Style), Theme: pick(themes, c.Theme), Difficulty: pick(difficulties, c.Difficulty),
-		Tags: []string{}, Created: c.Created, Updated: c.Updated,
-		Stars: c.Stars, Plays: c.Plays, Clears: c.Clears, Attempts: c.Attempts, HasThumbnail: has && a.Blobs != nil,
+		Tags: tags, Created: c.Created, Updated: c.Updated,
+		Stars: c.Stars, Plays: c.Plays, Clears: c.Clears, Attempts: c.Attempts,
+		Comments: c.Comments, WorldRecordMS: c.RecordMS, UploadTimeMS: c.UploadTimeMS,
+		HasThumbnail: has && a.Blobs != nil,
 	}
 }
 
@@ -105,6 +122,8 @@ func (a *API) Handler() http.Handler {
 	if a.Blobs != nil && a.Blobs.cfg.PreviewURL != "" && a.Blobs.cfg.Secret != "" {
 		mux.HandleFunc("GET /preview/{expires}/relation/{course}/{kind}/{signature}", a.preview)
 		mux.HandleFunc("GET /preview/{expires}/comment/{id}/{signature}", a.previewComment)
+		mux.HandleFunc("GET /preview/{expires}/world/{id}/{signature}", a.previewWorld)
+		mux.HandleFunc("GET /preview/{expires}/event/{course}/{file}/{signature}", a.previewEvent)
 	}
 	mux.HandleFunc("GET /v1/courses", a.auth(a.listCourses))
 	mux.HandleFunc("GET /v1/courses/{id}", a.auth(a.getCourse))
@@ -112,6 +131,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/linked-makers", a.auth(a.linkedMakers))
 	mux.HandleFunc("GET /v1/makers", a.auth(a.listMakers))
 	mux.HandleFunc("GET /v1/makers/{id}", a.auth(a.getMaker))
+	mux.HandleFunc("GET /v1/worlds", a.auth(a.listWorlds))
 	return mux
 }
 
@@ -301,4 +321,52 @@ func (a *API) linkedMakers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string][]string{"makers": codes})
+}
+
+type worldJSON struct {
+	ID         string    `json:"id"`
+	MakerID    string    `json:"maker_id"`
+	MakerName  string    `json:"maker_name"`
+	Worlds     uint8     `json:"worlds"`
+	Levels     uint8     `json:"levels"`
+	PlanetType uint8     `json:"planet_type"`
+	Courses    []string  `json:"courses"`
+	Plays      uint32    `json:"plays"`
+	Clears     uint32    `json:"clears"`
+	Created    time.Time `json:"created"`
+}
+
+func (a *API) listWorlds(w http.ResponseWriter, r *http.Request) {
+	full, ok := a.Store.(protocols.SMM2FullBackend)
+	if !ok {
+		writeJSON(w, 200, map[string]any{"total": 0, "worlds": []worldJSON{}})
+		return
+	}
+	lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if lim <= 0 || lim > 100 {
+		lim = 50
+	}
+	wms, err := full.SearchWorldMapsPickUp(r.Context(), 0, lim)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "store"})
+		return
+	}
+	pids := make([]uint64, 0, len(wms))
+	for _, wm := range wms {
+		pids = append(pids, wm.Owner)
+	}
+	names, _ := a.Store.UserNames(r.Context(), pids)
+	out := make([]worldJSON, 0, len(wms))
+	for _, wm := range wms {
+		codes := make([]string, len(wm.CourseIDs))
+		for i, id := range wm.CourseIDs {
+			codes[i] = protocols.SMM2CourseCode(id)
+		}
+		out = append(out, worldJSON{
+			ID: wm.ID, MakerID: protocols.SMM2MakerCode(wm.Owner), MakerName: names[wm.Owner],
+			Worlds: wm.Worlds, Levels: wm.Levels, PlanetType: wm.PlanetType,
+			Courses: codes, Plays: wm.NinjiCounts[0], Clears: wm.NinjiCounts[1], Created: wm.Created,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"total": len(out), "worlds": out})
 }

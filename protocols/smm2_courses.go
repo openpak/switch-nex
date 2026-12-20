@@ -38,11 +38,9 @@ const (
 	SMM2Deleted  = 2
 )
 
-// SMM2MaxCourses is the "32/32" upload slot count of one maker.
-const SMM2MaxCourses = 32
-
 // Relation object types a console uploads next to a course (method 132).
-// Types 1..5 belong to the course upload; types 6..13 are player play/WR replays.
+// Types 1..5 belong to the course upload; types 6..13 are player play/WR replays;
+// types 14..40 cover Super World thumbnails and Ninji ghost replays.
 const (
 	SMM2RelOneScreen = 1
 	SMM2RelEntire    = 2
@@ -63,6 +61,10 @@ type SMM2Course struct {
 	Tag1, Tag2          uint8
 	ClearCondition      uint32
 	ClearMagnitude      uint16
+	UploadTimeMS        uint32
+	Unk1                uint8
+	Unk2                uint16
+	MetaBlob            []byte
 	Status              int
 	Created             time.Time
 	Updated             time.Time
@@ -72,6 +74,11 @@ type SMM2Course struct {
 	Clears              uint32
 	Attempts            uint32
 	Stars               uint32 // hearts
+	Boos                uint32 // private
+	VersusPlays         uint32
+	CoopPlays           uint32
+	WeeklyLikes         uint32
+	WeeklyPlays         uint32
 	Comments            uint32
 	BodySize            uint32
 	Rel                 map[uint8]uint32 // relation type -> uploaded size
@@ -81,10 +88,19 @@ type SMM2Course struct {
 // SMM2Query selects courses for a search method.
 type SMM2Query struct {
 	Owners            []uint64 // empty: every maker
+	FollowerOf        uint64   // when nonzero, courses posted by makers followed by this PID
 	EndlessDifficulty *uint8   // nil outside Endless, 0 is Easy
+	Difficulty        *uint8   // optional filter (0..3)
+	Style             *uint8   // optional game style filter (0..4)
+	Theme             *uint8   // optional course theme filter (0..9)
+	Tags              []uint8  // optional tag filter (course must match at least one non-zero tag)
+	RejectRegions     []uint8  // optional excluded maker regions
 	ExcludeOwner      uint64
-	Sort              string // "newest" (default), "stars", "plays"
-	Text              string // name/description substring, read API only
+	ExcludeCourses    []uint64 // optional excluded course IDs (e.g., already played in Endless)
+	RequireBody       bool     // require body_size > 0
+	Random            bool     // random ordering (Battle / Endless / PickUp)
+	Sort              string   // "newest" (default), "stars", "plays", "hot", "popular", "clear_rate_asc", "clear_rate_desc", "updated"
+	Text              string   // name/description substring, read API only
 	Offset            int
 	Limit             int
 	Since             time.Time // updated at or after, read API only
@@ -211,19 +227,22 @@ func SMM2MakerCode(pid uint64) string { return makerCode(pid) }
 
 // --- request parsing ------------------------------------------------------
 
-// postCourseParam is what PreparePostCourseParam yields. Mapping is inferred.
+// postCourseParam is what PreparePostCourseParam yields.
 type postCourseParam struct {
 	Name, Description string
 	Style, Theme      uint8
+	Tag1, Tag2        uint8
+	UploadTimeMS      uint32
+	Unk1              uint8
+	Unk2              uint16
+	MetaBlob          []byte
 	ClearCondition    uint32
 	ClearMagnitude    uint16
 }
 
-// parsePreparePostCourse reads PreparePostCourseParam's documented layout:
-// string, string, u32, bool, u8, u8, u32 x4, qbuffer, u8, u32, u16, u16, bool,
-// u32, u32, list<string>. Fields the wiki calls Unknown are assigned by the
-// order CourseInfo uses (name, description, ..., style, theme, ...,
-// clear condition, magnitude); a short or odd parameter yields what was read.
+// parsePreparePostCourse reads PreparePostCourseParam's 3.0.3 layout (@ 0x5f2950):
+// string name, string desc, u32 size, bool, u8 style, u8 theme, u32 x4, qbuffer,
+// u8 unk1, u32 clearCond, u16 clearMag, u16 unk2, bool, u32 tag1, u32 tag2, list<string>.
 func parsePreparePostCourse(r *rmc.Reader) postCourseParam {
 	var p postCourseParam
 	p.Name, _ = r.String()
@@ -232,13 +251,22 @@ func parsePreparePostCourse(r *rmc.Reader) postCourseParam {
 	r.Bool()
 	p.Style, _ = r.U8()
 	p.Theme, _ = r.U8()
-	for range 4 {
+	p.UploadTimeMS, _ = r.U32()
+	for range 3 {
 		r.U32()
 	}
-	r.QBuffer()
-	r.U8()
+	p.MetaBlob, _ = r.QBuffer()
+	p.Unk1, _ = r.U8()
 	p.ClearCondition, _ = r.U32()
 	p.ClearMagnitude, _ = r.U16()
+	p.Unk2, _ = r.U16()
+	r.Bool()
+	if t1, err := r.U32(); err == nil && t1 <= 15 {
+		p.Tag1 = uint8(t1)
+	}
+	if t2, err := r.U32(); err == nil && t2 <= 15 {
+		p.Tag2 = uint8(t2)
+	}
 	return p
 }
 
@@ -264,7 +292,43 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	ctx, cancel := ctxDB()
 	defer cancel()
 	switch msg.MethodID {
-	case 108, 109, 110, 111, 112, 113, 114, 116:
+	case 0x91, 0x92: // 145/146 Debug*AdditionalMiiClothes
+		return errorResp(msg, rmc.ResultAccessDenied), true
+	case 0x85: // 133 CompletePostRelationObject (legacy ack)
+		return success(msg, nil), true
+	case 0x43: // 67 CompletePostObjectCourse (legacy alias of 0x1A)
+		_, p, err := r.Struct()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		id, err := p.U64()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		ok, err := p.Bool()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if !ok {
+			env.SMM2.DeleteCourse(ctx, c.PID, id)
+			return success(msg, nil), true
+		}
+		if !smm2Finish(ctx, env, c.PID, id) {
+			return errorResp(msg, rmc.ResultDataStoreNotFound), true
+		}
+		return success(msg, nil), true
+	case 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A,
+		0x3E, 0x3F, 0x40, 0x7D, 0x7E, 0x7F, 0x80, 0x81, 0x82,
+		0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E,
+		0x8F, 0x90, 0x93, 0xA7, 0xA8:
+		return smm2SocialMethods(ctx, env, c, msg, r)
+	case 0x63, 0x64, 0x65, 0x6A, 0x6B, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x94, 0x95, 0x96:
+		return smm2BattleMethods(ctx, env, c, msg, r)
+	case 0x9F, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6:
+		return smm2WorldMethods(ctx, env, c, msg, r)
+	case 0x55, 0x56, 0x57, 0x66, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0xA9:
+		return smm2EventMethods(ctx, env, c, msg, r)
+	case 108, 109, 110, 111, 112, 113, 114, 115, 116:
 		return smm2Endless(ctx, env, c, msg, r), true
 	case 0x4F: // SearchCoursesEndlessMode: options, count, difficulty.
 		_, p, err := r.Struct()
@@ -277,13 +341,28 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		if difficulty > 3 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
+		var excludeCourses []uint64
+		if full, ok := env.SMM2.(SMM2FullBackend); ok && c.PID != 0 {
+			if st, err := full.GetEndlessStatus(ctx, c.PID); err == nil && st.Runs[difficulty].State == 1 {
+				excludeCourses = st.Runs[difficulty].PlayedCourses
+			}
+		}
 		var courses []SMM2Course
 		if count != 0 {
 			courses, _, err = env.SMM2.Search(ctx, SMM2Query{
-				EndlessDifficulty: &difficulty, ExcludeOwner: c.PID, Limit: int(min(count, 100)),
+				EndlessDifficulty: &difficulty, ExcludeOwner: c.PID, ExcludeCourses: excludeCourses, Limit: int(min(count, 100)),
 			})
 			if err != nil {
 				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			// If excluding already-played courses exhausted the pool, allow repeats rather than returning empty.
+			if len(courses) == 0 && len(excludeCourses) > 0 {
+				courses, _, err = env.SMM2.Search(ctx, SMM2Query{
+					EndlessDifficulty: &difficulty, ExcludeOwner: c.PID, Limit: int(min(count, 100)),
+				})
+				if err != nil {
+					return errorResp(msg, rmc.ResultSystemError), true
+				}
 			}
 		}
 		states, err := smm2CourseStates(ctx, env, c.PID, courses)
@@ -323,6 +402,9 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			}
 			if cr, ok := got[id]; ok && cr.Status == SMM2Complete {
 				canComment = true
+				if owner, ok := env.getSMM2User(cr.Owner); ok && !owner.commentsOn() && cr.Owner != c.PID {
+					canComment = false
+				}
 				if cr.Owner != c.PID {
 					states, err := env.SMM2.PlayerCourseStates(ctx, c.PID, []uint64{id})
 					if err != nil {
@@ -357,7 +439,11 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 	case 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F:
 		return smm2CommentMethods(ctx, env, c, msg, r)
 	case 0x60: // PostPlayResult
-		return smm2PostResult(ctx, env.SMM2, c, msg), true
+		return smm2PostResult(ctx, env, c, msg), true
+	case 0x61: // 97 PostPlayResults
+		return smm2PostResultsBatch(ctx, env, c, msg, false), true
+	case 0x62: // 98 PostPlayResultsAccumulated
+		return smm2PostResultsBatch(ctx, env, c, msg, true), true
 	case 0x68: // PostRatingInfo: 0 = skip/none, 1 = like, 2 = boo.
 		info, ok := readSMM2RatingInfo(r)
 		if !ok || r.Remaining() != 0 {
@@ -367,8 +453,12 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			if c.PID == 0 {
 				return errorResp(msg, rmc.ResultInvalidArgument), true
 			}
-			if _, err := env.SMM2.Vote(ctx, info.courseID, c.PID, info.rating == 1); err != nil && !errors.Is(err, ErrInvalidSMM2Result) {
+			added, err := env.SMM2.Vote(ctx, info.courseID, c.PID, info.rating == 1)
+			if err != nil && !errors.Is(err, ErrInvalidSMM2Result) {
 				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			if added && info.rating == 1 {
+				smm2OnLikeRecorded(ctx, env, info.courseID, c.PID)
 			}
 		}
 		return success(msg, nil), true
@@ -395,17 +485,38 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			if c.PID == 0 {
 				return errorResp(msg, rmc.ResultInvalidArgument), true
 			}
-			if _, err := env.SMM2.Vote(ctx, info.courseID, c.PID, info.rating == 1); err != nil && !errors.Is(err, ErrInvalidSMM2Result) {
+			added, err := env.SMM2.Vote(ctx, info.courseID, c.PID, info.rating == 1)
+			if err != nil && !errors.Is(err, ErrInvalidSMM2Result) {
 				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			if added && info.rating == 1 {
+				smm2OnLikeRecorded(ctx, env, info.courseID, c.PID)
 			}
 		}
 		return success(msg, nil), true
-	case 0x67: // GetDeathPositions: no per-course death markers collected.
+	case 0x67: // 103 GetDeathPositions(u64 courseId) -> List<DeathPositionInfo{u64, u16, u16, bool}>
 		if r.Remaining() != 8 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
+		courseID, _ := r.U64()
+		var deaths []SMM2DeathPosition
+		if full, ok := env.SMM2.(SMM2FullBackend); ok && courseID != 0 {
+			var err error
+			deaths, err = full.GetDeaths(ctx, courseID, 200)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		}
 		w := rmc.NewWriter()
-		w.EmptyList()
+		w.List(len(deaths))
+		for _, d := range deaths {
+			w.StructOf(0, func(w *rmc.Writer) {
+				w.U64(d.Course)
+				w.U16(d.X)
+				w.U16(d.Y)
+				w.Bool(d.IsSubworld)
+			})
+		}
 		return success(msg, w.Bytes()), true
 	case 0x4B, 0x4C, 0x50, 0x51:
 		return smm2History(ctx, env, c.PID, msg, r), true
@@ -426,7 +537,8 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		pc := parsePreparePostCourse(p)
 		id, err := env.SMM2.NewCourse(ctx, SMM2Course{
 			Owner: c.PID, Name: pc.Name, Description: pc.Description, Style: pc.Style, Theme: pc.Theme,
-			ClearCondition: pc.ClearCondition, ClearMagnitude: pc.ClearMagnitude, Raw: msg.Body,
+			Tag1: pc.Tag1, Tag2: pc.Tag2, ClearCondition: pc.ClearCondition, ClearMagnitude: pc.ClearMagnitude,
+			UploadTimeMS: pc.UploadTimeMS, Unk1: pc.Unk1, Unk2: pc.Unk2, MetaBlob: pc.MetaBlob, Raw: msg.Body,
 		})
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
@@ -464,7 +576,9 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			// A refreshed description: only overwrite what the parameter carries.
 			if pc.Name != "" {
 				env.SMM2.UpdateCourse(ctx, SMM2Course{DataID: id, Owner: c.PID, Name: pc.Name, Description: pc.Description,
-					Style: pc.Style, Theme: pc.Theme, ClearCondition: pc.ClearCondition, ClearMagnitude: pc.ClearMagnitude})
+					Style: pc.Style, Theme: pc.Theme, Tag1: pc.Tag1, Tag2: pc.Tag2,
+					ClearCondition: pc.ClearCondition, ClearMagnitude: pc.ClearMagnitude,
+					UploadTimeMS: pc.UploadTimeMS, Unk1: pc.Unk1, Unk2: pc.Unk2, MetaBlob: pc.MetaBlob})
 			}
 		}
 		if ok := smm2Finish(ctx, env, c.PID, id); !ok {
@@ -473,6 +587,34 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			}
 			if !ok {
 				return errorResp(msg, rmc.ResultDataStoreNotFound), true
+			}
+		}
+		return success(msg, nil), true
+
+	case 0x45: // 69 UpdateCourseTag(UpdateCourseTagParam{u64 dataId, u8 tag1, u8 tag2}) -> empty
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		courseID, err := p.U64()
+		if err != nil || courseID == 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		tag1, err := p.U8()
+		if err != nil || tag1 > 15 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		tag2, err := p.U8()
+		if err != nil || tag2 > 15 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if full, ok := env.SMM2.(SMM2FullBackend); ok && c.PID != 0 {
+			updated, err := full.UpdateCourseTags(ctx, c.PID, courseID, tag1, tag2)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			if !updated {
+				return errorResp(msg, rmc.ResultAccessDenied), true
 			}
 		}
 		return success(msg, nil), true
@@ -544,6 +686,49 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		typ, ok := relationType(u)
 		if !ok || u[1] > smm2RelationMax {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if typ == 40 { // Ninji Speedrun / Event course ghost replay upload.
+			id, _ := strconv.ParseUint(strings.TrimSpace(ds), 10, 64)
+			if id == 0 || c.PID == 0 {
+				return errorResp(msg, rmc.ResultInvalidArgument), true
+			}
+			var rnd [8]byte
+			_, _ = rand.Read(rnd[:])
+			objID := fmt.Sprintf("ghost_%d_%s", id, hex.EncodeToString(rnd[:]))
+			url, fields, err := env.SMM2Blobs.PostForm(SMM2EventGhostKey(id, objID), smm2RelationMax, smm2URLTTL)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			w := rmc.NewWriter()
+			w.StructOf(0, func(w *rmc.Writer) {
+				w.String(objID)
+				w.String(url)
+				w.EmptyList()
+				formList(w, fields)
+				w.Buffer(nil)
+			})
+			return success(msg, w.Bytes()), true
+		}
+		if typ >= 20 { // Super World thumbnail upload.
+			if c.PID == 0 {
+				return errorResp(msg, rmc.ResultInvalidArgument), true
+			}
+			var rnd [8]byte
+			_, _ = rand.Read(rnd[:])
+			objID := "wm_" + hex.EncodeToString(rnd[:])
+			url, fields, err := env.SMM2Blobs.PostForm(SMM2WorldThumbnailKey(objID), smm2RelationMax, smm2URLTTL)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			w := rmc.NewWriter()
+			w.StructOf(0, func(w *rmc.Writer) {
+				w.String(objID)
+				w.String(url)
+				w.EmptyList()
+				formList(w, fields)
+				w.Buffer(nil)
+			})
+			return success(msg, w.Bytes()), true
 		}
 		id, _ := strconv.ParseUint(strings.TrimSpace(ds), 10, 64)
 		if typ >= 6 { // Player play/world-record replay upload (types 6..13).
@@ -685,6 +870,143 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		w.Raw(results.Bytes())
 		return success(msg, w.Bytes()), true
 
+	case 0x4D, 0x4E: // 77 SearchCoursesBattleMode, 78 SearchCoursesBattleModeByDifficulty
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if _, err := p.U32(); err != nil { // resultOption
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		count, err := p.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		q := SMM2Query{RequireBody: true, Random: true, Limit: int(min(max(count, 1), 100))}
+		if msg.MethodID == 0x4E {
+			diff, err := p.U8()
+			if err != nil {
+				return errorResp(msg, rmc.ResultInvalidArgument), true
+			}
+			if diff <= 3 {
+				q.Difficulty = &diff
+			}
+		}
+		var courses []SMM2Course
+		if count > 0 {
+			courses, _, err = env.SMM2.Search(ctx, q)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+			// Fall back to any difficulty if a specific difficulty band is currently empty.
+			if len(courses) == 0 && q.Difficulty != nil {
+				q.Difficulty = nil
+				courses, _, err = env.SMM2.Search(ctx, q)
+				if err != nil {
+					return errorResp(msg, rmc.ResultSystemError), true
+				}
+			}
+		}
+		states, err := smm2CourseStates(ctx, env, c.PID, courses)
+		if err != nil {
+			return errorResp(msg, rmc.ResultSystemError), true
+		}
+		w := rmc.NewWriter()
+		w.List(len(courses))
+		for _, cr := range courses {
+			writeSMM2CourseInfo(w, env, cr, states[cr.DataID])
+		}
+		return success(msg, w.Bytes()), true
+
+	case 0x52: // 82 SearchCoursesFolloweePostedBy(struct{u32 option, ResultRange}) -> (List<CourseInfo>, bool)
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if _, err := p.U32(); err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		_, rng, err := p.Struct()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		off, _ := rng.U32()
+		size, _ := rng.U32()
+		if c.PID == 0 {
+			return smm2CourseList(ctx, env, c.PID, msg, nil, false), true
+		}
+		lim := int(min(max(size, 1), 100))
+		found, total, err := env.SMM2.Search(ctx, SMM2Query{
+			FollowerOf: c.PID, Offset: int(min(off, 10000)), Limit: lim, Sort: "newest",
+		})
+		if err != nil {
+			return errorResp(msg, rmc.ResultSystemError), true
+		}
+		return smm2CourseListPaged(ctx, env, c.PID, msg, found, false, int(off), total), true
+
+	case 0x53: // 83 SearchCoursesTermsRanking (Hot Courses) -> (List<CourseInfo>, List<u32>, bool)
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if _, err := p.U32(); err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		_, rng, err := p.Struct()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		off, _ := rng.U32()
+		size, _ := rng.U32()
+		q := SMM2Query{Offset: int(min(off, 10000)), Limit: int(min(max(size, 1), 100)), Sort: "hot"}
+		if diff, err := p.U8(); err == nil && diff <= 3 {
+			q.Difficulty = &diff
+		}
+		if p.Remaining() > 0 {
+			if rej, err := readU8List(p); err == nil {
+				q.RejectRegions = rej
+			}
+		}
+		found, total, err := env.SMM2.Search(ctx, q)
+		if err != nil {
+			return errorResp(msg, rmc.ResultSystemError), true
+		}
+		return smm2CourseListPaged(ctx, env, c.PID, msg, found, true, int(off), total), true
+
+	case 0x54: // 84 SearchCoursesPickUp(struct{u32 option, u32 count, u8 difficulty}) -> List<CourseInfo>
+		_, p, err := r.Struct()
+		if err != nil || r.Remaining() != 0 {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		if _, err := p.U32(); err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		count, err := p.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
+		q := SMM2Query{Limit: int(min(max(count, 1), 100)), Sort: "hot"}
+		if diff, err := p.U8(); err == nil && diff <= 3 {
+			q.Difficulty = &diff
+		}
+		var courses []SMM2Course
+		if count > 0 {
+			courses, _, err = env.SMM2.Search(ctx, q)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		}
+		states, err := smm2CourseStates(ctx, env, c.PID, courses)
+		if err != nil {
+			return errorResp(msg, rmc.ResultSystemError), true
+		}
+		w := rmc.NewWriter()
+		w.List(len(courses))
+		for _, cr := range courses {
+			writeSMM2CourseInfo(w, env, cr, states[cr.DataID])
+		}
+		return success(msg, w.Bytes()), true
+
 	case 0x49, 0x48, 0x4A, 0x47: // Latest, Advanced, PostedBy, PointRanking
 		_, p, err := r.Struct()
 		if err != nil {
@@ -710,14 +1032,54 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			if len(owners) == 0 {
 				return smm2CourseList(ctx, env, c.PID, msg, nil, false), true
 			}
-		case 0x47:
-			q.Sort = "stars"
+		case 0x47: // PointRanking: difficulty, rejectRegions
+			q.Sort = "popular"
+			if diff, err := p.U8(); err == nil && diff <= 3 {
+				q.Difficulty = &diff
+			}
+			if p.Remaining() > 0 {
+				if rej, err := readU8List(p); err == nil {
+					q.RejectRegions = rej
+				}
+			}
+		case 0x48: // SearchCoursesAdvanced: difficulty, style, theme, tags, rejectRegions, sortType
+			if diff, err := p.U8(); err == nil && diff <= 3 {
+				q.Difficulty = &diff
+			}
+			if style, err := p.U8(); err == nil && style <= 4 {
+				q.Style = &style
+			}
+			if theme, err := p.U8(); err == nil && theme <= 9 {
+				q.Theme = &theme
+			}
+			if p.Remaining() > 0 {
+				if tags, err := readU8List(p); err == nil {
+					q.Tags = tags
+				}
+			}
+			if p.Remaining() > 0 {
+				if rej, err := readU8List(p); err == nil {
+					q.RejectRegions = rej
+				}
+			}
+			if sortType, err := p.U8(); err == nil {
+				switch sortType {
+				case 0:
+					q.Sort = "popular"
+				case 1:
+					q.Sort = "newest"
+				case 2:
+					q.Sort = "clear_rate_asc"
+				case 3:
+					q.Sort = "clear_rate_desc"
+				}
+			}
 		}
-		found, _, err := env.SMM2.Search(ctx, q)
+		found, total, err := env.SMM2.Search(ctx, q)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		return smm2CourseList(ctx, env, c.PID, msg, found, msg.MethodID == 0x47), true
+		return smm2CourseListPaged(ctx, env, c.PID, msg, found, msg.MethodID == 0x47, int(off), total), true
 	}
 	return nil, false
 }
@@ -758,12 +1120,36 @@ func readSMM2RatingInfo(r *rmc.Reader) (smm2RatingInfo, bool) {
 
 // relationType extracts the relation type from PreparePostRelationObjectParam's
 // four u32s: u[0] is the relation type (1..5 for course-upload assets, 6..13
-// for player play/WR replay blobs) and u[1] is the blob size in bytes.
+// for player play/WR replay blobs, 20..29 for Super World thumbnails, 40 for Ninji ghosts)
+// and u[1] is the blob size in bytes.
 func relationType(u [4]uint32) (uint8, bool) {
-	if u[0] >= 1 && u[0] <= 13 {
+	if (u[0] >= 1 && u[0] <= 13) || (u[0] >= 20 && u[0] <= 29) || u[0] == 40 {
 		return uint8(u[0]), true
 	}
 	return 0, false
+}
+
+func smm2OnLikeRecorded(ctx context.Context, env *Env, courseID, voter uint64) {
+	got, err := env.SMM2.GetCourses(ctx, []uint64{courseID})
+	if err != nil {
+		return
+	}
+	cr, ok := got[courseID]
+	if !ok || cr.Owner == 0 || cr.Owner == voter {
+		return
+	}
+	if env.Rewards != nil {
+		env.Rewards.Event(emit.Event{
+			ID:     fmt.Sprintf("smm2:like:%d:%d", courseID, voter),
+			Metric: "smm2_likes_received",
+			Player: &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", cr.Owner)},
+		})
+	}
+	if full, ok := env.SMM2.(SMM2FullBackend); ok {
+		_ = full.AddNotification(ctx, SMM2Notification{
+			Recipient: cr.Owner, Actor: voter, Course: courseID, Kind: 0,
+		})
+	}
 }
 
 func smm2CourseStates(ctx context.Context, env *Env, caller uint64, cs []SMM2Course) (map[uint64]SMM2PlayerCourseState, error) {
@@ -784,6 +1170,10 @@ func smm2CourseStates(ctx context.Context, env *Env, caller uint64, cs []SMM2Cou
 
 // smm2CourseList answers (List<CourseInfo>, [List<u32> ranks,] Bool).
 func smm2CourseList(ctx context.Context, env *Env, caller uint64, msg *rmc.RMCMessage, cs []SMM2Course, ranks bool) []byte {
+	return smm2CourseListPaged(ctx, env, caller, msg, cs, ranks, 0, len(cs))
+}
+
+func smm2CourseListPaged(ctx context.Context, env *Env, caller uint64, msg *rmc.RMCMessage, cs []SMM2Course, ranks bool, offset, total int) []byte {
 	states, err := smm2CourseStates(ctx, env, caller, cs)
 	if err != nil {
 		return errorResp(msg, rmc.ResultSystemError)
@@ -796,10 +1186,10 @@ func smm2CourseList(ctx context.Context, env *Env, caller uint64, msg *rmc.RMCMe
 	if ranks {
 		w.List(len(cs))
 		for i := range cs {
-			w.U32(uint32(i + 1))
+			w.U32(uint32(offset + i + 1))
 		}
 	}
-	w.Bool(true)
+	w.Bool(offset+len(cs) >= total)
 	return success(msg, w.Bytes())
 }
 
@@ -837,20 +1227,20 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course, st SMM2PlayerCo
 		w.U8(cr.Difficulty)
 		w.U8(cr.Tag1)
 		w.U8(cr.Tag2)
-		w.U8(0)
+		w.U8(cr.Unk1)
 		w.U32(cr.ClearCondition)
 		w.U16(cr.ClearMagnitude)
-		w.U16(0)
-		w.QBuffer(nil)
-		// play stats: 0 plays, 1 attempts, 2 unknown, 3 clears, 4 versus plays
-		u8u32Map(w, cr.Plays, cr.Attempts, 0, cr.Clears, 0)
-		u8u32Map(w, cr.Stars, 0, 0)         // ratings: 0 hearts
-		u8u32Map(w, 0)                      // unknown
-		w.StructOf(0, func(w *rmc.Writer) { // time stats
+		w.U16(cr.Unk2)
+		w.QBuffer(cr.MetaBlob)
+		// play stats: 0 plays, 1 attempts, 2 coop matches, 3 clears, 4 versus matches
+		u8u32Map(w, cr.Plays, cr.Attempts, cr.CoopPlays, cr.Clears, cr.VersusPlays)
+		u8u32Map(w, cr.Stars, 0, cr.Plays+cr.VersusPlays) // ratings: 0 hearts, 1 boos (kept 0/private), 2 unique+versus
+		u8u32Map(w, cr.WeeklyLikes, cr.WeeklyPlays)       // weekly stats
+		w.StructOf(0, func(w *rmc.Writer) {               // time stats
 			w.U64(cr.FirstClear)
 			w.U64(cr.Fastest)
 			w.U32(cr.RecordMS)
-			w.U32(0)
+			w.U32(cr.UploadTimeMS)
 		})
 		u8u32Map(w, cr.Comments) // comment stats: 0 comments
 		var playStatus, ratingStatus uint8

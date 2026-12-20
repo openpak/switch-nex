@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	emit "github.com/openpak/rewards-emit"
 	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/prudplite"
 	"github.com/openpak/switch-nex/rmc"
@@ -325,6 +326,7 @@ func smm2CommentMethods(ctx context.Context, env *Env, c *prudplite.Connection, 
 			}
 			return errorResp(msg, rmc.ResultSystemError), true
 		}
+		smm2OnCommentPosted(ctx, env, cm)
 		w := rmc.NewWriter()
 		w.String(cm.ID)
 		return success(msg, w.Bytes()), true
@@ -356,6 +358,7 @@ func smm2CommentMethods(ctx context.Context, env *Env, c *prudplite.Connection, 
 			}
 			return errorResp(msg, rmc.ResultSystemError), true
 		}
+		smm2OnCommentPosted(ctx, env, cm)
 		w := rmc.NewWriter()
 		w.String(cm.ID)
 		return success(msg, w.Bytes()), true
@@ -428,4 +431,23 @@ func smm2CommentMethods(ctx context.Context, env *Env, c *prudplite.Connection, 
 		return success(msg, w.Bytes()), true
 	}
 	return nil, false
+}
+
+func smm2OnCommentPosted(ctx context.Context, env *Env, cm SMM2Comment) {
+	if env.Rewards != nil && cm.Player != 0 {
+		env.Rewards.Event(emit.Event{
+			ID:     fmt.Sprintf("smm2:comment:%s", cm.ID),
+			Metric: "smm2_comments_posted",
+			Player: &emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", cm.Player)},
+		})
+	}
+	if full, ok := env.SMM2.(SMM2FullBackend); ok && cm.Course != 0 {
+		if got, err := env.SMM2.GetCourses(ctx, []uint64{cm.Course}); err == nil {
+			if cr, ok := got[cm.Course]; ok && cr.Owner != 0 && cr.Owner != cm.Player {
+				_ = full.AddNotification(ctx, SMM2Notification{
+					Recipient: cr.Owner, Actor: cm.Player, Course: cm.Course, Kind: 1, Message: cm.Text,
+				})
+			}
+		}
+	}
 }

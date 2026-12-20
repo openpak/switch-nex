@@ -7,11 +7,19 @@ is set. Unset, it behaves as before (profiles in memory, empty Course World list
 
 | What | Where |
 | --- | --- |
-| Makers (profile, Mii, maker code) | Postgres `smm2.users` (database `smm2`) |
-| Courses (metadata, stats, status, the raw upload parameter) | `smm2.courses`, ids from `smm2.course_ids` (start 1000000) |
+| Makers (profile, Mii, maker code, prefs, multiplayer stats) | Postgres `smm2.users` (database `smm2`) |
+| Courses (metadata, tags, auto-difficulty, stats, status, raw param) | `smm2.courses`, ids from `smm2.course_ids` (start 1000000) |
 | Thumbnails and replays | `smm2.relations` (size per relation type), bytes in the bucket |
 | Course fetches (pause-menu rating eligibility) | `smm2.fetches` (`(course, player)`); never counts as a play |
-| Course comments (text, stamps, drawings) | `smm2.comments` (status, coordinates, text/stamp/picture metadata); drawings in `comment/<id>` and `comment_rel/<id>` |
+| Course comments (text, stamps, drawings) | `smm2.comments`; drawings in `comment/<id>` and `comment_rel/<id>` |
+| Death markers | `smm2.deaths` (`x`, `y`, `is_subworld`) |
+| Mii clothes unlocks | `smm2.clothes` |
+| Maker follows | `smm2.follows` |
+| Durable Endless runs & global high scores | `smm2.endless_runs`, `smm2.endless_highscores` |
+| Active Multiplayer Versus / Co-op sessions | `smm2.battle_sessions` |
+| Super Worlds & player progress | `smm2.world_maps`, `smm2.world_progress`; thumbnails in `world/<id>` |
+| Event courses / Ninji Speedruns & ghost replays | `smm2.event_courses`, `smm2.event_results`; blobs in `event/<id>/*` |
+| Notifications & in-game reports | `smm2.notifications`, `smm2.reports` |
 | Level body (`.bcd`) | MinIO bucket `nex-smm2`, key `course/<dataId>.bcd` |
 | Course thumbnail / replay | `relation/<dataId>/<type>` (1 one-screen, 2 entire, 3 report, 4–5 course assets) |
 | Play / world-record replay | `replay/<dataId>/<type>/<objectId>` (types 6–13, player-uploaded before `PostPlayResult`) |
@@ -27,33 +35,31 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 
 | Method | Behaviour |
 | --- | --- |
-| 66 `PreparePostObjectCourse` | new pending course (cap 32 per maker), answers `DataStoreReqPostInfo` with the S3 POST form |
-| 68 `CompletePostObjectsCourse`, 26 `CompletePostObject` | course becomes visible; body size read back from the bucket |
-| 132 `PreparePostRelationObject` | S3 POST form for comment picture aux blobs (type 0, keyed by owned `comment_id`), owner course assets (types 1–5), or player play/world-record replays on published courses (types 6–13, unique object ID) |
+| 66 `PreparePostObjectCourse` | new pending course (cap 100 per maker), parses metadata/tags/clear-check time, answers `DataStoreReqPostInfo` |
+| 67 `CompletePostObjectCourse`, 68 `CompletePostObjectsCourse`, 26 `CompletePostObject` | course becomes visible; body size read back from the bucket |
+| 69 `UpdateCourseTag` | updates `tag1`/`tag2` when called by owner or when `tags_enabled` is true |
+| 132 `PreparePostRelationObject`, 133 `CompletePostRelationObject` | S3 POST form for comment picture aux blobs (type 0), owner course assets (types 1–5), player play/WR replays (types 6–13), Super World thumbnails (types 20–29), and Ninji Speedrun ghosts (type 40) |
 | 25 `PrepareGetObject` | presigned GET for a visible course body; records non-owner fetch in `smm2.fetches` for pause-menu voting |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
-| 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists with signed thumbnail URLs and per-caller play/rating status (`play_status`: 0/2/3, `rating_status`: 1/2/3/4) |
+| 70 `GetCourses`, 71 `PointRanking`, 72 `Advanced`, 73 `Latest`, 74 `PostedBy`, 77/78 `BattleMode`, 82 `FolloweePostedBy`, 83 `TermsRanking` (Hot), 84 `PickUp` | full `CourseInfo` lists with signed thumbnail URLs, tags, weekly stats, clear-rate difficulty, and per-caller play/rating status; `Advanced` filters by difficulty, style, theme, tags, rejected regions, and sort mode |
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
-| 61 `CanPostRatingAndComment` | grants rating permission (`true`, reason `0`) for an unvoted published course by another maker (`false`, reason `2` otherwise) and comment permission (`true`, reason `0`, limit map `{0: 50, 1: 50}`) on any published course |
-| 88–90 `PreparePostObjectCommentPicture` / `CompletePostObject(s)CommentPicture` | three-step hand-drawn comment upload (`0x58` → `0x84` type `0` → `0x5A`, with idempotent `0x59`); stored under `comment/<id>` and served via `/preview/` when `SMM2_PREVIEW_URL` is set |
-| 91 `PostCommentText`, 92 `PostCommentStamp` | creates a visible text (`kind=1`) or stamp (`kind=2`) comment on a published course (capped at 50 per player per course, 200 per course) and returns its ID |
-| 93 `DeleteComment` | deletes a comment when called by either its author or the course creator |
-| 94 `SearchCommentsInOrder`, 95 `SearchComments` | lists visible comments on a published course newest first (`0x5E` paginated with `reachedEnd`, `0x5F` up to 100 in-course comments) |
-| 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result (version 0/1 with optional replay relation IDs; acknowledges pause-menu `attempts=0` reports without counting a play). An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
-| 103 `GetDeathPositions` | empty list of death markers |
-| 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
-| 104 `PostRatingInfo`, 105 `PostRatingInfos` | records a single Like (`rating=1`, increments `stars`) or Boo (`rating=2`, private) per player after fetch or play; ignores `rating=0` skips |
-| 108 `GetEndlessModeStatus` | supplies the initial lives for each difficulty |
-| 110–114 | checks the course on start, tracks clears and skips on the connection, and releases the unranked run on quit or game over |
-| 116 `GetEndlessModeRank` | returns a bare u32 zero for an unranked run. The game interprets the first four bytes as the rank |
-| 109 `InitEndlessMode` | accepts one of the four difficulties for an unranked start. No durable run or high score is created |
-| 79 `SearchCoursesEndlessMode` | up to 100 published courses with a recorded body size and matching difficulty, excluding the caller’s uploads. An empty pool returns no courses |
-| 115 `GetEndlessModePlayInfo` | returns a versioned structure with empty collections because no saved runs are available |
-| 125 `GetNewNotification` | accepts an empty request and returns an empty list. Course World has no notification feed yet |
-| 152 `UpdateLastLoginInfo` | accepts the observed nine-byte request, updates the signed-in maker’s activity timestamp and returns an empty acknowledgement. It never creates a profile |
+| 61 `CanPostRatingAndComment` | grants rating permission on unvoted published courses by other makers and comment permission respecting the creator's `comments_enabled` flag |
+| 88–95 Comments | text (`0x5B`), stamps (`0x5C`), hand-drawn pictures (`0x58` → `0x84` type `0` → `0x5A`), deletion (`0x5D`), paginated & in-course search (`0x5E`/`0x5F`) |
+| 96–98 `PostPlayResult*` | records single-course and batch attempts/clears, auto-recalculates difficulty from clear rate, persists death coordinates (`smm2.deaths`), awards First Clear / World Record notifications and OpenPak Rewards events |
+| 103 `GetDeathPositions` | returns up to 200 newest death markers (`DeathPositionInfo{u64, u16, u16, bool}`) |
+| 104–107 `PostRatingInfo*` | records Like (`rating=1`, increments `stars`, emits `smm2_likes_received` reward & notification) or Boo (`rating=2`, private) in solo and multiplayer modes |
+| 108–116 Endless Challenge | durable Postgres runs (`smm2.endless_runs`) with suspend/resume across sessions (`SuspendEndlessMode` 113 + `GetEndlessModePlayInfo` 115), persistent per-difficulty high scores (`smm2.endless_highscores`), global rank (`GetEndlessModeRank` 116), and `smm2_endless_clears` rewards |
+| 79 `SearchCoursesEndlessMode` | up to 100 published courses matching difficulty, excluding the caller's uploads and courses already played in the active run |
+| 117–122, 99–101, 148–150 Multiplayer Versus & Co-op | persistent Versus rating & rank (`D`–`S+`), win/loss/streak/kill tracking, disconnect handling (`ForceEndBattleMode` 120), Co-op tracking (`StartMultiClear`/`EndMultiClear`/`PostPlayResultCoop`) isolated from Versus rating, and `smm2_versus_wins` / `smm2_coop_clears` rewards |
+| 50–58, 123–124, 147, 167–168 Social & User Leaderboards | Maker Points (`50`), Endless (`51`), Versus (`52`), Course Played/Cleared/Liked players (`53`–`55`), Followees (`56`, `168`), Clears/First Clears/WRs (`57`), Weekly Maker Points (`58`), Official Makers (`147`), Friends (`167` via `nx-baas`), Follow/Unfollow (`123`/`124`) |
+| 62–64, 143–146 Mii Clothes & Quests | durable Mii outfit unlocks (`UpdateMiiClothes` 62 / `GetMiiClothes` 63), `PostActivityQuest` 64, additional clothes lists (`143`/`144`) |
+| 125–130 Notifications & Operating Info | binary-verified `NewNotification` (`125`), read markers (`126`/`128`), notification feed (`127`), NG course notices (`129`), operating info (`130`) |
+| 135–142 Reporting | `CanReportFrom*` (`135`–`138`) and durable `ReportFrom*` (`139`–`142`) stored in `smm2.reports` |
+| 85–87, 102, 153–158, 169 Events / Ninji Speedruns | durable event courses (`smm2.event_courses`), clear submissions & ghost replays (`102`), stamp counts (`153`), live status (`154`), 20-bin histograms with medal thresholds (`156`), global & friend ghosts (`157`/`169`), and `smm2_ninji_clears` rewards |
+| 159–166 Super Worlds | publish with owner-course verification (`159`), fetch/pickup/played lists (`160`–`162`), durable progress save/resume (`163`/`165`/`166`), deletion (`164`), `UserInfo.super_world_id` & `unique_super_world_clears`, and `smm2_super_worlds_published`/`cleared` rewards |
 | 131 `GetUserOrCourse` | compact or grouped ID, visible course first, then registered maker |
-| 47/48/49 | profiles, now durable; `UserInfo` carries the real "n/32" count |
+| 47–49, 59–60, 65, 151–152 Profiles & Login | durable profiles with full live stats, maker points, badges, `comments_enabled`/`tags_enabled` sync (`49`), 100 upload slots (`60`), and login activity timestamps |
 
 Course World formats the nine characters received in `CourseInfo` itself. On the web, course codes are `XXX-XXX-XXX`: a 36-bit data id plus an 8-bit checksum in base 30
 (`SMM2CourseCode`). They are OpenPak's own and do not match Nintendo's.
@@ -62,11 +68,7 @@ Large secure responses for this title use ordered PRUDPLite DATA fragments of up
 
 ### Endless Challenge
 
-The title reads Utility integer settings at login. Index 0, key 0 set to 1 enables course selection. Returning an empty table causes New Game to report that the service is inactive. The menu uses two difficulty maps. Active course replies carry a versioned life count (u8) and clear count (u32). Starting the same course again without a skip or clear consumes one life. An empty acknowledgement on start fails as the level loads.
-
-Runs are unranked and connection-local. Progress cannot be resumed after quitting or disconnecting. The regular single-course report records the play independently, so the Endless clear message never increments course totals a second time.
-
-The saved-run and notification reply shapes are inferred. Method 152 treats its payload as opaque and uses the server clock. Endless selection uses the stored difficulty, which defaults to Easy on uploads without a measured difficulty. An empty pool cannot start a playable run.
+The title reads Utility integer settings at login. Index 0, key 0 set to 1 enables course selection. Returning an empty table causes New Game to report that the service is inactive. Active runs and per-difficulty high scores persist in PostgreSQL (`smm2.endless_runs` and `smm2.endless_highscores`). Players can suspend and resume runs across restarts (`SuspendEndlessMode` 113, `GetEndlessModeStatus` 108, `GetEndlessModePlayInfo` 115), see their global rank (`GetEndlessModeRank` 116), and appear on the Endless Challenge leaderboards (`SearchUsersEndlessMode` 51). Courses already played in the active run are excluded while unplayed courses remain in that difficulty band. The regular single-course report records the play independently, so the Endless clear message never increments course totals a second time.
 
 ## Inferred, not console-measured
 
@@ -102,8 +104,8 @@ Course World truncates thumbnail and comment picture URLs at 255 bytes. Set `SMM
 
 `GET /v1/courses?sort=newest|stars|plays&q=&maker=&limit=&offset=&updated_since=`,
 `/v1/courses/{code}`, `/v1/courses/{code}/thumbnail`, `/v1/makers`, `/v1/makers/{makerCode}`,
-all with header `X-Internal-Key`. Same contract as the Super Mario Maker (Wii U) title; see
-the `mario-maker` repo's `docs/api-contract.md`.
+`/v1/worlds`, all with header `X-Internal-Key`. Same contract as the Super Mario Maker (Wii U) title; see
+the `mario-maker` repo's `docs/api-contract.md`. Course responses include resolved `tags`, `comments`, `world_record_ms`, and `upload_time_ms`.
 
 ## Tests
 

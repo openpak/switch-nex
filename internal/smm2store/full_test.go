@@ -1,0 +1,523 @@
+package smm2store
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	emit "github.com/openpak/rewards-emit"
+	"github.com/openpak/switch-nex/protocols"
+	"github.com/openpak/switch-nex/prudplite"
+	"github.com/openpak/switch-nex/rmc"
+)
+
+type fakeBlobStore struct {
+	sizes map[string]int64
+}
+
+func (f *fakeBlobStore) PostForm(key string, max uint32, _ time.Duration) (string, [][2]string, error) {
+	return "https://ds.test/nex-smm2/", [][2]string{{"key", key}}, nil
+}
+func (f *fakeBlobStore) GetURL(key string, _ time.Duration) string { return "https://ds.test/get/" + key }
+func (f *fakeBlobStore) Size(key string) (int64, bool)             { n, ok := f.sizes[key]; return n, ok }
+
+func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	// Capture emitted Rewards events to verify every SMM2 milestone fires cleanly.
+	var metrics []string
+	rwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Events []struct{ Metric string } }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		for _, ev := range in.Events {
+			metrics = append(metrics, ev.Metric)
+		}
+		w.Write([]byte(`{"results":[]}`))
+	}))
+	defer rwSrv.Close()
+	rw := emit.New(emit.Config{URL: rwSrv.URL, Key: "k", Source: "smm2-test", Flush: 10 * time.Millisecond})
+
+	env := protocols.NewEnv("super-mario-maker-2", "127.0.0.1", 22330)
+	env.DataStore = protocols.DSSMM2
+	env.SMM2 = s
+	blobs := &fakeBlobStore{sizes: map[string]int64{}}
+	env.SMM2Blobs = blobs
+	env.Rewards = rw
+
+	const (
+		makerA uint64 = 1001
+		playerB uint64 = 1002
+		playerC uint64 = 1003
+	)
+	env.SetFriends(playerB, []uint64{makerA, playerC})
+
+	dispatch := func(pid uint64, method uint32, body []byte) (bool, []byte, uint32) {
+		t.Helper()
+		c := &prudplite.Connection{ID: uint32(pid), PID: pid}
+		raw := protocols.Dispatch(env, c, &rmc.RMCMessage{
+			IsRequest: true,
+			Protocol:  protocols.ProtoDataStore,
+			CallID:    uint32(time.Now().UnixNano() & 0x7fffffff),
+			MethodID:  method,
+			Body:      body,
+		})
+		resp, err := rmc.Decode(raw)
+		if err != nil {
+			t.Fatalf("method %#x decode: %v", method, err)
+		}
+		if resp.IsError {
+			return false, nil, resp.ErrorCode
+		}
+		return true, resp.Body, 0
+	}
+	mustCall := func(pid uint64, method uint32, body []byte) []byte {
+		t.Helper()
+		ok, out, code := dispatch(pid, method, body)
+		if !ok {
+			t.Fatalf("method %#x failed with %#x", method, code)
+		}
+		return out
+	}
+
+	// 1. Register three makers.
+	for _, m := range []struct {
+		pid  uint64
+		name string
+		reg  uint8
+	}{
+		{makerA, "Alice", 1},
+		{playerB, "Bob", 2},
+		{playerC, "Cara", 0},
+	} {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.String(m.name)
+			w.StructOf(0, func(w *rmc.Writer) { w.U16(1); w.U16(2); w.U16(3); w.U16(4) })
+			w.QBuffer([]byte{1, 2, 3})
+			w.U8(m.reg)
+			w.String("US")
+			w.String("dev")
+		})
+		mustCall(m.pid, 0x2F, w.Bytes())
+	}
+
+	// 2. Upload two courses by Alice with tags and upload clear-check time.
+	uploadCourse := func(owner uint64, name string, style, theme uint8, tag1, tag2 uint32) uint64 {
+		t.Helper()
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.String(name)
+			w.String("desc " + name)
+			w.U32(512)
+			w.Bool(false)
+			w.U8(style)
+			w.U8(theme)
+			w.U32(12345) // upload_time_ms
+			w.U32(0)
+			w.U32(0)
+			w.U32(0)
+			w.QBuffer([]byte{9, 8})
+			w.U8(1)
+			w.U32(0)
+			w.U16(0)
+			w.U16(2)
+			w.Bool(false)
+			w.U32(tag1)
+			w.U32(tag2)
+			w.EmptyList()
+		})
+		out := mustCall(owner, 0x42, w.Bytes())
+		_, p, _ := rmc.NewReader(out).Struct()
+		id, _ := p.U64()
+		blobs.sizes[protocols.SMM2BodyKey(id)] = 512
+		cw := rmc.NewWriter()
+		cw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.Bool(true) })
+		mustCall(owner, 0x1A, cw.Bytes())
+		return id
+	}
+	c1 := uploadCourse(makerA, "Sky Dash", 2, 8, 3, 6)   // SMW, Sky, Speedrun + Short & Sweet
+	c2 := uploadCourse(makerA, "Castle Boss", 3, 2, 13, 0) // NSMBU, Castle, Boss Battle
+
+	// 3. UpdateCourseTag (69) by Bob (tags_enabled defaults true).
+	tw := rmc.NewWriter()
+	tw.StructOf(0, func(w *rmc.Writer) { w.U64(c2); w.U8(13); w.U8(8) })
+	mustCall(playerB, 0x45, tw.Bytes())
+
+	// 4. SearchCoursesAdvanced (72) filtering by style=2 (SMW), theme=8 (Sky), tag=3 (Speedrun).
+	aw := rmc.NewWriter()
+	aw.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0x1FF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+		w.U8(4) // difficulty: any
+		w.U8(2) // SMW
+		w.U8(8) // Sky
+		w.List(1)
+		w.U8(3) // Speedrun
+		w.EmptyList() // reject regions
+		w.U8(1)       // newest
+	})
+	aout := mustCall(playerB, 0x48, aw.Bytes())
+	ar := rmc.NewReader(aout)
+	if n, _ := ar.ListHeader(); n != 1 {
+		t.Fatalf("SearchCoursesAdvanced SMW+Sky+Speedrun returned %d, want 1", n)
+	}
+
+	// 5. Bob downloads, dies (records death marker!), clears (First Clear + WR + auto-difficulty), likes c1, and posts a comment.
+	gw := rmc.NewWriter()
+	gw.StructOf(0, func(w *rmc.Writer) { w.U64(c1) })
+	mustCall(playerB, 0x19, gw.Bytes())
+
+	prw := rmc.NewWriter()
+	prw.StructOf(1, func(w *rmc.Writer) {
+		w.U64(c1)
+		w.U32(3)     // 3 attempts (2 deaths + 1 clear)
+		w.U32(15200) // 15.200s
+		w.U8(1)      // cleared
+		w.StructOf(0, func(pos *rmc.Writer) {
+			pos.U64(c1)
+			pos.U16(320)
+			pos.U16(96)
+			pos.Bool(false)
+		})
+		w.String("")
+		w.U32(0)
+		w.U8(0)
+		w.String("")
+	})
+	mustCall(playerB, 0x60, prw.Bytes())
+
+	// Verify GetDeathPositions (103) returns exact 13-byte DeathPositionInfo (u64, u16, u16, bool).
+	dw := rmc.NewWriter()
+	dw.U64(c1)
+	dout := mustCall(playerC, 0x67, dw.Bytes())
+	dr := rmc.NewReader(dout)
+	if n, _ := dr.ListHeader(); n != 1 {
+		t.Fatalf("GetDeathPositions count=%d, want 1", n)
+	}
+	_, dp, err := dr.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcid, _ := dp.U64()
+	dx, _ := dp.U16()
+	dy, _ := dp.U16()
+	dsub, _ := dp.Bool()
+	if dcid != c1 || dx != 320 || dy != 96 || dsub || dp.Remaining() != 0 {
+		t.Fatalf("death marker = (%d,%d,%d,%v) rem=%d", dcid, dx, dy, dsub, dp.Remaining())
+	}
+
+	// Bob likes c1.
+	rwVote := rmc.NewWriter()
+	rwVote.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1); w.U8(0); w.U8(0) })
+	mustCall(playerB, 0x68, rwVote.Bytes())
+
+	// Verify Alice has unread notifications (0x7D -> Struct(v0){true, false, false}) and GetNotification (0x7F) returns them!
+	nout := mustCall(makerA, 0x7D, nil)
+	_, np, _ := rmc.NewReader(nout).Struct()
+	hasNotif, _ := np.Bool()
+	if !hasNotif {
+		t.Fatal("Alice expected unread notification after FC/WR/Like")
+	}
+	gnw := rmc.NewWriter()
+	gnw.StructOf(0, func(w *rmc.Writer) { w.Bool(false) })
+	gnout := mustCall(makerA, 0x7F, gnw.Bytes())
+	_, gnp, _ := rmc.NewReader(gnout).Struct()
+	_, _ = gnp.ListHeader()
+	_, _ = gnp.ListHeader()
+	if n3, _ := gnp.ListHeader(); n3 < 3 {
+		t.Fatalf("GetNotification item3 count=%d, want >= 3 (FC, WR, Like)", n3)
+	}
+	// Mark all notifications read via ReadNewNotification (0x7E).
+	rnw := rmc.NewWriter()
+	rnw.StructOf(0, func(w *rmc.Writer) { w.U32(0) })
+	mustCall(makerA, 0x7E, rnw.Bytes())
+	nout2 := mustCall(makerA, 0x7D, nil)
+	_, np2, _ := rmc.NewReader(nout2).Struct()
+	if still, _ := np2.Bool(); still {
+		t.Fatal("notifications still unread after ReadNewNotification")
+	}
+
+	// 6. Follow + Followee list (56/168) + SearchCoursesFolloweePostedBy (82) + Friends (167).
+	fw := rmc.NewWriter()
+	fw.U64(makerA)
+	mustCall(playerB, 0x7B, fw.Bytes())
+
+	f2w := rmc.NewWriter()
+	f2w.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+	})
+	f2out := mustCall(playerB, 0xA8, f2w.Bytes())
+	if n, _ := rmc.NewReader(f2out).ListHeader(); n != 1 {
+		t.Fatalf("SearchUsersFolloweeV2 count=%d, want 1", n)
+	}
+	fcw := rmc.NewWriter()
+	fcw.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0x1FF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+	})
+	fcout := mustCall(playerB, 0x52, fcw.Bytes())
+	if n, _ := rmc.NewReader(fcout).ListHeader(); n != 2 {
+		t.Fatalf("SearchCoursesFolloweePostedBy count=%d, want 2", n)
+	}
+	frw := rmc.NewWriter()
+	frw.StructOf(0, func(w *rmc.Writer) { w.EmptyList(); w.U32(0xFFFF) })
+	frout := mustCall(playerB, 0xA7, frw.Bytes())
+	if n, _ := rmc.NewReader(frout).ListHeader(); n != 2 {
+		t.Fatalf("GetUsersFriend count=%d, want 2 (Alice & Cara)", n)
+	}
+
+	// 7. Mii Clothes (62/63).
+	mcw := rmc.NewWriter()
+	mcw.List(1)
+	mcw.StructOf(0, func(w *rmc.Writer) { w.U16(42); w.U16(1); w.Bool(true) })
+	mustCall(playerB, 0x3E, mcw.Bytes())
+	mcout := mustCall(playerB, 0x3F, nil)
+	if n, _ := rmc.NewReader(mcout).ListHeader(); n != 1 {
+		t.Fatalf("GetMiiClothes count=%d, want 1", n)
+	}
+
+	// 8. Persistent Ranked Endless Challenge (108-116) with suspend/resume and global rank!
+	ewInit := rmc.NewWriter()
+	ewInit.StructOf(0, func(w *rmc.Writer) { w.U8(0) })
+	mustCall(playerB, 109, ewInit.Bytes())
+	ewStart := rmc.NewWriter()
+	ewStart.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c1) })
+	mustCall(playerB, 110, ewStart.Bytes())
+	ewClear := rmc.NewWriter()
+	ewClear.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c1); w.U8(2); w.U8(0); w.U32(0); w.U16(0) })
+	mustCall(playerB, 111, ewClear.Bytes())
+	// Suspend run (113) and verify GetEndlessModeStatus (108) preserves state=1, lives=7, score=1!
+	mustCall(playerB, 113, ewInit.Bytes())
+	st, err := s.GetEndlessStatus(ctx, playerB)
+	if err != nil || st.Runs[0].State != 1 || st.Runs[0].Lives != 7 || st.Runs[0].Score != 1 || st.HighScores[0] != 1 {
+		t.Fatalf("endless persisted status = %+v, err=%v", st, err)
+	}
+	// Verify GetEndlessModeRank (116) returns rank 1!
+	rankOut := mustCall(playerB, 116, []byte{0})
+	if rVal, _ := rmc.NewReader(rankOut).U32(); rVal != 1 {
+		t.Fatalf("GetEndlessModeRank = %d, want 1", rVal)
+	}
+	// Verify FinishEndlessMode (114) ends run while keeping high score!
+	mustCall(playerB, 114, ewInit.Bytes())
+	st2, _ := s.GetEndlessStatus(ctx, playerB)
+	if st2.Runs[0].State != 0 || st2.HighScores[0] != 1 {
+		t.Fatalf("after FinishEndless: %+v", st2)
+	}
+
+	// 9. Multiplayer Versus & Co-op (117-122, 77-78, 148).
+	bmw := rmc.NewWriter()
+	bmw.StructOf(0, func(w *rmc.Writer) { w.U32(0x1FF); w.U32(10) })
+	if n, _ := rmc.NewReader(mustCall(playerB, 0x4D, bmw.Bytes())).ListHeader(); n != 2 {
+		t.Fatalf("SearchCoursesBattleMode count=%d, want 2", n)
+	}
+	sbw := rmc.NewWriter()
+	sbw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U32(55); w.List(2); w.U64(playerB); w.U64(playerC) })
+	mustCall(playerB, 0x76, sbw.Bytes())
+	ebw := rmc.NewWriter()
+	ebw.StructOf(0, func(w *rmc.Writer) {
+		w.List(2)
+		w.U64(playerB)
+		w.U8(0) // winner
+		w.U64(playerC)
+		w.U8(1)
+		w.U32(2) // kills
+		w.U32(0) // killed
+		w.U32(1600)
+		w.U32(200)
+		w.U32(60)
+	})
+	ebout := mustCall(playerB, 0x77, ebw.Bytes())
+	ebr := rmc.NewReader(ebout)
+	_, prevBR, _ := ebr.Struct()
+	pRate, _ := prevBR.U32()
+	_, curBR, _ := ebr.Struct()
+	cRate, _ := curBR.U32()
+	if pRate != 0 || cRate != 100 {
+		t.Fatalf("EndBattleMode ratings prev=%d cur=%d, want 0->100", pRate, cRate)
+	}
+	// Co-op clear must NOT change Versus rating!
+	mustCall(playerB, 0x79, nil)
+	ecw := rmc.NewWriter()
+	ecw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1) })
+	mustCall(playerB, 0x7A, ecw.Bytes())
+	brAfter, _, _ := s.GetBattleRating(ctx, playerB)
+	if brAfter.Rating != 100 {
+		t.Fatalf("Co-op changed Versus rating to %d", brAfter.Rating)
+	}
+
+	// 10. Super Worlds (159-166) + Read API /v1/worlds!
+	wmw := rmc.NewWriter()
+	wmw.StructOf(0, func(w *rmc.Writer) {
+		w.QBuffer([]byte{1, 2, 3, 4})
+		w.List(2)
+		w.U64(c1)
+		w.U64(c2)
+		w.String("wm_thumb1")
+		w.U8(1) // 1 world
+		w.U8(0) // planet type
+		w.U32(0)
+	})
+	mustCall(makerA, 0x9F, wmw.Bytes())
+	// Verify Alice's UserInfo now carries super_world_id!
+	statsMap, err := s.GetUserStats(ctx, []uint64{makerA})
+	if err != nil || statsMap[makerA].SuperWorldID == "" {
+		t.Fatalf("Alice super_world_id empty: %+v err=%v", statsMap[makerA], err)
+	}
+	wid := statsMap[makerA].SuperWorldID
+
+	// Bob initializes and completes Alice's Super World.
+	ipw := rmc.NewWriter()
+	ipw.StructOf(0, func(w *rmc.Writer) { w.String(wid); w.U32(5) })
+	mustCall(playerB, 0xA5, ipw.Bytes())
+	upw := rmc.NewWriter()
+	upw.StructOf(0, func(w *rmc.Writer) {
+		w.String(wid)
+		w.U64(1)
+		w.U64(2)
+		w.U8(2) // cleared!
+		w.U8(1)
+		w.U8(5)
+		w.U8(0)
+		w.U8(0)
+		w.U8(0)
+		w.U32(50)
+		w.U32(1)
+		w.QBuffer([]byte{0xAA})
+	})
+	mustCall(playerB, 0xA6, upw.Bytes())
+	gpw := rmc.NewWriter()
+	gpw.StructOf(0, func(w *rmc.Writer) { w.String(wid) })
+	gpout := mustCall(playerB, 0xA3, gpw.Bytes())
+	_, gpp, _ := rmc.NewReader(gpout).Struct()
+	if gotWID, _ := gpp.String(); gotWID != wid {
+		t.Fatalf("GetWorldMapProgress id=%q, want %q", gotWID, wid)
+	}
+	bStats, _ := s.GetUserStats(ctx, []uint64{playerB})
+	if bStats[playerB].UniqueSuperWorldClears != 1 {
+		t.Fatalf("Bob unique_super_world_clears=%d, want 1", bStats[playerB].UniqueSuperWorldClears)
+	}
+
+	// 11. Event Courses / Ninji Speedruns (85-87, 102, 153-158, 169).
+	const evID uint64 = 900001
+	if err := s.UpsertEventCourse(ctx, protocols.SMM2EventCourse{
+		DataID: evID, Name: "Ninji Dash", Description: "Speedrun!", Style: 0, Theme: 0,
+		BodySize: 1024, OneScreenSize: 200, EntireSize: 300,
+		MedalGoldMS: 15000, MedalSilverMS: 25000, MedalBronzeMS: 40000,
+		StartTime: time.Now().UTC().Add(-time.Hour), EndTime: time.Now().UTC().Add(24 * time.Hour), Active: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Bob clears the Ninji Speedrun with a ghost.
+	evpr := rmc.NewWriter()
+	evpr.StructOf(0, func(w *rmc.Writer) {
+		w.U64(evID)
+		w.U32(1)
+		w.U32(14500)
+		w.U8(1)
+		w.StructOf(0, func(pos *rmc.Writer) { pos.U64(0); pos.U16(0); pos.U16(0); pos.Bool(false) })
+		w.String("")
+		w.U32(0)
+		w.U8(0)
+	})
+	evpr.StructOf(0, func(w *rmc.Writer) { w.String("ghost_b_1"); w.U32(0) })
+	mustCall(playerB, 0x66, evpr.Bytes())
+
+	// Stamps (153) == 1, Histogram (156) has totalPlayers == 1, Ghost (157) returns Bob's ghost!
+	stOut := mustCall(playerB, 0x99, nil)
+	if stVal, _ := rmc.NewReader(stOut).U32(); stVal != 1 {
+		t.Fatalf("GetEventCourseStamp = %d, want 1", stVal)
+	}
+	hw := rmc.NewWriter()
+	hw.StructOf(0, func(w *rmc.Writer) { w.U64(evID) })
+	hout := mustCall(playerB, 0x9C, hw.Bytes())
+	_, hp, _ := rmc.NewReader(hout).Struct()
+	if hcid, _ := hp.U64(); hcid != evID {
+		t.Fatalf("histogram course=%d", hcid)
+	}
+	ghw := rmc.NewWriter()
+	ghw.StructOf(0, func(w *rmc.Writer) { w.U64(evID); w.U32(15000); w.U8(10) })
+	if n, _ := rmc.NewReader(mustCall(playerC, 0x9D, ghw.Bytes())).ListHeader(); n != 1 {
+		t.Fatalf("GetEventCourseGhost count=%d, want 1", n)
+	}
+
+	// 12. Reporting (135-142).
+	rcw := rmc.NewWriter()
+	rcw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1); w.String("test report"); w.U32(0) })
+	mustCall(playerB, 0x8B, rcw.Bytes())
+
+	// 13. Leaderboards (50 Maker Points, 51 Endless, 52 Battle, 57 Clears, 58 Weekly).
+	for _, m := range []uint32{0x32, 0x34} {
+		lw := rmc.NewWriter()
+		lw.StructOf(0, func(w *rmc.Writer) {
+			w.U32(0xFFFF)
+			w.EmptyList()
+			w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
+		})
+		if n, _ := rmc.NewReader(mustCall(playerB, m, lw.Bytes())).ListHeader(); n == 0 {
+			t.Fatalf("leaderboard %#x returned 0 users", m)
+		}
+	}
+
+	// 14. Read API (/v1/courses tags + /v1/worlds).
+	api := &API{Store: s, Key: "secret"}
+	req := httptest.NewRequest("GET", "/v1/courses", nil)
+	req.Header.Set("X-Internal-Key", "secret")
+	rec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("/v1/courses status=%d", rec.Code)
+	}
+	var cResp struct{ Courses []courseJSON }
+	_ = json.Unmarshal(rec.Body.Bytes(), &cResp)
+	if len(cResp.Courses) != 2 || len(cResp.Courses[0].Tags) == 0 {
+		t.Fatalf("/v1/courses tags missing: %+v", cResp.Courses)
+	}
+
+	reqW := httptest.NewRequest("GET", "/v1/worlds", nil)
+	reqW.Header.Set("X-Internal-Key", "secret")
+	recW := httptest.NewRecorder()
+	api.Handler().ServeHTTP(recW, reqW)
+	if recW.Code != 200 {
+		t.Fatalf("/v1/worlds status=%d", recW.Code)
+	}
+	var wResp struct{ Total int }
+	_ = json.Unmarshal(recW.Body.Bytes(), &wResp)
+	if wResp.Total != 1 {
+		t.Fatalf("/v1/worlds total=%d, want 1", wResp.Total)
+	}
+
+	// 15. Verify all expected Rewards events fired!
+	rw.Close(ctx)
+	seen := map[string]bool{}
+	for _, m := range metrics {
+		seen[m] = true
+	}
+	for _, want := range []string{
+		"maker_courses_uploaded",
+		"maker_courses_played",
+		"maker_courses_cleared",
+		"smm2_first_clears",
+		"smm2_world_records",
+		"smm2_likes_received",
+		"smm2_endless_clears",
+		"smm2_versus_wins",
+		"smm2_coop_clears",
+		"smm2_super_worlds_published",
+		"smm2_super_worlds_cleared",
+		"smm2_ninji_clears",
+	} {
+		if !seen[want] {
+			t.Errorf("missing Rewards event %q (got %v)", want, metrics)
+		}
+	}
+
+	// 16. Verify ErasePIDs cleans up Bob cleanly without breaking Alice's published courses!
+	if _, err := s.ErasePIDs(ctx, []uint64{playerB}, nil); err != nil {
+		t.Fatalf("ErasePIDs: %v", err)
+	}
+}

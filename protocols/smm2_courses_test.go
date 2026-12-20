@@ -625,7 +625,7 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 	if len(store.follows) != 0 {
 		t.Fatal("unfollow failed")
 	}
-	call(0x7D, nil, "00000000", 0)
+	call(0x7D, nil, "0003000000000000", 0)
 	call(0x7D, []byte{1}, "", rmc.ResultInvalidArgument)
 	login := []byte{0, 4, 0, 0, 0, 99, 0, 0, 0}
 	call(0x98, login[:8], "", rmc.ResultInvalidArgument)

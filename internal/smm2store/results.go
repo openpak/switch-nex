@@ -45,48 +45,74 @@ var ErrInvalidResult = protocols.ErrInvalidSMM2Result
 // RecordResult serializes publication, deletion and first-clear order per course.
 // Retried events never increment totals. Different payloads cannot reuse a key.
 func (s *Store) RecordResult(ctx context.Context, r Result) (bool, error) {
+	out, err := s.RecordResultDetailed(ctx, r)
+	return out.Recorded, err
+}
+
+// RecordResultDetailed records a single-course play result, updates course difficulty
+// from clear rate, and reports whether this clear earned the first clear or a new world record.
+func (s *Store) RecordResultDetailed(ctx context.Context, r Result) (protocols.SMM2ResultOutcome, error) {
 	if r.Player == 0 || r.Course == 0 || r.Attempts == 0 || r.Key == [32]byte{} {
-		return false, ErrInvalidResult
+		return protocols.SMM2ResultOutcome{}, ErrInvalidResult
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return protocols.SMM2ResultOutcome{}, err
 	}
 	defer tx.Rollback(ctx)
 	id, pid := int64(r.Course), int64(r.Player)
-	var owner int64
-	err = tx.QueryRow(ctx, "SELECT owner FROM smm2.courses WHERE data_id=$1 AND status=1 FOR UPDATE", id).Scan(&owner)
+	var owner, curClears, curAttempts int64
+	err = tx.QueryRow(ctx, "SELECT owner, clears, attempts FROM smm2.courses WHERE data_id=$1 AND status=1 FOR UPDATE", id).
+		Scan(&owner, &curClears, &curAttempts)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner == pid) {
-		return false, ErrInvalidResult
+		return protocols.SMM2ResultOutcome{}, ErrInvalidResult
 	}
 	if err != nil {
-		return false, err
+		return protocols.SMM2ResultOutcome{}, err
+	}
+	var prevBestMS int64
+	if r.ClearMS > 0 {
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(min(clear_ms), 0) FROM smm2.results WHERE course=$1 AND clear_ms>0`, id).Scan(&prevBestMS)
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO smm2.results(course,player,event_key,attempts,clear_ms)
  VALUES($1,$2,$3,$4,$5) ON CONFLICT (course,player,event_key) DO NOTHING`, id, pid, r.Key[:], int64(r.Attempts), int64(r.ClearMS))
 	if err != nil {
-		return false, err
+		return protocols.SMM2ResultOutcome{}, err
 	}
 	if tag.RowsAffected() == 0 {
 		var same bool
 		err = tx.QueryRow(ctx, `SELECT attempts=$4 AND clear_ms=$5 FROM smm2.results WHERE course=$1 AND player=$2 AND event_key=$3`, id, pid, r.Key[:], int64(r.Attempts), int64(r.ClearMS)).Scan(&same)
 		if err == nil && !same {
-			return false, ErrInvalidResult
+			return protocols.SMM2ResultOutcome{}, ErrInvalidResult
 		}
-		return false, err
+		return protocols.SMM2ResultOutcome{CourseOwner: uint64(owner)}, err
 	}
-	tag, err = tx.Exec(ctx, `UPDATE smm2.courses SET plays=plays+1,attempts=attempts+$2,clears=clears+$3::boolean::int,updated=clock_timestamp()
- WHERE data_id=$1 AND attempts+$2<=4294967295 AND plays<4294967295 AND clears<4294967295`, id, int64(r.Attempts), r.ClearMS > 0)
+	newAttempts := curAttempts + int64(r.Attempts)
+	newClears := curClears
+	if r.ClearMS > 0 {
+		newClears++
+	}
+	newDiff := smm2DifficultyForClearRate(newClears, newAttempts)
+	tag, err = tx.Exec(ctx, `UPDATE smm2.courses SET plays=plays+1,attempts=attempts+$2,clears=clears+$3::boolean::int,difficulty=$4,updated=clock_timestamp()
+ WHERE data_id=$1 AND attempts+$2<=4294967295 AND plays<4294967295 AND clears<4294967295`, id, int64(r.Attempts), r.ClearMS > 0, newDiff)
 	if err != nil {
-		return false, err
+		return protocols.SMM2ResultOutcome{}, err
 	}
 	if tag.RowsAffected() != 1 {
-		return false, ErrInvalidResult
+		return protocols.SMM2ResultOutcome{}, ErrInvalidResult
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return false, err
+		return protocols.SMM2ResultOutcome{}, err
 	}
-	return true, nil
+	out := protocols.SMM2ResultOutcome{
+		Recorded:    true,
+		CourseOwner: uint64(owner),
+	}
+	if r.ClearMS > 0 {
+		out.IsFirstClear = prevBestMS == 0
+		out.IsWorldRecord = prevBestMS == 0 || int64(r.ClearMS) < prevBestMS
+	}
+	return out, nil
 }
 
 // RecordFetch remembers that a player downloaded a course body so they can
@@ -119,7 +145,11 @@ func (s *Store) Vote(ctx context.Context, course, player uint64, liked bool) (bo
  INSERT INTO smm2.votes(course,player,liked) SELECT data_id,$2,$3 FROM eligible
  ON CONFLICT DO NOTHING RETURNING course,liked
  ), bump AS (
- UPDATE smm2.courses SET stars=stars+1,updated=clock_timestamp() FROM added WHERE data_id=added.course AND added.liked
+ UPDATE smm2.courses SET
+  stars=stars + CASE WHEN added.liked THEN 1 ELSE 0 END,
+  boos=boos + CASE WHEN added.liked THEN 0 ELSE 1 END,
+  updated=clock_timestamp()
+ FROM added WHERE data_id=added.course
  ) SELECT EXISTS(SELECT FROM eligible), EXISTS(SELECT FROM added)`, int64(course), int64(player), liked).Scan(&eligible, &added)
 	if err == nil && !eligible {
 		return false, ErrInvalidResult

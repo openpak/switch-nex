@@ -113,7 +113,9 @@ func (b *Blobs) presignPath(method, base, path string, ttl time.Duration) string
 
 // GetURL is a presigned GET the console can fetch.
 func (b *Blobs) GetURL(key string, ttl time.Duration) string {
-	if b.cfg.PreviewURL != "" && b.cfg.Secret != "" && (strings.HasPrefix(key, "relation/") || strings.HasPrefix(key, "comment/")) {
+	if b.cfg.PreviewURL != "" && b.cfg.Secret != "" &&
+		(strings.HasPrefix(key, "relation/") || strings.HasPrefix(key, "comment/") ||
+			strings.HasPrefix(key, "world/") || (strings.HasPrefix(key, "event/") && strings.HasSuffix(key, ".jpg"))) {
 		path := fmt.Sprintf("/preview/%d/%s", b.now().Add(ttl).Unix(), key)
 		return strings.TrimRight(b.cfg.PreviewURL, "/") + path + "/" + b.previewSignature(path)
 	}

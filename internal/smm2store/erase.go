@@ -94,6 +94,56 @@ func (s *Store) ErasePIDs(ctx context.Context, pids []uint64, blobs *Blobs) (int
 			}
 		}
 	}
+	if blobs != nil && len(ids) > 0 {
+		wrows, err := s.pool.Query(ctx, `SELECT thumbnail_id FROM smm2.world_maps WHERE owner = ANY($1) AND thumbnail_id <> ''`, ids)
+		if err != nil {
+			return 0, err
+		}
+		var wThumbs []string
+		for wrows.Next() {
+			var tid string
+			if err := wrows.Scan(&tid); err != nil {
+				wrows.Close()
+				return 0, err
+			}
+			wThumbs = append(wThumbs, tid)
+		}
+		wrows.Close()
+		if err := wrows.Err(); err != nil {
+			return 0, err
+		}
+		for _, tid := range wThumbs {
+			if err := blobs.Delete(protocols.SMM2WorldThumbnailKey(tid)); err != nil {
+				return 0, err
+			}
+		}
+		grows, err := s.pool.Query(ctx, `SELECT course, ghost_id FROM smm2.event_results WHERE player = ANY($1) AND ghost_id <> ''`, ids)
+		if err != nil {
+			return 0, err
+		}
+		type ghostKey struct {
+			course int64
+			gid    string
+		}
+		var ghosts []ghostKey
+		for grows.Next() {
+			var g ghostKey
+			if err := grows.Scan(&g.course, &g.gid); err != nil {
+				grows.Close()
+				return 0, err
+			}
+			ghosts = append(ghosts, g)
+		}
+		grows.Close()
+		if err := grows.Err(); err != nil {
+			return 0, err
+		}
+		for _, g := range ghosts {
+			if err := blobs.Delete(protocols.SMM2EventGhostKey(uint64(g.course), g.gid)); err != nil {
+				return 0, err
+			}
+		}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err

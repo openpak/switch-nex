@@ -14,10 +14,12 @@
 package protocols
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"sync"
 
+	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/prudplite"
 	"github.com/openpak/switch-nex/rmc"
 )
@@ -31,12 +33,22 @@ const resultNotFoundInList = rmc.ResultDataStoreNotFound | rmc.ErrorCodeBit
 
 // smm2User is one registered maker.
 type smm2User struct {
-	Name    string
-	Clothes [4]uint16 // UnknownStruct1: pose, hat, shirt, pants
-	Mii     []byte
-	Region  uint8
-	Country string
-	Device  string
+	Name            string
+	Clothes         [4]uint16 // UnknownStruct1: pose, hat, shirt, pants
+	Mii             []byte
+	Region          uint8
+	Country         string
+	Device          string
+	CommentsEnabled *bool // nil defaults to true
+	TagsEnabled     *bool // nil defaults to true
+}
+
+func (u *smm2User) commentsOn() bool {
+	return u == nil || u.CommentsEnabled == nil || *u.CommentsEnabled
+}
+
+func (u *smm2User) tagsOn() bool {
+	return u == nil || u.TagsEnabled == nil || *u.TagsEnabled
 }
 
 type smm2Store struct {
@@ -106,6 +118,13 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 			if err := env.SMM2.SetFollow(ctx, c.PID, target, follow); err != nil {
 				return errorResp(msg, rmc.ResultSystemError), true
 			}
+			if follow {
+				if full, ok := env.SMM2.(SMM2FullBackend); ok {
+					_ = full.AddNotification(ctx, SMM2Notification{
+						Recipient: target, Actor: c.PID, Kind: 4,
+					})
+				}
+			}
 		} else {
 			env.smm2.mu.Lock()
 			if env.smm2.follows == nil {
@@ -121,12 +140,34 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 		}
 		return success(msg, nil), true
 
-	case 0x7D: // GetNewNotification: no pending Course World notifications.
+	case 0x3B, 0x97: // 59 UpdateLastLoginTime, 151 LoginCheck
+		if env.SMM2 != nil && c.PID != 0 {
+			ctx, cancel := ctxDB()
+			defer cancel()
+			_ = env.SMM2.TouchUser(ctx, c.PID)
+		}
+		return success(msg, nil), true
+
+	case 0x7D: // GetNewNotification: NewNotification{bool, bool, bool} (3.0.3 @ 0x5ef890).
 		if r.Remaining() != 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
+		var hasNotif, hasNews, hasEvent bool
+		if full, ok := env.SMM2.(SMM2FullBackend); ok && c.PID != 0 {
+			ctx, cancel := ctxDB()
+			defer cancel()
+			var err error
+			hasNotif, hasNews, hasEvent, err = full.HasUnreadNotifications(ctx, c.PID)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError), true
+			}
+		}
 		w := rmc.NewWriter()
-		w.EmptyList()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.Bool(hasNotif)
+			w.Bool(hasNews)
+			w.Bool(hasEvent)
+		})
 		return success(msg, w.Bytes()), true
 
 	case 0x98: // UpdateLastLoginInfo: the 3.0.3 request carries nine opaque bytes.
@@ -166,6 +207,9 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 		if len(pids) == 0 { // an empty list asks for the caller's own profile
 			pids = []uint64{c.PID}
 		}
+		ctx, cancel := ctxDB()
+		defer cancel()
+		stats := env.smm2UserStats(ctx, pids)
 		found := rmc.NewWriter()
 		results := rmc.NewWriter()
 		n := 0
@@ -176,7 +220,11 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 				results.U32(resultNotFoundInList)
 				continue
 			}
-			writeSMM2UserInfo(found, pid, u, env.smm2Posted(pid))
+			if st, hasSt := stats[pid]; hasSt {
+				writeSMM2UserInfoWithStats(found, pid, u, st)
+			} else {
+				writeSMM2UserInfo(found, pid, u, env.smm2Posted(pid))
+			}
 			results.U32(resultSuccess)
 			n++
 		}
@@ -197,6 +245,11 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 		}
 		u.Device = old.Device
 		env.putSMM2User(c.PID, u)
+		if full, ok := env.SMM2.(SMM2FullBackend); ok && u.CommentsEnabled != nil && u.TagsEnabled != nil {
+			ctx, cancel := ctxDB()
+			defer cancel()
+			_ = full.UpdateUserPrefs(ctx, c.PID, *u.CommentsEnabled, *u.TagsEnabled)
+		}
 		w := rmc.NewWriter()
 		w.StructOf(0, func(w *rmc.Writer) {
 			w.U64(c.PID)
@@ -257,6 +310,13 @@ func readSMM2Profile(r *rmc.Reader, sync bool) (*smm2User, error) {
 		if u.Device, err = p.String(); err != nil {
 			return nil, err
 		}
+	} else {
+		if commOn, err := p.Bool(); err == nil {
+			u.CommentsEnabled = &commOn
+			if tagsOn, err := p.Bool(); err == nil {
+				u.TagsEnabled = &tagsOn
+			}
+		}
 	}
 	return u, nil
 }
@@ -278,11 +338,29 @@ func u8u32Map(w *rmc.Writer, values ...uint32) {
 	}
 }
 
-// writeSMM2UserInfo writes UserInfo version 3: a new maker with nothing
-// played, made or uploaded yet. Every map is present whatever the result
-// option asked for; the option only selects what the server fills in.
+// writeSMM2UserInfo writes UserInfo version 3 with default/zero stats.
 func writeSMM2UserInfo(w *rmc.Writer, pid uint64, u *smm2User, posted uint32) {
+	writeSMM2UserInfoWithStats(w, pid, u, SMM2UserStats{
+		BattleRank:      1,
+		UploadedCourses: posted,
+	})
+}
+
+// writeSMM2UserInfoWithStats writes UserInfo version 3 populated with live stats.
+func writeSMM2UserInfoWithStats(w *rmc.Writer, pid uint64, u *smm2User, st SMM2UserStats) {
 	now := nowDateTime()
+	lastActive := now
+	if !st.LastActive.IsZero() {
+		lastActive = switchnex.MakeDateTime(st.LastActive)
+	}
+	lastUploaded := now
+	if !st.LastUploaded.IsZero() {
+		lastUploaded = switchnex.MakeDateTime(st.LastUploaded)
+	}
+	bRank := uint32(st.BattleRank)
+	if bRank == 0 {
+		bRank = 1
+	}
 	w.StructOf(3, func(w *rmc.Writer) {
 		w.U64(pid)
 		if pid == 0 {
@@ -295,29 +373,67 @@ func writeSMM2UserInfo(w *rmc.Writer, pid uint64, u *smm2User, posted uint32) {
 		w.QBuffer(u.Mii)
 		w.String(u.Country)
 		w.U8(u.Region)
-		w.U64(now)                          // last active
-		w.Bool(true)                        // unknown; the working server sent the three flags true
-		w.Bool(true)                        // comments enabled: false reads "the creator restricted comments"
-		w.Bool(true)                        // tags enabled
-		u8u32Map(w, 0, 0, 0, 0)             // play stats: played, cleared, attempts, deaths
-		u8u32Map(w, 0, 0)                   // maker stats: likes, maker points
-		u8u32Map(w, 0, 0, 0, 0)             // endless high scores per difficulty
-		u8u32Map(w, make([]uint32, 15)...)  // multiplayer stats, keys 0..14
-		u8u32Map(w, 0)                      // weekly maker points
-		w.EmptyList()                       // badges
-		u8u32Map(w, 0, 0)                   // first clears, world records
-		u8u32Map(w, posted, SMM2MaxCourses) // uploaded courses, upload slots
-		w.Bool(false)                       // v1: Nintendo employee
-		w.U64(now)                          // v1: last uploaded
-		w.Bool(false)                       // v1: unknown
+		w.U64(lastActive)
+		w.Bool(true) // unknown; the working server sent true
+		w.Bool(u.commentsOn())
+		w.Bool(u.tagsOn())
+		// play stats: 0 plays, 1 attempts, 2 clears, 3 deaths
+		u8u32Map(w, st.Plays, st.Attempts, st.Clears, st.Deaths)
+		// maker stats: 0 likes, 1 maker points
+		u8u32Map(w, st.LikesReceived, st.MakerPoints)
+		// endless high scores per difficulty
+		u8u32Map(w, st.EndlessHighScores[0], st.EndlessHighScores[1], st.EndlessHighScores[2], st.EndlessHighScores[3])
+		// multiplayer stats, keys 0..14
+		u8u32Map(w,
+			st.BattleRating,      // 0: versus rating
+			bRank,                // 1: versus rank (1=D..6=S+)
+			st.VersusPlays,       // 2: versus plays
+			st.VersusWins,        // 3: versus wins
+			st.VersusLosses,      // 4: versus losses
+			st.VersusWinStreak,   // 5: win streak
+			st.VersusLoseStreak,  // 6: lose streak
+			st.VersusDisconnects, // 7: disconnects
+			st.VersusKills,       // 8: kills
+			st.VersusKilled,      // 9: killed by others
+			st.CoopPlays,         // 10: coop plays
+			st.CoopClears,        // 11: coop clears
+			0,                    // 12: recent performance
+			0,                    // 13
+			0,                    // 14
+		)
+		u8u32Map(w, st.WeeklyMakerPoints)
+		w.List(len(st.Badges))
+		for _, b := range st.Badges {
+			w.StructOf(0, func(bw *rmc.Writer) {
+				bw.U16(b.Type)
+				bw.U8(b.Rank)
+			})
+		}
+		u8u32Map(w, st.FirstClears, st.WorldRecords)
+		u8u32Map(w, st.UploadedCourses, SMM2MaxCourses)
+		w.Bool(st.IsOfficial) // v1: official / Nintendo employee
+		w.U64(lastUploaded)   // v1: last uploaded
+		w.Bool(false)         // v1: unknown
 		w.StructOf(0, func(w *rmc.Writer) { // v2: UnknownStruct3
 			w.Bool(false)
 			w.U64(now)
 		})
-		w.StringEmptyZero("") // v3: super world id (none)
-		u8u32Map(w, 0)        // v3: unique super world clears
-		w.Bool(true)          // v3: unknown; the working server sent true
+		w.StringEmptyZero(st.SuperWorldID)   // v3: super world id
+		u8u32Map(w, st.UniqueSuperWorldClears) // v3: unique super world clears
+		w.Bool(true)                         // v3: unknown; the working server sent true
 	})
+}
+
+func (e *Env) smm2UserStats(ctx context.Context, pids []uint64) map[uint64]SMM2UserStats {
+	full, ok := e.SMM2.(SMM2FullBackend)
+	if !ok || len(pids) == 0 {
+		return nil
+	}
+	st, err := full.GetUserStats(ctx, pids)
+	if err != nil {
+		return nil
+	}
+	return st
 }
 
 // smm2EmptyAnswers are the valid "nothing here" answers for the methods the
