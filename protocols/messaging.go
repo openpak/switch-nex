@@ -30,8 +30,11 @@ func messagingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 }
 
 func messageDeliveryHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
-	if msg.MethodID == 0x01 { // DeliverMessage(AnyDataHolder<UserMessage>) -> no response
+	if msg.MethodID == 0x01 { // DeliverMessage(AnyDataHolder<UserMessage>)
 		relayMessage(env, c, msg.Body)
+		if env.MessageDeliveryAck {
+			return success(msg, nil)
+		}
 		return nil
 	}
 	if msg.MethodID == 0x02 { // DeliverMessageMultiTarget: never seen on the wire

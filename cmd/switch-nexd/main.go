@@ -441,6 +441,7 @@ var titles = []title{
 		e.JoinRecapParticipate = true
 		e.FindByParticipant = true
 		e.MessageDelivery = true
+		e.MessageDeliveryAck = true
 	}},
 	{"nidhogg-2", 23230, "", func(e *protocols.Env) {
 		// Nidhogg 2 (0100C8700B0B6000, game server 28DDB000

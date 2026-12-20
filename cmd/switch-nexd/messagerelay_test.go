@@ -117,3 +117,54 @@ func TestDeliverMessageReachesTheGathering(t *testing.T) {
 		}
 	}
 }
+
+// TestMinecraftLegendsDeliverMessageAcknowledges: Minecraft Legends (NEX 4.6)
+// calls MessageDelivery::DeliverMessage (0x1B.0x1) with a CallContext and
+// blocks indefinitely in CallContext::Wait(-1) until the RMC success reply
+// arrives, while still relaying the BinaryMessage to gathering participants.
+func TestMinecraftLegendsDeliverMessageAcknowledges(t *testing.T) {
+	const name = "minecraft-legends"
+	authAddr, secureAddr, _ := start(t, name)
+	key := titleAccessKey(t, name)
+	host := secureSession(t, authAddr, secureAddr, key, "host")
+	joiner := secureSession(t, authAddr, secureAddr, key, "joiner")
+
+	holder := rmc.NewReader(sessionHolderBytes(4, 0, 0))
+	holder.String()
+	holder.U32()
+	session, err := holder.Buffer()
+	if err != nil {
+		t.Fatalf("session bytes: %v", err)
+	}
+	createParam := rmc.NewWriter()
+	createParam.StructOf(0, func(w *rmc.Writer) { w.Raw(session) })
+	resp := host.call(ProtoMatchmakeExt, 0x26, createParam.Bytes())
+	if resp.IsError {
+		t.Fatalf("create: %#08x", resp.ErrorCode|rmc.ErrorCodeBit)
+	}
+	gid, _ := rmc.NewReader(resp.Body[5:]).U32()
+	param := rmc.NewWriter()
+	param.StructOf(0, func(w *rmc.Writer) { w.U32(gid) })
+	if resp := joiner.call(ProtoMatchmakeExt, 0x27, param.Bytes()); resp.IsError {
+		t.Fatalf("join: %#08x", resp.ErrorCode|rmc.ErrorCodeBit)
+	}
+	host.pushes, joiner.pushes = nil, nil
+
+	ack := host.call(0x1B, 0x01, smb35Message(t, gid))
+	if ack.IsError {
+		t.Fatalf("DeliverMessage returned error %#08x", ack.ErrorCode|rmc.ErrorCodeBit)
+	}
+	if ack.Protocol != 0x1B || ack.MethodID != 0x01 {
+		t.Fatalf("DeliverMessage ack mismatch: proto=%#x method=%#x", ack.Protocol, ack.MethodID)
+	}
+	joiner.call(ProtoUtility, 0x01, nil)
+	var got bool
+	for _, p := range joiner.pushes {
+		if p.Protocol == 0x1B && p.MethodID == 0x01 {
+			got = true
+		}
+	}
+	if !got {
+		t.Fatal("joiner never received the relayed BinaryMessage")
+	}
+}

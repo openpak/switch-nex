@@ -242,7 +242,8 @@ type Env struct {
 	Ranking          bool
 	Ranking2         bool // SMB35
 	MatchmakeReferee bool // SMB35
-	MessageDelivery  bool // SMB35
+	MessageDelivery    bool // SMB35, Minecraft Legends
+	MessageDeliveryAck bool // return empty RMC success on 0x1B.0x1 (NEX 4.6 DeliverMessage waits on CallContext)
 	Presence         bool // LM3 0x79
 	Eagle            bool // SMB35 lobby/referee variant; gameplay travels through Eagle
 
