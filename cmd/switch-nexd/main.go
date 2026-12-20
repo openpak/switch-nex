@@ -424,6 +424,23 @@ var titles = []title{
 		e.JoinRecapParticipate = true
 		e.FindByParticipant = true
 	}},
+	{"minecraft-legends", 23250, "", func(e *protocols.Env) {
+		// Minecraft Legends (01007C6012CC8000, update v720896 /
+		// 1.18.19068.0, game server 21222200 = 555885056). Bedrock
+		// engine (Badger) connects to NEX
+		// (g21222200-lp1.s.n.srv.nintendo.net) on boot alongside
+		// PlayFab (1401D), Xbox Live (1639060910 / MPSD), and
+		// minecraft-services.net (NetherNet WebRTC). Access key is
+		// loaded at runtime via NEX_ACCESS_KEY_MINECRAFT_LEGENDS /
+		// NEX_ACCESS_KEYS_FILE.
+		e.StationScheme = "prudps"
+		e.Pia = protocols.LegacyPia()
+		e.Match = protocols.NewMatchmakingStore()
+		e.FinalizeCreateSession = true
+		e.JoinEchoSession = true
+		e.JoinRecapParticipate = true
+		e.FindByParticipant = true
+	}},
 	{"nidhogg-2", 23230, "", func(e *protocols.Env) {
 		// Nidhogg 2 (0100C8700B0B6000, game server 28DDB000
 		// = 685617152). GameMaker Studio 2 runner, NEX
