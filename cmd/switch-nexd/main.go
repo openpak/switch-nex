@@ -958,11 +958,30 @@ var titles = []title{
 		// real Switch joined it, count=1, session held. Zero NotImplemented
 		// across every run -- Ranking, Ranking2, MatchmakeReferee and DataStore
 		// stay registered but were never called.
+		//
+		// Binary-verified on v1.0.3 (0100D1801A0F4000, main.nso):
+		// - GML calls switch_gameserver_login_user (0x45559E00) and
+		//   switch_matchmaking_{start,stop,session_create (0x6D/0x26),
+		//   session_find (0x6D/0x34), session_join (0x6D/0x27),
+		//   session_autojoin (0x6D/0x28), session_leave,
+		//   session_open_participation (0x6D/0x02),
+		//   session_close_participation (0x6D/0x01),
+		//   session_update_description (0x6D/0x2C flags=0x400)}.
+		// - switch_leaderboard_* is linked into the stock GameMaker runner but
+		//   has zero GML callers (Providence Trials scores are local save data).
+		// - SetMatchmakeSystemType (0x1824b08) maps Global=1 -> policy 95 and
+		//   Friends=2 -> policy 98. MatchModeAttribute + rorrBrowse isolate
+		//   Quickplay vs Custom Lobbies and Public vs Friends' Lobbies, and
+		//   HoldForOpening converges simultaneous Quickplay searchers while the
+		//   host finishes NAT check and calls OpenParticipation.
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.Ranking2 = true
 		e.MatchmakeReferee = true
 		e.DataStore = protocols.DSEmptyList
+		e.MatchModeAttribute = true
+		e.FindByParticipant = true
+		e.HoldForOpening = 4 * time.Second
 		// Console-measured 2026-09-25 (Ryujinx hosting, Eden joining): the
 		// host's lobby is browsable and the joiner finds it, then JoinMatchmakeSession
 		// (0x6D.0x27) fails on screen with 2306-0116 -- Core::InvalidArgument,
@@ -1386,6 +1405,9 @@ func main() {
 			}
 			if t.name == "arms" {
 				svc.env.WatchArmsModeSessions(protocols.SessionMin(), 20*time.Second)
+			}
+			if t.name == "risk-of-rain-returns" {
+				svc.env.WatchRoRRModeSessions(protocols.SessionMin(), 20*time.Second)
 			}
 		}
 		configureScores(svc.env, t.base)

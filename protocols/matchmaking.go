@@ -171,21 +171,24 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		// other browse variants answer with was the 2306-0116 on this call.
 		// A code names the island the visitor is allowed into, so the
 		// session key stays (the visit needs it, as with find-by-participant).
-		code, valid := criteriaCodeword(r)
+		bc, valid := readBrowseCriteria(r)
 		if env.Name == "pico-park" {
 			if !valid && len(msg.Body) != 0 {
 				log.Printf("[pico-park] matchmake: invalid browse criteria pid=%s", redact.Tag(c.PID))
 				return success(msg, sessionList(nil))
 			}
-			return success(msg, env.picoBrowse(c, code))
+			return success(msg, env.picoBrowse(c, bc.CodeWord))
+		}
+		if env.Name == "risk-of-rain-returns" {
+			return success(msg, env.rorrBrowse(c, bc, valid))
 		}
 		var sessions []*Session
 		for _, s := range env.sameVersionOpen(c.PID) {
-			if code == "" || s.CodeWord == code {
+			if bc.CodeWord == "" || s.CodeWord == bc.CodeWord {
 				sessions = append(sessions, s)
 			}
 		}
-		log.Printf("[%s] matchmake: browse code=%v -> %d session(s)", env.Name, code != "", len(sessions))
+		log.Printf("[%s] matchmake: browse code=%v -> %d session(s)", env.Name, bc.CodeWord != "", len(sessions))
 		return success(msg, sessionList(sessions))
 
 	case 0x04, 0x2A: // BrowseMatchmakeSession[NoHolder](criteria, resultRange)
@@ -863,6 +866,24 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (mode)", env.Name, candidate.GID, redact.Tag(c.PID))
 		return false
 	}
+	if env.Name == "risk-of-rain-returns" {
+		if RoRRIsFriendsLobby(candidate) || RoRRIsPrivateLobby(candidate) {
+			return false
+		}
+		if len(criteria) > 0 {
+			matched := false
+			for _, cr := range criteria {
+				if cr.MatchmakeSystemType == "" || numberMatch(cr.MatchmakeSystemType, uint64(candidate.MatchmakeSystemType)) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (system type)", env.Name, candidate.GID, redact.Tag(c.PID))
+				return false
+			}
+		}
+	}
 
 	return true
 }
@@ -955,11 +976,12 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 }
 
 // searchCriteria is one MatchmakeSessionSearchCriteria as far as matching
-// needs it: the GameMode string and the attribute strings. Everything else
-// in the structure (participant bounds, system type, codeword…) is unread.
+// needs it: the GameMode string, attribute strings, and optional
+// MatchmakeSystemType string.
 type searchCriteria struct {
-	Attribs  []string
-	GameMode string
+	Attribs             []string
+	GameMode            string
+	MatchmakeSystemType string
 }
 
 // readSearchCriteriaList parses the AutoMatchmakeParam tail past the source
@@ -1006,6 +1028,17 @@ func readSearchCriteriaList(r *rmc.Reader) ([]*searchCriteria, error) {
 		}
 		if c.GameMode, err = cr.String(); err != nil {
 			return nil, err
+		}
+		// Optional trailing fields (MinParticipants, MaxParticipants, MatchmakeSystemType):
+		// full NEX 4.0 clients always send them; minimal unit fixtures may omit them.
+		if cr.Remaining() > 0 {
+			if _, err := cr.String(); err == nil { // min
+				if _, err := cr.String(); err == nil { // max
+					if sys, err := cr.String(); err == nil {
+						c.MatchmakeSystemType = sys
+					}
+				}
+			}
 		}
 		out = append(out, c)
 	}
@@ -1224,6 +1257,10 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 		}
 	}
 	if !g.participants[c.PID] {
+		if env.Name == "risk-of-rain-returns" && !rorrCanAccess(env, g, c.PID) {
+			log.Printf("[risk-of-rain-returns] matchmake: join gid=%d refused for pid=%s (friends/private restriction)", gid, redact.Tag(c.PID))
+			return errorResp(msg, rmc.ResultPermissionDenied)
+		}
 		env.Match.mu.Lock()
 		wantUserPw := g.sess.UserPassword
 		wantSysPw := g.systemPassword
@@ -2040,56 +2077,96 @@ func sessionList(sessions []*Session) []byte {
 	return w.Bytes()
 }
 
-// criteriaCodeword reads one MatchmakeSessionSearchCriteria (NEX 4.0.0
+type browseCriteria struct {
+	Attribs               []string
+	GameMode              string
+	MinParticipants       string
+	MaxParticipants       string
+	MatchmakeSystemType   string
+	VacantOnly            bool
+	ExcludeLocked         bool
+	ExcludeNonHostPID     bool
+	SelectionMethod       uint32
+	VacantParticipants    uint16
+	ExcludeUserPassword   bool
+	ExcludeSystemPassword bool
+	ReferGID              uint32
+	CodeWord              string
+}
+
+// readBrowseCriteria parses one MatchmakeSessionSearchCriteria (NEX 4.0.0
 // layout: attribs, gameMode, min, max, system, three bools, selection
 // method, vacant participants, param map, two bools, refer gid, codeword,
 // result range). The bool distinguishes a parse failure from a public search.
-func criteriaCodeword(r *rmc.Reader) (string, bool) {
+func readBrowseCriteria(r *rmc.Reader) (browseCriteria, bool) {
+	var out browseCriteria
 	_, cr, err := r.Struct()
 	if err != nil {
-		return "", false
+		return out, false
 	}
 	n, err := cr.ListHeader()
 	if err != nil {
-		return "", false
+		return out, false
 	}
+	out.Attribs = make([]string, 0, min(int(n), 16))
 	for i := uint32(0); i < n; i++ {
-		if _, err := cr.String(); err != nil {
-			return "", false
+		s, err := cr.String()
+		if err != nil {
+			return out, false
+		}
+		if len(out.Attribs) < 16 {
+			out.Attribs = append(out.Attribs, s)
 		}
 	}
-	for i := 0; i < 4; i++ { // gameMode, min, max, system
-		if _, err := cr.String(); err != nil {
-			return "", false
-		}
+	if out.GameMode, err = cr.String(); err != nil {
+		return out, false
 	}
-	for i := 0; i < 3; i++ { // vacantOnly, excludeLocked, excludeNonHostPID
-		if _, err := cr.Bool(); err != nil {
-			return "", false
-		}
+	if out.MinParticipants, err = cr.String(); err != nil {
+		return out, false
 	}
-	if _, err := cr.U32(); err != nil { // selection method
-		return "", false
+	if out.MaxParticipants, err = cr.String(); err != nil {
+		return out, false
 	}
-	if _, err := cr.U16(); err != nil { // vacant participants
-		return "", false
+	if out.MatchmakeSystemType, err = cr.String(); err != nil {
+		return out, false
+	}
+	if out.VacantOnly, err = cr.Bool(); err != nil {
+		return out, false
+	}
+	if out.ExcludeLocked, err = cr.Bool(); err != nil {
+		return out, false
+	}
+	if out.ExcludeNonHostPID, err = cr.Bool(); err != nil {
+		return out, false
+	}
+	if out.SelectionMethod, err = cr.U32(); err != nil {
+		return out, false
+	}
+	if out.VacantParticipants, err = cr.U16(); err != nil {
+		return out, false
 	}
 	if _, err := readStringVariantMap(cr); err != nil {
-		return "", false
+		return out, false
 	}
-	for i := 0; i < 2; i++ { // excludeUserPassword, excludeSystemPassword
-		if _, err := cr.Bool(); err != nil {
-			return "", false
-		}
+	if out.ExcludeUserPassword, err = cr.Bool(); err != nil {
+		return out, false
 	}
-	if _, err := cr.U32(); err != nil { // refer gid
-		return "", false
+	if out.ExcludeSystemPassword, err = cr.Bool(); err != nil {
+		return out, false
 	}
-	code, err := cr.String()
-	if err != nil {
-		return "", false
+	if out.ReferGID, err = cr.U32(); err != nil {
+		return out, false
 	}
-	return code, true
+	if out.CodeWord, err = cr.String(); err != nil {
+		return out, false
+	}
+	return out, true
+}
+
+// criteriaCodeword reads only the codeword from one MatchmakeSessionSearchCriteria.
+func criteriaCodeword(r *rmc.Reader) (string, bool) {
+	bc, ok := readBrowseCriteria(r)
+	return bc.CodeWord, ok
 }
 
 // browseResponse: BrowseMatchmakeSession*(criteria, resultRange) ->

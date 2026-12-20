@@ -52,6 +52,13 @@ func (p *pusher) bind(e *prudplite.Endpoint) {
 	p.mu.Unlock()
 }
 
+func (p *pusher) bound() bool {
+	p.mu.Lock()
+	ok := p.endpoint != nil
+	p.mu.Unlock()
+	return ok
+}
+
 func (p *pusher) connection(pid uint64) (*prudplite.Connection, bool) {
 	p.mu.Lock()
 	e := p.endpoint

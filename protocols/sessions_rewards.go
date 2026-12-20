@@ -30,6 +30,15 @@ func (e *Env) sessionRooms() []emit.Room {
 }
 
 func (e *Env) sessionRoomsFiltered(allow func(*Session) bool) []emit.Room {
+	if allow == nil {
+		return e.sessionRoomsWhere(nil)
+	}
+	return e.sessionRoomsWhere(func(g *gathering) bool {
+		return g.sess != nil && allow(g.sess)
+	})
+}
+
+func (e *Env) sessionRoomsWhere(allow func(*gathering) bool) []emit.Room {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var rooms []emit.Room
@@ -37,7 +46,7 @@ func (e *Env) sessionRoomsFiltered(allow func(*Session) bool) []emit.Room {
 		return rooms
 	}
 	for _, g := range e.Match.all() {
-		if allow != nil && (g.sess == nil || !allow(g.sess)) {
+		if allow != nil && !allow(g) {
 			continue
 		}
 		r := emit.Room{ID: fmt.Sprintf("%d-%d", g.sess.GID, g.created.Unix())}
@@ -72,13 +81,23 @@ func (e *Env) WatchSessions(metric string, min, every time.Duration) (stop func(
 
 // WatchSessionsFiltered reports online sessions matching allow to rewards under metric.
 func (e *Env) WatchSessionsFiltered(metric string, min, every time.Duration, allow func(*Session) bool) (stop func()) {
+	if allow == nil {
+		return e.WatchSessionsWhere(metric, min, every, nil)
+	}
+	return e.WatchSessionsWhere(metric, min, every, func(g *gathering) bool {
+		return g.sess != nil && allow(g.sess)
+	})
+}
+
+// WatchSessionsWhere reports online sessions matching the gathering predicate to rewards under metric.
+func (e *Env) WatchSessionsWhere(metric string, min, every time.Duration, allow func(*gathering) bool) (stop func()) {
 	if !e.Rewards.Enabled() {
 		return func() {}
 	}
 	s := emit.NewSessions(e.Rewards, metric, min)
 	e.Rewards.PersistSessions("sessions/"+metric, s)
 	ctx, cancel := context.WithCancel(context.Background())
-	s.Watch(ctx, every, func() []emit.Room { return e.sessionRoomsFiltered(allow) })
+	s.Watch(ctx, every, func() []emit.Room { return e.sessionRoomsWhere(allow) })
 	return cancel
 }
 
@@ -106,6 +125,29 @@ func (e *Env) WatchArmsModeSessions(min, every time.Duration) (stop func()) {
 		e.WatchSessionsFiltered("arms_party_sessions", min, every, func(s *Session) bool { return ArmsIsPartyMatch(s.GameMode) }),
 		e.WatchSessionsFiltered("arms_ranked_sessions", min, every, func(s *Session) bool { return ArmsIsRankedMatch(s.GameMode) }),
 		e.WatchSessionsFiltered("arms_friend_sessions", min, every, func(s *Session) bool { return ArmsIsFriendLobby(s.GameMode) }),
+	}
+	return func() {
+		for _, fn := range stops {
+			fn()
+		}
+	}
+}
+
+// WatchRoRRModeSessions reports Risk of Rain Returns mode and squad sessions
+// to Rewards: rorr_quickplay_sessions (auto-matched Quickplay rooms),
+// rorr_friends_sessions (Friends-Only lobbies), and rorr_squad_sessions
+// (full 4-survivor online squads).
+func (e *Env) WatchRoRRModeSessions(min, every time.Duration) (stop func()) {
+	stops := []func(){
+		e.WatchSessionsWhere("rorr_quickplay_sessions", min, every, func(g *gathering) bool {
+			return g.auto
+		}),
+		e.WatchSessionsWhere("rorr_friends_sessions", min, every, func(g *gathering) bool {
+			return RoRRIsFriendsLobby(g.sess)
+		}),
+		e.WatchSessionsWhere("rorr_squad_sessions", min, every, func(g *gathering) bool {
+			return len(g.participants) >= 4
+		}),
 	}
 	return func() {
 		for _, fn := range stops {

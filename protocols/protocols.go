@@ -381,6 +381,27 @@ func (e *Env) FriendPIDs(pid uint64) []uint64 {
 	return e.friends[pid]
 }
 
+// IsFriend reports whether a and b list each other as friends in their latest
+// nx-baas login snapshots. Fails closed when neither snapshot contains the peer.
+func (e *Env) IsFriend(a, b uint64) bool {
+	if a == 0 || b == 0 {
+		return false
+	}
+	e.friendsMu.Lock()
+	defer e.friendsMu.Unlock()
+	for _, f := range e.friends[a] {
+		if f == b {
+			return true
+		}
+	}
+	for _, f := range e.friends[b] {
+		if f == a {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Env) putNotifData(pid uint64, ev notificationEvent) {
 	e.hydrate()
 	e.keepNotif(pid, ev)

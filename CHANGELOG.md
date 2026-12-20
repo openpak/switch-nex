@@ -10,6 +10,13 @@
 
 ## Unreleased
 
+- **Risk of Rain Returns complete online matchmaking, lobby isolation, Public Lobbies, and Rewards (`cmd/switch-nexd/main.go`, `protocols/rorr.go`, `protocols/matchmaking.go`, `protocols/public_lobbies.go`, `protocols/sessions_rewards.go`, `openpak/prds#672`):**
+  - Implement full `MatchmakeSessionSearchCriteria` filtering on `0x6D/0x34` (`BrowseMatchmakeSessionNoHolderNoResultRange`) for `risk-of-rain-returns` (`protocols/rorr.go`): filter by `GameMode`, `MatchmakeSystemType` (`1` Public / `2` Friends Only), `VacantOnly`, `ExcludeLocked`, `ExcludeUserPassword`/`ExcludeSystemPassword`, `CodeWord`, and live host presence, scrubbing `UserPassword` on browse.
+  - Enforce Friends-Only (`MatchmakeSystemType=2` / `ParticipationPolicy=98`) and Private (`ParticipationPolicy=96`) access control on both `0x6D/0x34` browse and `0x6D/0x27` join against `Env.IsFriend`, and exclude Friends-Only/Private rooms from Quickplay (`0x6D/0x28`) auto-matchmaking.
+  - Enable `MatchModeAttribute = true`, `HoldForOpening = 4s`, and `FindByParticipant = true` on `risk-of-rain-returns` so Quickplay rooms converge cleanly while hosts open participation and never cross-match with Custom Lobbies.
+  - Surface public Quickplay rooms (`ParticipationPolicy == 95`) in `PublicLobbies()` while keeping Custom, Password-Protected, and Friends-Only lobbies private.
+  - Add `WatchRoRRModeSessions` emitting `rorr_quickplay_sessions`, `rorr_friends_sessions`, and `rorr_squad_sessions` alongside `game_sessions.risk-of-rain-returns`, plus binary-verified protocol docs (`docs/risk-of-rain-returns.md`).
+
 - **ARMS complete online matchmaking, Friends discovery, and mode Rewards (`cmd/switch-nexd/main.go`, `protocols/matchmaking.go`, `protocols/sessions_rewards.go`, `openpak/prds#667`):**
   - Enable `MatchModeAttribute = true` on `arms` so Party Match (`gameMode=1/101/1001/1101`), Ranked Match (`gameMode=2`), Friends (`gameMode=3`), and Party Crash (`gameMode=11/111/1011/1111`) queues stay strictly isolated.
   - Enable `FindByParticipant = true` on `arms` for Friends lobby discovery (`0x6D/0x33`) and return an empty list on `0x6D/0x36` (`FindSimpleCommunityByOwner`).

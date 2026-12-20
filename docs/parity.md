@@ -72,6 +72,7 @@ Per-title matchmaking rules measured on the measured server implementation and i
 | Clubhouse Games 51 (22870) | MM, MMX, MME, NAT, UT, Ranking, DS (account-setup stub shapes); NEX 4.4.0, access key `REDACTED_KEY`, secure PID 2, 32-byte session key, game server 2035BB00 | **implemented** (see the per-title rules above); new title, no nex-go predecessor |
 | Super Mario 3D World + Bowser's Fury (22370) | MM, MMX, MME, NAT, UT, Ranking; Participate pushes delayed 100 ms; joins echo the pre-join count; NEX 4.6.4, `prudp` | **registered**: `ParticipateDelay` + `JoinEchoSession`. Game server 2B306A00 and key from our own dump |
 | Kirby's Dream Buffet (22380) | no prior measured server yet (the prior implementation's repo is empty) | **registered**: MM, DS (empty-list), Ranking2, the components its binary links. Game server 25374500, key `REDACTED_KEY` from our own dump |
+| Risk of Rain Returns (23000) | MM (`0x26`/`0x27`/`0x28`/`0x2C`/`0x34`/`0x01`/`0x02`), MMX, MME, NAT, SC; GameMaker YYC NEX 4.6, Pia 5.19 (`0x45559E00`); no online leaderboards (`switch_leaderboard_*` unreferenced) | **implemented** (`docs/risk-of-rain-returns.md`): full `0x34` criteria/Friends-Only filtering, Quickplay isolation + `HoldForOpening`, `PublicLobbies` policy 95, mode/squad Rewards |
 
 Corrected 2026-09-16 against the prior measured sources. The previous version of this
 table claimed MPS, Golf, ARMS, LM3, Minecraft, SMO, SSBU and Strikers had **no

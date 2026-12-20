@@ -69,9 +69,10 @@ func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64))
 
 func (e *Env) privateLobby(g *gathering, open bool) bool {
 	s := g.sess
-	// Duck Game 1.0.4 Play World → Find Game uses policy 95 for
-	// open automatic matching. Manual Create Game never sets g.auto.
-	publicPolicy := s.ParticipationPolicy == 0 || (e.Name == "duck-game" && s.ParticipationPolicy == 95)
+	// GameMaker SwitchNEX SetMatchmakeSystemType(1) (Duck Game 1.0.4 Play World
+	// and Risk of Rain Returns v1.0.3 Quickplay) uses policy 95 (0x5F) for open
+	// automatic matching. Manual Create Lobby never sets g.auto.
+	publicPolicy := s.ParticipationPolicy == 0 || ((e.Name == "duck-game" || e.Name == "risk-of-rain-returns") && s.ParticipationPolicy == rorrPolicyGlobal)
 	// PICO PARK's public browse selects empty codewords, including
 	// sessions created via the game's own Create Room menu.
 	publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
