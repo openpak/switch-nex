@@ -535,11 +535,14 @@ var titles = []title{
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSStub
-		// Not console-measured for this title: applied from the pattern that held
-		// on every Switch NEX title actually tested on 2026-09-25 (Risk of Rain,
-		// Risk of Rain Returns, Streets of Rage 4). Nothing here was ever measured
-		// working WITHOUT them -- this title has simply never been on a console.
-		// FinalizeParams stays off (it breaks ACNH).
+		// Binary-verified on ARMS v5.5.1 (arms.elf):
+		// - Separate GameMode per queue: 1/101/1001/1101 Party Match, 2 Ranked Match,
+		//   3 Friends, 11/111/1011/1111 Party Crash. MatchModeAttribute keeps queues
+		//   isolated so Ranked/Party/Party Crash players never cross-match.
+		// - FindByParticipant (0x6D/0x33) serves Friends lobby discovery; ARMS does
+		//   not call it during boot.
+		e.MatchModeAttribute = true
+		e.FindByParticipant = true
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
@@ -1380,6 +1383,9 @@ func main() {
 			}
 			for _, m := range ms {
 				svc.env.WatchSessions(m, protocols.SessionMin(), 20*time.Second)
+			}
+			if t.name == "arms" {
+				svc.env.WatchArmsModeSessions(protocols.SessionMin(), 20*time.Second)
 			}
 		}
 		configureScores(svc.env, t.base)

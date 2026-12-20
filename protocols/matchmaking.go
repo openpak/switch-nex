@@ -514,7 +514,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if env.mk8dReady() {
 			return createTournamentMK8D(env, c, msg)
 		}
-		if env.Name == "splatoon-2" {
+		if env.Name == "splatoon-2" || env.Name == "arms" {
 			return emptyList(msg)
 		}
 		return notImplemented(env, msg)

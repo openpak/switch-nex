@@ -125,3 +125,166 @@ func TestArmsPartyCrashIntegerSettingsAndDataStore(t *testing.T) {
 		t.Fatalf("anonymous slot tally lost: %+v", views)
 	}
 }
+
+func armsAutoMatchmakeBody(gameMode uint32, criteriaGameMode string, attribs []string) []byte {
+	w := rmc.NewWriter()
+	s := &Session{
+		GID:             0,
+		OwnerPID:        0,
+		MaxParticipants: 8,
+		GameMode:        gameMode,
+		Attributes:        []uint32{0, 0, 0, 0, 191872030, 0},
+		OpenParticipation: true,
+	}
+	// AutoMatchmakeParam{session, additionalParticipants, checkGID, option, joinMsg, partCount, criteria}
+	w.StructOf(0, func(w *rmc.Writer) {
+		w.Raw(s.bytes())
+	})
+	w.EmptyList() // additional participants
+	w.U32(0)      // check gid
+	w.U32(0)      // option
+	w.String("")  // join message
+	w.U16(1)      // participation count
+	w.List(1)
+	w.StructOf(0, func(w *rmc.Writer) {
+		w.List(len(attribs))
+		for _, a := range attribs {
+			w.String(a)
+		}
+		w.String(criteriaGameMode)
+	})
+	return w.Bytes()
+}
+
+func TestArmsMatchmakingModeIsolationAndFriends(t *testing.T) {
+	env := NewEnv("arms", "127.0.0.1", 22140)
+	env.StationScheme = "prudps"
+	env.Pia = LegacyPia()
+	env.Match = NewMatchmakingStore()
+	env.MatchModeAttribute = true
+	env.FindByParticipant = true
+	env.FinalizeCreateSession = true
+	env.JoinEchoSession = true
+	env.JoinRecapParticipate = true
+
+	cPartyHost := conn(1001)
+	cRanked := conn(1002)
+	cPartyCrash := conn(1003)
+	cPartyJoin := conn(1004)
+	cFriendLookup := conn(1005)
+
+	attrs := []string{"", "", "", "", "191872030", ""}
+
+	// 1. Party Match host creates room (gameMode=1).
+	_, b1, code1 := decodeResponse(Dispatch(env, cPartyHost, request(ProtoMatchmakeExt, 0x28, armsAutoMatchmakeBody(1, "1", attrs))))
+	if code1 != 0 {
+		t.Fatalf("party host automatch err=%#x", code1)
+	}
+	sParty, err := readSession(rmc.NewReader(b1))
+	if err != nil || sParty.GID == 0 {
+		t.Fatalf("read party session: %v %+v", err, sParty)
+	}
+	// Open participation (as ARMS host does after station registration).
+	op := rmc.NewWriter()
+	op.U32(sParty.GID)
+	if _, _, code := decodeResponse(Dispatch(env, cPartyHost, request(ProtoMatchmakeExt, 0x02, op.Bytes()))); code != 0 {
+		t.Fatalf("OpenParticipation err=%#x", code)
+	}
+
+	// 2. Ranked Match searcher (gameMode=2) must NOT join Party Match room.
+	_, b2, code2 := decodeResponse(Dispatch(env, cRanked, request(ProtoMatchmakeExt, 0x28, armsAutoMatchmakeBody(2, "2", attrs))))
+	if code2 != 0 {
+		t.Fatalf("ranked automatch err=%#x", code2)
+	}
+	sRanked, err := readSession(rmc.NewReader(b2))
+	if err != nil || sRanked.GID == sParty.GID {
+		t.Fatalf("ranked matched into party room! party=%d ranked=%d err=%v", sParty.GID, sRanked.GID, err)
+	}
+
+	// 3. Party Crash searcher (gameMode=11) must NOT join Party Match or Ranked room.
+	_, b3, code3 := decodeResponse(Dispatch(env, cPartyCrash, request(ProtoMatchmakeExt, 0x28, armsAutoMatchmakeBody(11, "11", attrs))))
+	if code3 != 0 {
+		t.Fatalf("party crash automatch err=%#x", code3)
+	}
+	sCrash, err := readSession(rmc.NewReader(b3))
+	if err != nil || sCrash.GID == sParty.GID || sCrash.GID == sRanked.GID {
+		t.Fatalf("party crash cross-matched! party=%d ranked=%d crash=%d err=%v", sParty.GID, sRanked.GID, sCrash.GID, err)
+	}
+
+	// 4. Second Party Match player (gameMode=1) DOES join Party Match room.
+	_, b4, code4 := decodeResponse(Dispatch(env, cPartyJoin, request(ProtoMatchmakeExt, 0x28, armsAutoMatchmakeBody(1, "1", attrs))))
+	if code4 != 0 {
+		t.Fatalf("party joiner automatch err=%#x", code4)
+	}
+	sPartyJoin, err := readSession(rmc.NewReader(b4))
+	if err != nil || sPartyJoin.GID != sParty.GID {
+		t.Fatalf("party joiner got gid=%d, want %d (err=%v)", sPartyJoin.GID, sParty.GID, err)
+	}
+
+	// 5. FindMatchmakeSessionByParticipant (0x6D/0x33) finds friend's active lobby.
+	fbp := rmc.NewWriter()
+	fbp.StructOf(0, func(w *rmc.Writer) {
+		w.List(1)
+		w.U64(cPartyHost.PID)
+	})
+	_, fBody, fCode := decodeResponse(Dispatch(env, cFriendLookup, request(ProtoMatchmakeExt, 0x33, fbp.Bytes())))
+	if fCode != 0 {
+		t.Fatalf("FindByParticipant err=%#x", fCode)
+	}
+	fr := rmc.NewReader(fBody)
+	n, err := fr.ListHeader()
+	if err != nil || n != 1 {
+		t.Fatalf("FindByParticipant count=%d err=%v, want 1", n, err)
+	}
+
+	// 6. 0x6D/0x36 (FindSimpleCommunityByOwner) returns empty list, not NotImplemented.
+	sc := rmc.NewWriter()
+	sc.U64(cPartyHost.PID)
+	_, scBody, scCode := decodeResponse(Dispatch(env, cPartyHost, request(ProtoMatchmakeExt, 0x36, sc.Bytes())))
+	if scCode != 0 {
+		t.Fatalf("0x6D/0x36 err=%#x, want 0", scCode)
+	}
+	if n, err := rmc.NewReader(scBody).ListHeader(); err != nil || n != 0 {
+		t.Fatalf("0x6D/0x36 list=%d err=%v, want 0", n, err)
+	}
+}
+
+func TestArmsModeRewardsSessions(t *testing.T) {
+	sink := newSink(t)
+	env := NewEnv("arms", "127.0.0.1", 22140)
+	env.Match = NewMatchmakingStore()
+	env.Rewards = sink.c
+
+	addRoom := func(gid uint32, mode uint32, p1, p2 uint64) {
+		g := &gathering{
+			sess:         &Session{GID: gid, OwnerPID: p1, GameMode: mode, OpenParticipation: true},
+			participants: map[uint64]bool{p1: true, p2: true},
+			created:      time.Now(),
+		}
+		env.Match.mu.Lock()
+		env.Match.byGID[gid] = g
+		env.Match.mu.Unlock()
+	}
+	addRoom(10, 1, 0xA1, 0xA2)  // Party Match
+	addRoom(20, 2, 0xB1, 0xB2)  // Ranked Match
+	addRoom(30, 3, 0xC1, 0xC2)  // Friends
+	addRoom(40, 11, 0xD1, 0xD2) // Party Crash (must not count as Party/Ranked/Friends)
+
+	stop := env.WatchArmsModeSessions(50*time.Millisecond, 15*time.Millisecond)
+	time.Sleep(250 * time.Millisecond)
+	stop()
+
+	got := map[string]int{}
+	for _, ev := range sink.events() {
+		m, _ := ev["metric"].(string)
+		got[m]++
+	}
+	for _, want := range []string{"arms_party_sessions", "arms_ranked_sessions", "arms_friend_sessions"} {
+		if got[want] != 2 {
+			t.Fatalf("metric %s count=%d, want 2 (all=%v)", want, got[want], got)
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("unexpected extra metrics emitted: %v", got)
+	}
+}

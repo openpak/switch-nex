@@ -57,7 +57,7 @@ Per-title matchmaking rules measured on the measured server implementation and i
 |---|---|---|
 | Mario Party Superstars (22110) | SC 0x0B, MM 0x15, MMX 0x6D, MME 0x32, NAT 0x03, UT 0x6E (+`MPS_INTEGER_SETTINGS`), DS 0x73 (empty-list stub), Ranking 0x70; `prudps`, legacy Pia | **implemented** incl. settings tables + detail-find sanitisation |
 | Mario Golf: Super Rush (22130) | MM, MMX, MME, NAT, UT, Ranking; `prudps`, legacy Pia | **implemented** |
-| ARMS (22140) | MM, MMX, MME, NAT, UT, Ranking, DS 0x73; `prudps`, legacy Pia | **implemented**; DataStore at stub level (see deviations) |
+| ARMS (22140) | MM (`MatchModeAttribute`, `FindByParticipant`, `0x36`), MMX, MME, NAT, UT (`GetIntegerSettings(0)`/`(2)`), DS 0x73 (Party Crash ratings `0x10`/`0x11`/`0x2B`/`0x2C`); `prudps`, legacy Pia | **implemented** (full binary-verified v5.5.1 surface, incl. Party Crash & mode Rewards) |
 | Mario Kart 8 Deluxe (22150) | MM, MMX, MME, NAT, UT, Ranking 0x70; Pia 5.19 | **implemented** (live; plus `cmd/mk8d`), incl. room codes and tournaments |
 | Super Mario Bros. 35 (22160) | MM, MMX, MME, UT (17-entry index-0 settings table), Ranking2 0x7A, Referee 0x78, MessageDelivery 0x1B; **no NAT, no Ranking 0x70**; 16-byte source key; legacy Pia | **implemented** behaviour-for-behaviour incl. round store, raw StartRoundParam echo, settings table |
 | Mario Tennis Aces (22170) | MM (+open-participation fix, 0x33), MMX, MME, NAT, UT, Ranking, DS; NEX 4.3.5 + Pia 5.9.6 (SDK banners, update 3.1.1), served the 5.19 station shape as the measured server implementation did | **implemented**; create-time normalisation since v0.3.28 |

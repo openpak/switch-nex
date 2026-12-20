@@ -26,6 +26,10 @@ func SessionMin() time.Duration {
 // sessionRooms copies each gathering's participants under the title's lock. The room id is the
 // gathering id plus its creation time: gathering ids restart with the process.
 func (e *Env) sessionRooms() []emit.Room {
+	return e.sessionRoomsFiltered(nil)
+}
+
+func (e *Env) sessionRoomsFiltered(allow func(*Session) bool) []emit.Room {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var rooms []emit.Room
@@ -33,6 +37,9 @@ func (e *Env) sessionRooms() []emit.Room {
 		return rooms
 	}
 	for _, g := range e.Match.all() {
+		if allow != nil && (g.sess == nil || !allow(g.sess)) {
+			continue
+		}
 		r := emit.Room{ID: fmt.Sprintf("%d-%d", g.sess.GID, g.created.Unix())}
 		for pid := range g.participants {
 			r.Players = append(r.Players, emit.Identity{Namespace: "switch", Subject: fmt.Sprintf("%016x", pid)})
@@ -60,12 +67,49 @@ func (e *Env) FairPlayRooms() []emit.Room {
 // configured, so a restart loses no half-served session. It returns a stop function; with
 // rewards unconfigured it does nothing.
 func (e *Env) WatchSessions(metric string, min, every time.Duration) (stop func()) {
+	return e.WatchSessionsFiltered(metric, min, every, nil)
+}
+
+// WatchSessionsFiltered reports online sessions matching allow to rewards under metric.
+func (e *Env) WatchSessionsFiltered(metric string, min, every time.Duration, allow func(*Session) bool) (stop func()) {
 	if !e.Rewards.Enabled() {
 		return func() {}
 	}
 	s := emit.NewSessions(e.Rewards, metric, min)
 	e.Rewards.PersistSessions("sessions/"+metric, s)
 	ctx, cancel := context.WithCancel(context.Background())
-	s.Watch(ctx, every, e.sessionRooms)
+	s.Watch(ctx, every, func() []emit.Room { return e.sessionRoomsFiltered(allow) })
 	return cancel
+}
+
+// ARMS v5.5.1 GameMode classification (binary-verified in arms.elf 0x1a3d54..0x1a3d9c):
+//   - Party Match: 1, 101, 1001, 1101
+//   - Party Crash: 11, 111, 1011, 1111
+//   - Ranked Match: 2
+//   - Friends: 3
+func ArmsIsPartyMatch(gameMode uint32) bool {
+	return gameMode == 1 || gameMode == 101 || gameMode == 1001 || gameMode == 1101
+}
+
+func ArmsIsRankedMatch(gameMode uint32) bool {
+	return gameMode == 2
+}
+
+func ArmsIsFriendLobby(gameMode uint32) bool {
+	return gameMode == 3
+}
+
+// WatchArmsModeSessions reports mode-scoped ARMS online sessions to Rewards:
+// arms_party_sessions, arms_ranked_sessions, and arms_friend_sessions.
+func (e *Env) WatchArmsModeSessions(min, every time.Duration) (stop func()) {
+	stops := []func(){
+		e.WatchSessionsFiltered("arms_party_sessions", min, every, func(s *Session) bool { return ArmsIsPartyMatch(s.GameMode) }),
+		e.WatchSessionsFiltered("arms_ranked_sessions", min, every, func(s *Session) bool { return ArmsIsRankedMatch(s.GameMode) }),
+		e.WatchSessionsFiltered("arms_friend_sessions", min, every, func(s *Session) bool { return ArmsIsFriendLobby(s.GameMode) }),
+	}
+	return func() {
+		for _, fn := range stops {
+			fn()
+		}
+	}
 }

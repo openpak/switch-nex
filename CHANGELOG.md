@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **ARMS complete online matchmaking, Friends discovery, and mode Rewards (`cmd/switch-nexd/main.go`, `protocols/matchmaking.go`, `protocols/sessions_rewards.go`, `openpak/prds#667`):**
+  - Enable `MatchModeAttribute = true` on `arms` so Party Match (`gameMode=1/101/1001/1101`), Ranked Match (`gameMode=2`), Friends (`gameMode=3`), and Party Crash (`gameMode=11/111/1011/1111`) queues stay strictly isolated.
+  - Enable `FindByParticipant = true` on `arms` for Friends lobby discovery (`0x6D/0x33`) and return an empty list on `0x6D/0x36` (`FindSimpleCommunityByOwner`).
+  - Add mode-filtered session watchers (`WatchArmsModeSessions`) emitting `arms_party_sessions`, `arms_ranked_sessions`, and `arms_friend_sessions` to OpenPak Rewards alongside `game_sessions.arms`, `arms_party_crash_joined`, and `arms_party_crash_points`.
+
 - **Splatoon 2 automatic Rewards gear delivery queue (`protocols/splatoon2_anemo.go`, `protocols/splatoon2_anemo_rewards.go`, `cmd/switch-nexd/splatoon2_fest_http.go`, `openpak/prds#654`):**
   - Auto-sync owned `splatoon-2` items from OpenPak Rewards (`GET /internal/v1/adapter/inventory` via `REWARDS_URL` / `REWARDS_EVENTS_URL` with ETag caching and lazy catalog label lookup) into a persisted per-player Murch delivery queue (`s2_anemo` blob, cleared on account erasure) whenever the console calls `0x73/0x37 GetAnemoOrder` or OpenSplat reads `/internal/v1/s2/anemo/{pid}`.
   - Automatically populate `Pending` when empty and immediately promote the next queued item on Murch pickup (`0x73/0x38 CompleteAnemoOrder`) or active cancellation (`DELETE /internal/v1/s2/anemo/{pid}`).
