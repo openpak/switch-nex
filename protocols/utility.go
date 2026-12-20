@@ -161,13 +161,23 @@ func writeU16StringMap(m map[uint16]string) []byte {
 	return w.Bytes()
 }
 
-// SMB35IntegerSettings is SMB35's measured tuning table (from the working
-// working server, via kinnay's INTEGER_SETTINGS1): index 0 carries the game's
-// lobby timers, index 10 answers empty, any other index answers
-// Core::InvalidArgument.
+// SMB35IntegerSettings is SMB35's measured tuning table:
+//   - index 0: lobby fill schedule (0..9), gameplay timers/tuning (10..15),
+//     random matchmaking bucket max (16).
+//   - index 10: Coin Ranking schedule (verified against SMB35 v1.0.2
+//     CSceneRanking at 0x87168..0x871f4): key 0 = weekly season epoch
+//     (2020-07-13 00:00:00 UTC Monday), key 1 = end timestamp (0 = ongoing),
+//     key 2 = first valid season index (0 = allow up to 9 past weeks),
+//     key 3 = score display ceiling (999999).
+//   - any other index answers Core::InvalidArgument.
 func SMB35IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 	if index == 10 {
-		return map[uint16]uint32{}, 0
+		return map[uint16]uint32{
+			0: SMB35CoinRankingEpoch,
+			1: 0,
+			2: 0,
+			3: SMB35MaxSingleMatchCoins,
+		}, 0
 	}
 	if index != 0 {
 		return nil, rmc.ResultInvalidArgument

@@ -36,6 +36,9 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 		for _, b := range e.r2common.boards {
 			delete(b, p)
 		}
+		for _, b := range e.r2common.namedBoards {
+			delete(b, p)
+		}
 	}
 	e.r2common.mu.Unlock()
 
@@ -85,6 +88,14 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 		}
 	}
 	e.t99Events.mu.Unlock()
+
+	e.smb35Events.mu.Lock()
+	for _, ev := range e.smb35Events.events {
+		for _, p := range pids {
+			delete(ev, p)
+		}
+	}
+	e.smb35Events.mu.Unlock()
 
 	e.smm2.mu.Lock()
 	for _, p := range pids {

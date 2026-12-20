@@ -578,6 +578,7 @@ var titles = []title{
 	{"super-mario-bros-35", 22160, "", func(e *protocols.Env) {
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
+		e.MatchModeAttribute = true // isolate 35-Player Battle (10000) and Special Battles (20000+id)
 		e.Ranking2 = true
 		e.MatchmakeReferee = true
 		e.MessageDelivery = true
@@ -1672,6 +1673,9 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	}
 	if s.env.Name == "tetris-99" {
 		s.registerT99EventRoutes(mux)
+	}
+	if s.env.Name == "super-mario-bros-35" {
+		s.registerSMB35EventRoutes(mux)
 	}
 	if voice != nil {
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)

@@ -65,9 +65,10 @@ type r2Entry struct {
 }
 
 type r2CommonStore struct {
-	mu     sync.Mutex
-	data   map[uint64]r2Common
-	boards map[uint32]map[uint64]r2Entry
+	mu           sync.Mutex
+	data         map[uint64]r2Common
+	boards       map[uint32]map[uint64]r2Entry
+	namedBoards  map[string]map[uint64]r2Entry
 }
 
 func (s *r2CommonStore) get(pid uint64) (r2Common, bool) {
@@ -111,6 +112,40 @@ func (s *r2CommonStore) submit(category uint32, e r2Entry) bool {
 
 // load restores a persisted entry at startup.
 func (s *r2CommonStore) load(category uint32, e r2Entry) { s.submit(category, e) }
+
+// submitBoard keeps the best score per (namedBoard, player).
+func (s *r2CommonStore) submitBoard(board string, e r2Entry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.namedBoards == nil {
+		s.namedBoards = map[string]map[uint64]r2Entry{}
+	}
+	if s.namedBoards[board] == nil {
+		s.namedBoards[board] = map[uint64]r2Entry{}
+	}
+	if old, ok := s.namedBoards[board][e.pid]; ok && old.score >= e.score {
+		return false
+	}
+	s.namedBoards[board][e.pid] = e
+	return true
+}
+
+// namedBoard returns a named board's entries, best first.
+func (s *r2CommonStore) namedBoard(board string) []r2Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]r2Entry, 0, len(s.namedBoards[board]))
+	for _, e := range s.namedBoards[board] {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].score != out[j].score {
+			return out[i].score > out[j].score
+		}
+		return out[i].pid < out[j].pid
+	})
+	return out
+}
 
 // board returns a category's entries, best first.
 func (s *r2CommonStore) board(category uint32) []r2Entry {
@@ -181,6 +216,17 @@ func ranking2Handler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []b
 		return success(msg, ranking2Info(env, r))
 
 	case 0x07: // GetCategorySetting(u32 category) -> Ranking2CategorySetting
+		cat, _ := r.U32()
+		resetDay := uint8(0)
+		resetMode := uint8(0)
+		maxBack := uint8(0)
+		if env.Name == "super-mario-bros-35" && cat == SMB35CoinRankingCat {
+			// Weekly Coin Ranking (Monday 00:00 UTC), retaining 10 past seasons
+			// (verified against SMB35 v1.0.2 CSceneRanking at 0x87110..0x8712c).
+			resetDay = 1
+			resetMode = 2
+			maxBack = 10
+		}
 		return success(msg, func() []byte {
 			w := rmc.NewWriter()
 			w.StructOf(1, func(w *rmc.Writer) {
@@ -188,11 +234,11 @@ func ranking2Handler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []b
 				w.U32(999999999)          // MaxScore
 				w.U32(ranking2LowestRank) // LowestRank — agrees with GetRanking
 				w.U16(4095)               // ResetMonth: every month (u16, not u32)
-				w.U8(0)                   // ResetDay
+				w.U8(resetDay)            // ResetDay
 				w.U8(0)                   // ResetHour
-				w.U8(0)                   // ResetMode: no reset — a season that
-				w.U8(0)                   // MaxSeasonsToGoBack: expires would drop
-				w.Bool(true)              // ScoreOrder: scores we do not keep elsewhere
+				w.U8(resetMode)           // ResetMode
+				w.U8(maxBack)             // MaxSeasonsToGoBack
+				w.Bool(true)              // ScoreOrder: descending
 			})
 			return w.Bytes()
 		}())
@@ -255,8 +301,22 @@ func putRanking2Score(env *Env, c *prudplite.Connection, r *rmc.Reader) []byte {
 
 // ranking2Info renders a category's board.
 func ranking2Info(env *Env, r *rmc.Reader) []byte {
-	category, offset, length := readRanking2GetParam(r)
-	all, base, total := env.r2board(category, offset, length)
+	category, offset, length, seasonsBack := readRanking2GetParam(r)
+	var (
+		all    []r2Entry
+		base   int
+		total  int
+		season int32
+	)
+	if env.Name == "super-mario-bros-35" {
+		board, s, valid := env.smb35SeasonBoard(category, seasonsBack)
+		season = s
+		if valid {
+			all, base, total = env.r2NamedBoard(board, offset, length)
+		}
+	} else {
+		all, base, total = env.r2board(category, offset, length)
+	}
 
 	start := 0
 	end := len(all)
@@ -267,6 +327,9 @@ func ranking2Info(env *Env, r *rmc.Reader) []byte {
 		for i := start; i < end; i++ {
 			e := all[i]
 			common, _ := env.r2common.get(e.pid)
+			if common.userName == "" && env.AccountName != nil {
+				common.userName = env.AccountName(e.pid)
+			}
 			w.StructOf(1, func(w *rmc.Writer) {
 				w.U64(e.misc)
 				w.U64(e.nexUniqueID)
@@ -278,9 +341,34 @@ func ranking2Info(env *Env, r *rmc.Reader) []byte {
 		}
 		w.U32(ranking2LowestRank)
 		w.U32(uint32(total))
-		w.U32(0) // Season (i32)
+		w.U32(uint32(season)) // Season (i32)
 	})
 	return w.Bytes()
+}
+
+// r2NamedBoard returns a window of a named Ranking2 board (such as a weekly
+// season board "r2-100-s335" or Special Battle board "r2-201").
+func (e *Env) r2NamedBoard(board string, offset, length uint32) (rows []r2Entry, base, total int) {
+	if e.Scores.HasCore() {
+		ctx, cancel := scoreCtx()
+		defer cancel()
+		page, n, err := e.Scores.Page(ctx, e.Name, board, int(offset), int(length))
+		if err != nil {
+			log.Printf("[%s] ranking2: read board %s: %v", e.Name, board, err)
+			return nil, 0, 0
+		}
+		for _, r := range page {
+			rows = append(rows, r2Entry{pid: r.PID, nexUniqueID: uint64(r.UID), misc: uint64(r.Misc), score: uint32(r.Score)})
+		}
+		return rows, min(int(offset), n), n
+	}
+	all := e.r2common.namedBoard(board)
+	start := min(int(offset), len(all))
+	end := len(all)
+	if length > 0 && start+int(length) < end {
+		end = start + int(length)
+	}
+	return all[start:end], start, len(all)
 }
 
 // r2board returns a window of a category's board, best first, the rank of its first row minus one,
@@ -308,16 +396,58 @@ func (e *Env) r2board(category, offset, length uint32) (rows []r2Entry, base, to
 	return all[start:end], start, len(all)
 }
 
-// readRanking2GetParam pulls the category and window out of the get parameter,
-// defaulting to the whole board when the game names no window.
-func readRanking2GetParam(r *rmc.Reader) (category, offset, length uint32) {
-	if _, _, err := r.StructHeader(); err != nil {
-		return 0, 0, 0
+// readRanking2GetParam parses Ranking2GetParam. NEX 4.6 clients (SMB35 v1.0.2
+// at 0x156f60, PAC-MAN 99) serialize 38 bytes inside the struct:
+//
+//	u64 nexUniqueID, u64 principalID, u32 category, u32 offset, u32 length,
+//	u32 optionFlags, u32 sortFlags, u8 mode, u8 numSeasonsToGoBack.
+//
+// Shorter 12-byte payloads fall back to (category, offset, length).
+func readRanking2GetParam(r *rmc.Reader) (category, offset, length uint32, seasonsBack uint8) {
+	_, sub, err := r.Struct()
+	if err != nil {
+		return 0, 0, 0, 0
 	}
-	category, _ = r.U32()
-	offset, _ = r.U32()
-	length, _ = r.U32()
-	return category, offset, length
+	if sub.Remaining() >= 38 {
+		_, _ = sub.U64() // nexUniqueID
+		_, _ = sub.U64() // principalID
+		category, _ = sub.U32()
+		offset, _ = sub.U32()
+		length, _ = sub.U32()
+		_, _ = sub.U32() // optionFlags
+		_, _ = sub.U32() // sortFlags
+		_, _ = sub.U8()  // mode
+		seasonsBack, _ = sub.U8()
+		return category, offset, length, seasonsBack
+	}
+	category, _ = sub.U32()
+	offset, _ = sub.U32()
+	length, _ = sub.U32()
+	return category, offset, length, 0
+}
+
+// r2NamedRank is the caller's rank on a named Ranking2 board.
+func (e *Env) r2NamedRank(board string, pid uint64) (rank, score uint32, total int) {
+	if e.Scores.HasCore() {
+		ctx, cancel := scoreCtx()
+		defer cancel()
+		pos, sc, n, err := e.Scores.PositionOf(ctx, e.Name, board, pid)
+		if err != nil {
+			log.Printf("[%s] ranking2: rank %s: %v", e.Name, board, err)
+		}
+		if pos == 0 {
+			return uint32(n + 1), 0, n
+		}
+		return uint32(pos), uint32(sc), n
+	}
+	all := e.r2common.namedBoard(board)
+	rank = uint32(len(all) + 1)
+	for i, en := range all {
+		if en.pid == pid {
+			return uint32(i + 1), en.score, len(all)
+		}
+	}
+	return rank, 0, len(all)
 }
 
 // r2rank is the caller's rank on a category (just behind the last when unranked), its score and the
@@ -349,11 +479,33 @@ func (e *Env) r2rank(category uint32, pid uint64) (rank, score uint32, total int
 // computed over the whole list — so the sampling rate is one; the real service
 // estimates from a sample because it ranks millions of players.
 func estimateMyRank(env *Env, c *prudplite.Connection, r *rmc.Reader) []byte {
-	if _, _, err := r.StructHeader(); err != nil {
+	_, sub, err := r.Struct()
+	if err != nil {
 		return nil
 	}
-	category, _ := r.U32()
-	rank, score, total := env.r2rank(category, c.PID)
+	category, _ := sub.U32()
+	seasonsBack, _ := sub.U8()
+
+	var (
+		rank   uint32
+		score  uint32
+		total  int
+		season int32
+	)
+	if env.Name == "super-mario-bros-35" {
+		board, s, valid := env.smb35SeasonBoard(category, seasonsBack)
+		season = s
+		if valid {
+			rank, score, total = env.r2NamedRank(board, c.PID)
+		}
+		// SMB35 CSceneRanking treats rank=0 as unranked and only populates score
+		// when rank != 0 (0x87f78: ldr w10, [x19, #0x464]; cbz w10).
+		if score == 0 {
+			rank = 0
+		}
+	} else {
+		rank, score, total = env.r2rank(category, c.PID)
+	}
 
 	w := rmc.NewWriter()
 	w.StructOf(1, func(w *rmc.Writer) {
@@ -361,8 +513,8 @@ func estimateMyRank(env *Env, c *prudplite.Connection, r *rmc.Reader) []byte {
 		w.U32(uint32(total))
 		w.U32(score)
 		w.U32(category)
-		w.U32(0) // Season (i32)
-		w.U8(1)  // SamplingRate: exact
+		w.U32(uint32(season)) // Season (i32)
+		w.U8(1)               // SamplingRate: exact
 	})
 	return w.Bytes()
 }
@@ -392,10 +544,13 @@ const (
 )
 
 type round struct {
-	gid     uint32
-	pids    []uint64
-	params  []byte
-	started time.Time
+	gid      uint32
+	gameMode uint32
+	eventID  uint32
+	pids     []uint64
+	params   []byte
+	started  time.Time
+	smb35    map[uint64]smb35RoundRecord
 }
 
 type roundStore struct {
@@ -456,13 +611,18 @@ func refereeHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []by
 		return success(msg, rd.params)
 
 	case methodRefereeEndRound, methodRefereeEndRoundPartial:
-		// (param{u64 roundID, list<results>}) — the results are read past.
-		if _, _, err := r.StructHeader(); err != nil {
-			return errorResp(msg, rmc.ResultRefereeInvalidArg)
-		}
-		roundID, err := r.U64()
+		// (param{u64 roundID, list<MatchmakeRefereePersonalRoundResult>})
+		_, sub, err := r.Struct()
 		if err != nil {
 			return errorResp(msg, rmc.ResultRefereeInvalidArg)
+		}
+		roundID, err := sub.U64()
+		if err != nil {
+			return errorResp(msg, rmc.ResultRefereeInvalidArg)
+		}
+		if env.Name == "super-mario-bros-35" {
+			results := parseRefereePersonalResults(sub)
+			env.recordSMB35EndRound(c.PID, roundID, results)
 		}
 		return closeRound(env, msg, roundID)
 
@@ -538,14 +698,25 @@ func startRound(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.R
 			return errorResp(msg, rmc.ResultRefereeNotJoined)
 		}
 	}
-	roundID := env.referee.start(round{gid: gid, pids: pids, params: msg.Body})
-	log.Printf("[%s] referee: round %d started gid=%d pids=%d", env.Name, roundID, gid, len(pids))
-	if env.Name == "tetris-99" {
-		if _, err := r.U8(); err == nil { // Eagle reportMode
-			if eventID, err := r.U32(); err == nil && eventID > 0 {
-				env.recordT99EventRound(eventID, pids)
-			}
+	var eventID uint32
+	if _, err := r.U8(); err == nil { // Eagle reportSummaryMode
+		if evID, err := r.U32(); err == nil {
+			eventID = evID
 		}
+	}
+	roundID := env.referee.start(round{
+		gid:      gid,
+		gameMode: g.sess.GameMode,
+		eventID:  eventID,
+		pids:     pids,
+		params:   msg.Body,
+	})
+	log.Printf("[%s] referee: round %d started gid=%d mode=%d event=%d pids=%d", env.Name, roundID, gid, g.sess.GameMode, eventID, len(pids))
+	if env.Name == "tetris-99" && eventID > 0 {
+		env.recordT99EventRound(eventID, pids)
+	}
+	if env.Name == "super-mario-bros-35" {
+		env.recordSMB35StartRound(eventID, g.sess.GameMode, pids)
 	}
 
 	for _, pid := range pids {

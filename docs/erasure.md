@@ -26,7 +26,7 @@ Authorization: Bearer $ACCOUNT_ERASE_KEY
 | Where | What | Decision |
 | --- | --- | --- |
 | `scores.entries` | every score row of the PIDs, all titles, including rows queued for import into the core | deleted |
-| `scores.blobs` `r2board`, `r2common`, `rkcommon`, `festvote`, `arms_fest_player`, `t99_event_player` | Ranking2 boards and profiles, Ranking common data, Splatfest votes, ARMS Party Crash and Tetris 99 player records (key ends in the PID in hex) | deleted |
+| `scores.blobs` `r2board`, `r2common`, `rkcommon`, `festvote`, `arms_fest_player`, `t99_event_player`, `smb35_event_player` | Ranking2 boards (including weekly season boards) and profiles, Ranking common data, Splatfest votes, ARMS Party Crash, Tetris 99, and Super Mario Bros. 35 Special Battle player records (key ends in the PID in hex) | deleted |
 | `scores.blobs` `festsum`, `arms_fest_sum` | Splatfest and ARMS Party Crash team sums | kept: an aggregate with no player in it |
 | `scores.blobs` `arms_fests` | Operator Party Crash schedule definitions | kept: no player identity in it |
 | `scores.blobs` `recall` | address to PID reconnect table (24 h) | the PID is removed from the unit's table, memory and database copy |

@@ -27,7 +27,8 @@ const (
 	nsArmsFests      = "arms_fests"       // key "<id>" -> JSON ArmsFestaDef
 	nsArmsFestSum    = "arms_fest_sum"    // key "<id>" -> JSON [3]ArmsSlotSummary
 	nsArmsFestPlayer = "arms_fest_player" // key "<id>/<pid>" -> JSON armsPlayerStat
-	nsT99EventPlayer = "t99_event_player" // key "<eventID>/<pid>" -> JSON t99PlayerStat
+	nsT99EventPlayer   = "t99_event_player"   // key "<eventID>/<pid>" -> JSON t99PlayerStat
+	nsSMB35EventPlayer = "smb35_event_player" // key "<boardID>/<pid>" -> JSON smb35PlayerStat
 	nsS2League       = "s2_league"        // key "<leagueId>/<tagHex>" -> JSON s2LeagueRecord
 	nsS2XPower       = "s2_xpower"        // key "<seasonId>/<rule>/<pidHex>" -> JSON s2XPowerEntry
 	nsS2Event        = "s2_event"         // key "<eventId>" -> JSON []s2EventResult
@@ -82,12 +83,21 @@ func (e *Env) hydrate() {
 					continue
 				}
 				cat, pidS, ok := strings.Cut(k, "/")
-				c, err1 := strconv.ParseUint(cat, 10, 32)
 				pid, err2 := strconv.ParseUint(pidS, 16, 64)
-				if !ok || err1 != nil || err2 != nil || len(v) != 20 {
+				if !ok || err2 != nil || len(v) != 20 {
 					continue
 				}
-				e.r2common.load(uint32(c), r2Entry{pid: pid, nexUniqueID: binary.BigEndian.Uint64(v), misc: binary.BigEndian.Uint64(v[8:]), score: binary.BigEndian.Uint32(v[16:])})
+				entry := r2Entry{pid: pid, nexUniqueID: binary.BigEndian.Uint64(v), misc: binary.BigEndian.Uint64(v[8:]), score: binary.BigEndian.Uint32(v[16:])}
+				if strings.HasPrefix(cat, "r2-") {
+					e.r2common.submitBoard(cat, entry)
+					n++
+					continue
+				}
+				c, err1 := strconv.ParseUint(cat, 10, 32)
+				if err1 != nil {
+					continue
+				}
+				e.r2common.load(uint32(c), entry)
 				n++
 			}
 		} else {
@@ -256,6 +266,27 @@ func (e *Env) hydrate() {
 				n++
 			}
 		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsSMB35EventPlayer); err == nil {
+			for k, v := range m {
+				evS, pidS, ok := strings.Cut(k, "/")
+				evID, err1 := strconv.ParseUint(evS, 10, 32)
+				pid, err2 := strconv.ParseUint(pidS, 16, 64)
+				var ps smb35PlayerStat
+				if !ok || err1 != nil || err2 != nil || evID == 0 || json.Unmarshal(v, &ps) != nil {
+					continue
+				}
+				e.smb35Events.mu.Lock()
+				if e.smb35Events.events == nil {
+					e.smb35Events.events = map[uint32]map[uint64]smb35PlayerStat{}
+				}
+				if e.smb35Events.events[uint32(evID)] == nil {
+					e.smb35Events.events[uint32(evID)] = map[uint64]smb35PlayerStat{}
+				}
+				e.smb35Events.events[uint32(evID)][pid] = ps
+				e.smb35Events.mu.Unlock()
+				n++
+			}
+		}
 		if m, err := e.Scores.Blobs(ctx, e.Name, nsS2League); err == nil {
 			e.s2Ranking.mu.Lock()
 			for _, v := range m {
@@ -335,6 +366,17 @@ func (e *Env) keepR2Board(category uint32, en r2Entry) {
 	binary.BigEndian.PutUint64(v[8:], en.misc)
 	binary.BigEndian.PutUint32(v[16:], en.score)
 	e.putBlob(nsR2Board, fmt.Sprintf("%d/%x", category, en.pid), v)
+}
+
+func (e *Env) keepR2NamedBoard(board string, en r2Entry) {
+	if e.Scores.HasCore() {
+		return
+	}
+	v := make([]byte, 20)
+	binary.BigEndian.PutUint64(v, en.nexUniqueID)
+	binary.BigEndian.PutUint64(v[8:], en.misc)
+	binary.BigEndian.PutUint32(v[16:], en.score)
+	e.putBlob(nsR2Board, fmt.Sprintf("%s/%x", board, en.pid), v)
 }
 
 func (e *Env) keepR2Common(pid uint64, c r2Common) {

@@ -7,6 +7,8 @@ import (
 	"github.com/openpak/switch-nex/internal/lb"
 	"log"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +26,29 @@ const rankingsPortOffset = 5
 // established; every other board is "Board N".
 var boardNames = map[string]map[string]string{
 	"mario-golf-super-rush": {"26": "Ranked match points"}, // console 2026-09-21: category 26 after a ranked match
+	"super-mario-bros-35":   {"r2-100": "35-Player Battle — All-Time Coin Ranking"},
+}
+
+func boardName(title, board string) string {
+	if m := boardNames[title]; m != nil {
+		if n := m[board]; n != "" {
+			return n
+		}
+	}
+	if title == "super-mario-bros-35" {
+		if rest, ok := strings.CutPrefix(board, "r2-100-s"); ok {
+			if s, err := strconv.ParseInt(rest, 10, 32); err == nil && s >= 0 {
+				week := protocols.SMB35SeasonStart(int32(s)).Format("2006-01-02")
+				return "35-Player Battle — Coin Ranking (Week of " + week + ")"
+			}
+		}
+		if rest, ok := strings.CutPrefix(board, "r2-"); ok {
+			if id, err := strconv.ParseUint(rest, 10, 32); err == nil && id != uint64(protocols.SMB35CoinRankingCat) {
+				return fmt.Sprintf("Special Battle #%d — Coin Ranking", id)
+			}
+		}
+	}
+	return ""
 }
 
 // allowMemory is the explicit local-development switch: SWITCH_NEX_ALLOW_MEMORY=1 lets a
@@ -129,8 +154,7 @@ func configureScores(env *protocols.Env, base int) {
 	if addr == "auto" {
 		addr = fmt.Sprintf(":%d", base+rankingsPortOffset)
 	}
-	names := boardNames[env.Name]
-	src := scorestore.Source{Store: st, Title: env.Name, Name: func(b string) string { return names[b] }}
+	src := scorestore.Source{Store: st, Title: env.Name, Name: func(b string) string { return boardName(env.Name, b) }}
 	rankingsapi.Serve(addr, "switch", src)
 	log.Printf("[%s] scores: durable=%v rankings=%q", env.Name, st.Durable(), addr)
 }
@@ -151,7 +175,7 @@ func useCoreScores(env *protocols.Env, st *scorestore.Store) bool {
 		requireDB(env.Name, "leaderboards core", err)
 		return false
 	}
-	core := &scorestore.Core{C: c, Name: func(title, board string) string { return boardNames[title][board] }}
+	core := &scorestore.Core{C: c, Name: boardName}
 	if err := openWithRetry("scores title map", dbAttempts, dbWait, func(ctx context.Context) error { return core.Register(ctx, env.Name) }); err != nil {
 		requireDB(env.Name, "leaderboards core", err)
 		return false

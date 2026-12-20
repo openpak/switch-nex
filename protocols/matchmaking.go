@@ -858,6 +858,11 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 	if candidate.UserPassword != sess.UserPassword {
 		return false
 	}
+	// A CodeWord room (e.g. SMB35 Password Match) is only for searchers carrying
+	// the exact same CodeWord, and public matchmaking never lands in one.
+	if candidate.CodeWord != sess.CodeWord {
+		return false
+	}
 	if !env.versionFits(g, c.PID) {
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (version %s, theirs %s)", env.Name, candidate.GID, redact.Tag(c.PID), g.version, env.AppVersion(c.PID))
 		return false

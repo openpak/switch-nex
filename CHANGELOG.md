@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **Super Mario Bros. 35 complete online feature set, Coin Rankings, Special Battle tracking, and Rewards (`openpak/prds#671`):**
+  - Enable `MatchModeAttribute = true` on `super-mario-bros-35` and enforce exact `CodeWord` equality in `fitsRoom` so 35-Player Battle (`GameMode=10000`), Special Battles (`GameMode=20000+id`), and Password Matches stay strictly isolated.
+  - Decode the full 38-byte NEX 4.6 `Ranking2GetParam` (`0x7A/0x05`, `0x0B`), return weekly reset metadata for `GetCategorySetting(100)`, serve weekly and past Coin Ranking boards (`r2-100-s<season>`) + Special Battle boards (`r2-<BoardId>`), fall back to OpenPak display names on missing `PutCommonData`, and answer `Utility::GetIntegerSettings(10)` with the `v1.0.2` Coin Ranking schedule (`epoch=1594598400`, `ceiling=999999`).
+  - Parse `MatchmakeReferee::StartRound` (`0x78/0x01`), `EndRound` (`0x03`), and `EndRoundWithPartialReport` (`0x04`) results (`protocols/smb35_referee.go`) to populate weekly, all-time, and Special Battle Coin Rankings, persist Special Battle participants (`smb35_event_player`, cleared on erasure), expose `GET /internal/v1/events/{id}/participants` on `:22162` (`NX_INTERNAL_KEY`), emit OpenPak Rewards (`smb35_matches_completed`, `smb35_wins`, `smb35_top5_finishes`, `smb35_special_battles_played`, `smb35_coin_haul_1000`), and label SMB35 boards cleanly on `openpak.org/rankings`.
+
 - **Risk of Rain Returns complete online matchmaking, lobby isolation, Public Lobbies, and Rewards (`cmd/switch-nexd/main.go`, `protocols/rorr.go`, `protocols/matchmaking.go`, `protocols/public_lobbies.go`, `protocols/sessions_rewards.go`, `openpak/prds#672`):**
   - Implement full `MatchmakeSessionSearchCriteria` filtering on `0x6D/0x34` (`BrowseMatchmakeSessionNoHolderNoResultRange`) for `risk-of-rain-returns` (`protocols/rorr.go`): filter by `GameMode`, `MatchmakeSystemType` (`1` Public / `2` Friends Only), `VacantOnly`, `ExcludeLocked`, `ExcludeUserPassword`/`ExcludeSystemPassword`, `CodeWord`, and live host presence, scrubbing `UserPassword` on browse.
   - Enforce Friends-Only (`MatchmakeSystemType=2` / `ParticipationPolicy=98`) and Private (`ParticipationPolicy=96`) access control on both `0x6D/0x34` browse and `0x6D/0x27` join against `Env.IsFriend`, and exclude Friends-Only/Private rooms from Quickplay (`0x6D/0x28`) auto-matchmaking.
