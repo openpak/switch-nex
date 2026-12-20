@@ -353,7 +353,10 @@ const (
 	ResultInvalidPID            uint32 = 0x0003006B // RendezVous::InvalidPID
 	ResultSessionVoid           uint32 = 0x00030073 // RendezVous::SessionVoid
 	ResultSessionFull           uint32 = 0x000300C8 // RendezVous::SessionFull
+	ResultUserPasswordUnmatch   uint32 = 0x000300D5 // RendezVous::MatchmakeSessionUserPasswordUnmatch
+	ResultSystemPasswordUnmatch uint32 = 0x000300D6 // RendezVous::MatchmakeSessionSystemPasswordUnmatch
 	ResultPermissionDenied      uint32 = 0x000300D9 // RendezVous::PermissionDenied
+	ResultSessionClosed         uint32 = 0x000300DB // RendezVous::SessionClosed
 	ResultAuthTokenParse        uint32 = 0x00680002 // Authentication::TokenParseError
 	ResultAuthTokenExpired      uint32 = 0x00680006 // Authentication::TokenExpired — retryable
 	ResultAuthValidationFail    uint32 = 0x00680007 // Authentication::ValidationFailed — not retryable

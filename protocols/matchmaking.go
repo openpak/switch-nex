@@ -12,6 +12,7 @@ package protocols
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"sort"
@@ -30,6 +31,9 @@ import (
 type gathering struct {
 	sess         *Session
 	participants map[uint64]bool
+	// systemPassword is the server-generated system password (0x6D/0x24), kept
+	// out of the serialized Session while Session.SystemPasswordEnabled is true.
+	systemPassword string
 	// version is its creator's title version, "" when unknown (appversion.go).
 	version string
 	// created is when the store made it; auto marks a room an auto-match
@@ -298,13 +302,48 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return success(msg, nil)
 
 	case 0x24: // GenerateMatchmakeSessionSystemPassword(gid) -> string
+		gid, err := r.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		g, ok := env.Match.get(gid)
+		if !ok {
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+		if g.sess.OwnerPID != c.PID {
+			return errorResp(msg, rmc.ResultPermissionDenied)
+		}
+		raw := make([]byte, 8)
+		if _, err := rand.Read(raw); err != nil {
+			return errorResp(msg, rmc.ResultSystemError)
+		}
+		pw := hex.EncodeToString(raw)
+		env.Match.mu.Lock()
+		g.systemPassword = pw
+		g.sess.SystemPasswordEnabled = true
+		env.Match.mu.Unlock()
 		return success(msg, func() []byte {
 			w := rmc.NewWriter()
-			w.String("")
+			w.String(pw)
 			return w.Bytes()
 		}())
 
 	case 0x25: // ClearMatchmakeSessionSystemPassword(gid)
+		gid, err := r.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		g, ok := env.Match.get(gid)
+		if !ok {
+			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+		if g.sess.OwnerPID != c.PID {
+			return errorResp(msg, rmc.ResultPermissionDenied)
+		}
+		env.Match.mu.Lock()
+		g.systemPassword = ""
+		g.sess.SystemPasswordEnabled = false
+		env.Match.mu.Unlock()
 		return success(msg, nil)
 
 	case 0x26: // CreateMatchmakeSessionWithParam(param, list<URL>)
@@ -315,11 +354,16 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return createSession(env, c, msg, sess)
 
 	case 0x27: // JoinMatchmakeSessionWithParam(param, list<URL>)
-		// Param: struct { gid u32, ... } — gid first, the rest unread.
-		if _, _, err := r.StructHeader(); err != nil {
+		_, pr, err := r.Struct()
+		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		return joinByGID(env, c, msg, r)
+		gid, err := pr.U32()
+		if err != nil {
+			return errorResp(msg, rmc.ResultInvalidArgument)
+		}
+		userPw, sysPw := readJoinParamPasswords(pr)
+		return joinSessionByGIDWithPasswords(env, c, msg, gid, true, userPw, sysPw)
 
 	case 0x28: // AutoMatchmakeWithParamPostpone
 		return handleAutoMatchmake(env, c, msg, false)
@@ -382,14 +426,19 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		}
 		return success(msg, scrubbed(g.sess).bytes())
 
-	case 0x32: // FindMatchmakeSessionByOwner(gid?, u32 resultRange) -> list<session>
-		if _, err := r.U32(); err != nil {
+	case 0x32: // FindMatchmakeSessionByOwner(pid, ResultRange) -> list<session>
+		ownerPID, err := r.U64()
+		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
 		var owned []*Session
-		for _, s := range env.Match.all() {
-			if s.sess.OwnerPID == c.PID {
-				owned = append(owned, s.sess)
+		for _, g := range env.Match.all() {
+			if g.sess.OwnerPID == ownerPID {
+				if g.participants[c.PID] {
+					owned = append(owned, g.sess)
+				} else {
+					owned = append(owned, scrubbed(g.sess))
+				}
 			}
 		}
 		return success(msg, sessionList(owned))
@@ -540,6 +589,9 @@ func createSessionAs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, ses
 	if env.FinalizeCreateSession {
 		finalizeCreatedSession(env, sess)
 	}
+	if sess.UserPassword != "" {
+		sess.UserPasswordEnabled = true
+	}
 	if env.Eagle {
 		// Eagle has no Pia session key to normalize, but its lobby must count
 		// the creating participant before the next auto-match joins.
@@ -591,7 +643,9 @@ func finalizeCreatedSession(env *Env, s *Session) {
 	s.StartedTime = switchnex.NowDateTime()
 	s.SystemPasswordEnabled = false
 	if env.ForceOpenParticipation {
-		s.UserPasswordEnabled = false
+		if s.UserPassword == "" {
+			s.UserPasswordEnabled = false
+		}
 		s.State = 1 // open / active
 	}
 	if !env.FinalizeParams {
@@ -1122,6 +1176,41 @@ func joinByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Re
 }
 
 func joinSessionByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gid uint32) []byte {
+	return joinSessionByGIDWithPasswords(env, c, msg, gid, false, "", "")
+}
+
+// readJoinParamPasswords reads optional trailing JoinMatchmakeSessionParam
+// fields after GID (NEX 4.0 layout: AdditionalParticipants,
+// GIDForParticipationCheck, JoinMatchmakeSessionOption,
+// JoinMatchmakeSessionBehavior, StrUserPassword, StrSystemPassword).
+// Minimal fixtures that only pack GID return empty strings cleanly.
+func readJoinParamPasswords(pr *rmc.Reader) (userPw, sysPw string) {
+	if pr.Remaining() == 0 {
+		return "", ""
+	}
+	if _, err := readPIDList(pr); err != nil {
+		return "", ""
+	}
+	if _, err := pr.U32(); err != nil { // GIDForParticipationCheck
+		return "", ""
+	}
+	if _, err := pr.U32(); err != nil { // JoinMatchmakeSessionOption
+		return "", ""
+	}
+	if _, err := pr.U8(); err != nil { // JoinMatchmakeSessionBehavior
+		return "", ""
+	}
+	var err error
+	if userPw, err = pr.String(); err != nil {
+		return "", ""
+	}
+	if sysPw, err = pr.String(); err != nil {
+		return userPw, ""
+	}
+	return userPw, sysPw
+}
+
+func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gid uint32, checkPasswords bool, userPw, sysPw string) []byte {
 	g, ok := env.Match.get(gid)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
@@ -1132,6 +1221,26 @@ func joinSessionByGID(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gi
 		if _, reason := env.picoRoom(g, c.PID); reason != "" {
 			log.Printf("[pico-park] matchmake: join gid=%d refused pid=%s reason=%s", gid, redact.Tag(c.PID), reason)
 			return errorResp(msg, rmc.ResultSessionVoid)
+		}
+	}
+	if !g.participants[c.PID] {
+		env.Match.mu.Lock()
+		wantUserPw := g.sess.UserPassword
+		wantSysPw := g.systemPassword
+		maxP := g.sess.MaxParticipants
+		curP := len(g.participants)
+		env.Match.mu.Unlock()
+		if checkPasswords && wantUserPw != "" && userPw != wantUserPw {
+			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (user password mismatch)", env.Name, gid, redact.Tag(c.PID))
+			return errorResp(msg, rmc.ResultUserPasswordUnmatch)
+		}
+		if checkPasswords && wantSysPw != "" && sysPw != wantSysPw {
+			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (system password mismatch)", env.Name, gid, redact.Tag(c.PID))
+			return errorResp(msg, rmc.ResultSystemPasswordUnmatch)
+		}
+		if maxP > 0 && curP >= int(maxP) {
+			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (session full %d/%d)", env.Name, gid, redact.Tag(c.PID), curP, maxP)
+			return errorResp(msg, rmc.ResultSessionFull)
 		}
 	}
 	if !g.participants[c.PID] {
@@ -1505,6 +1614,7 @@ func updateSessionPart(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 	}
 	if flags&0x0100 != 0 {
 		s.UserPassword = password
+		s.UserPasswordEnabled = password != ""
 	}
 	if flags&0x0200 != 0 {
 		s.GameMode = gameMode
@@ -2037,17 +2147,12 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 		s   *Session
 	}
 	var pairs []pair
-	seen := map[uint32]bool{}
-
-	add := func(host uint64, s *Session) {
-		if seen[s.GID] {
-			return
-		}
-		seen[s.GID] = true
-		clone := *s
-		clone.UserPassword = ""
-		pairs = append(pairs, pair{host, &clone})
+	seenGID := map[uint32]bool{}
+	type pidGID struct {
+		pid uint64
+		gid uint32
 	}
+	seenPair := map[pidGID]bool{}
 
 	if len(pids) == 0 {
 		for _, g := range env.Match.all() {
@@ -2057,12 +2162,25 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 			if !env.canSeat(g, c.PID) {
 				continue
 			}
-			add(g.sess.OwnerPID, g.sess)
+			if seenGID[g.sess.GID] {
+				continue
+			}
+			seenGID[g.sess.GID] = true
+			clone := *g.sess
+			clone.UserPassword = ""
+			pairs = append(pairs, pair{g.sess.OwnerPID, &clone})
 		}
 	} else {
 		for _, pid := range pids {
 			for _, s := range env.Match.sessionsOf(pid) {
-				add(s.OwnerPID, s)
+				key := pidGID{pid: pid, gid: s.GID}
+				if seenPair[key] {
+					continue
+				}
+				seenPair[key] = true
+				clone := *s
+				clone.UserPassword = ""
+				pairs = append(pairs, pair{pid, &clone})
 			}
 		}
 	}
