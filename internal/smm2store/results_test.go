@@ -114,6 +114,49 @@ func TestCourseResults(t *testing.T) {
 	history(protocols.SMM2FirstClear, 99, 0)
 	history(protocols.SMM2BestTime, 99, 1)
 	history(protocols.SMM2BestTime, 88, 0)
+
+	// PlayerCourseStates reflects play/clear/vote state per caller.
+	states88, err := reopened.PlayerCourseStates(ctx, 88, []uint64{id})
+	if err != nil || states88[id] != (protocols.SMM2PlayerCourseState{Played: true, Cleared: true, Voted: true, Liked: true}) {
+		t.Fatalf("states 88: %+v err=%v", states88, err)
+	}
+	states99, err := reopened.PlayerCourseStates(ctx, 99, []uint64{id})
+	if err != nil || states99[id] != (protocols.SMM2PlayerCourseState{Played: true, Cleared: true, Voted: true, Liked: false}) {
+		t.Fatalf("states 99: %+v err=%v", states99, err)
+	}
+
+	// RecordFetch enables pause-menu voting before PostPlayResult without counting a play.
+	id2, err := s.NewCourse(ctx, protocols.SMM2Course{Owner: 77, Name: "PauseRate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CompleteCourse(ctx, 77, id2, 100); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Vote(ctx, id2, 88, true); ok || !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("vote before fetch/play: %v %v", ok, err)
+	}
+	if err := s.RecordFetch(ctx, id2, 88); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordFetch(ctx, id2, 88); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Vote(ctx, id2, 88, true); !ok || err != nil {
+		t.Fatalf("pause-menu vote after fetch: %v %v", ok, err)
+	}
+	got2, err := s.GetCourses(ctx, []uint64{id2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got2[id2]; c.Plays != 0 || c.Stars != 1 {
+		t.Fatalf("fetch+vote totals: %+v", c)
+	}
+	st2, err := s.PlayerCourseStates(ctx, 88, []uint64{id2})
+	if err != nil || st2[id2] != (protocols.SMM2PlayerCourseState{Played: false, Cleared: false, Voted: true, Liked: true}) {
+		t.Fatalf("fetch+vote state: %+v err=%v", st2, err)
+	}
+
 	if _, err := s.ErasePIDs(ctx, []uint64{99}, nil); err != nil {
 		t.Fatal(err)
 	}

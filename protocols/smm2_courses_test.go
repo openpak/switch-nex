@@ -15,6 +15,9 @@ import (
 
 type memBackend struct {
 	follows  map[[2]uint64]bool
+	fetches  map[[2]uint64]bool
+	votes    map[[2]uint64]bool
+	states   map[[2]uint64]SMM2PlayerCourseState
 	mu       sync.Mutex
 	users    map[uint64]*smm2User
 	courses  map[uint64]*SMM2Course
@@ -25,7 +28,14 @@ type memBackend struct {
 }
 
 func newMem() *memBackend {
-	return &memBackend{users: map[uint64]*smm2User{}, courses: map[uint64]*SMM2Course{}, next: 1000000}
+	return &memBackend{
+		users:   map[uint64]*smm2User{},
+		courses: map[uint64]*SMM2Course{},
+		fetches: map[[2]uint64]bool{},
+		votes:   map[[2]uint64]bool{},
+		states:  map[[2]uint64]SMM2PlayerCourseState{},
+		next:    1000000,
+	}
 }
 
 func (m *memBackend) TouchUser(_ context.Context, pid uint64) error {
@@ -641,7 +651,7 @@ func TestSMM2PlayRequests(t *testing.T) {
 		req    []byte
 		want   string
 	}{
-		{61, w.Bytes(), "001a0000007b00000000000000" + strings.Repeat("00", 18)},
+		{61, w.Bytes(), "001a0000007b00000000000000000200000000000000000000000000000000"},
 		{134, []byte{2}, "000800000000000000100e0000"},
 		{134, []byte{3}, "000800000000000000100e0000"},
 
@@ -717,8 +727,61 @@ func TestSMM2EndlessSelection(t *testing.T) {
 }
 
 func (m *memBackend) RecordResult(_ context.Context, r SMM2Result) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.result = r
+	key := [2]uint64{r.Player, r.Course}
+	st := m.states[key]
+	st.Played = true
+	if r.ClearMS > 0 {
+		st.Cleared = true
+	}
+	m.states[key] = st
 	return true, nil
+}
+
+func (m *memBackend) RecordFetch(_ context.Context, course, player uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cr := m.courses[course]
+	if cr != nil && cr.Status == SMM2Complete && cr.Owner != player && player != 0 {
+		m.fetches[[2]uint64{player, course}] = true
+	}
+	return nil
+}
+
+func (m *memBackend) Vote(_ context.Context, course, player uint64, liked bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cr := m.courses[course]
+	key := [2]uint64{player, course}
+	if cr == nil || cr.Status != SMM2Complete || cr.Owner == player || player == 0 || (!m.states[key].Played && !m.fetches[key]) {
+		return false, ErrInvalidSMM2Result
+	}
+	if _, exists := m.votes[key]; exists {
+		return false, nil
+	}
+	m.votes[key] = liked
+	st := m.states[key]
+	st.Voted = true
+	st.Liked = liked
+	m.states[key] = st
+	if liked {
+		cr.Stars++
+	}
+	return true, nil
+}
+
+func (m *memBackend) PlayerCourseStates(_ context.Context, player uint64, courseIDs []uint64) (map[uint64]SMM2PlayerCourseState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[uint64]SMM2PlayerCourseState{}
+	for _, id := range courseIDs {
+		if st, ok := m.states[[2]uint64{player, id}]; ok {
+			out[id] = st
+		}
+	}
+	return out, nil
 }
 
 func TestSMM2SinglePlay(t *testing.T) {
@@ -849,4 +912,350 @@ func (m *memBackend) SetFollow(_ context.Context, a, b uint64, on bool) error {
 		delete(m.follows, [2]uint64{a, b})
 	}
 	return nil
+}
+
+func readCourseInfoStatus(t *testing.T, r *rmc.Reader) (id uint64, stars uint32, playStatus, ratingStatus uint8) {
+	t.Helper()
+	_, c, err := r.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err = c.U64()
+	must(err)
+	_, err = c.String()
+	must(err)
+	_, err = c.U64()
+	must(err)
+	_, err = c.String()
+	must(err)
+	_, err = c.String()
+	must(err)
+	for range 2 {
+		_, err = c.U8()
+		must(err)
+	}
+	_, err = c.U64()
+	must(err)
+	for range 4 {
+		_, err = c.U8()
+		must(err)
+	}
+	_, err = c.U32()
+	must(err)
+	_, err = c.U16()
+	must(err)
+	_, err = c.U16()
+	must(err)
+	_, err = c.QBuffer()
+	must(err)
+	readMap := func() map[uint8]uint32 {
+		n, err := c.ListHeader()
+		must(err)
+		out := map[uint8]uint32{}
+		for range n {
+			k, err := c.U8()
+			must(err)
+			v, err := c.U32()
+			must(err)
+			out[k] = v
+		}
+		return out
+	}
+	_ = readMap()           // play stats
+	ratings := readMap()    // ratings
+	stars = ratings[0]      // hearts
+	_ = readMap()           // unk
+	_, _, err = c.Struct()  // time stats
+	must(err)
+	_ = readMap()           // comment stats
+	playStatus, err = c.U8()
+	must(err)
+	ratingStatus, err = c.U8()
+	must(err)
+	_, err = c.U8()
+	must(err)
+	_, err = c.U8()
+	must(err)
+	for range 2 {
+		_, _, err = c.Struct()
+		must(err)
+	}
+	if c.Remaining() != 0 {
+		t.Fatalf("CourseInfo has %d unread bytes", c.Remaining())
+	}
+	return
+}
+
+func makePostPlayResult(version uint8, id uint64, attempts, ms uint32, cleared uint8, replay1, replay2 string) []byte {
+	w := rmc.NewWriter()
+	w.StructOf(version, func(p *rmc.Writer) {
+		p.U64(id)
+		p.U32(attempts)
+		p.U32(ms)
+		p.U8(cleared)
+		p.StructOf(0, func(pos *rmc.Writer) {
+			pos.U64(0)
+			pos.U16(0)
+			pos.U16(0)
+			pos.U8(0)
+		})
+		p.String(replay1)
+		p.U32(5)
+		p.Bool(true)
+		if version >= 1 {
+			p.String(replay2)
+		}
+	})
+	return w.Bytes()
+}
+
+func TestSMM2WorldRecordReplayAndPlayResult(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	id := upload(t, e, blobs, 77, "WR Track")
+
+	prepRel := func(pid uint64, courseStr string, typ, size uint32) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.String(courseStr)
+			p.U32(typ)
+			p.U32(size)
+			p.U32(0)
+			p.U32(0x40)
+			p.EmptyList()
+		})
+		return w.Bytes()
+	}
+
+	// Non-owner player uploads WR replay blocks (types 6 and 12) before PostPlayResult.
+	var objIDs [2]string
+	for i, typ := range []uint32{6, 12} {
+		r := rmc.NewReader(call(t, e, 88, 0x84, prepRel(88, fmt.Sprint(id), typ, 4096)))
+		_, info, err := r.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		objID, err := info.String()
+		if err != nil || objID == "" || objID == fmt.Sprint(id) {
+			t.Fatalf("typ %d: unexpected replay objID %q err=%v", typ, objID, err)
+		}
+		url, _ := info.String()
+		if url != "https://ds.test/nex-smm2/" {
+			t.Fatalf("typ %d: url %q", typ, url)
+		}
+		_, _ = info.ListHeader() // headers
+		n, _ := info.ListHeader()
+		if n != 2 {
+			t.Fatalf("typ %d: form fields %d", typ, n)
+		}
+		_, f0, _ := info.Struct()
+		k, _ := f0.String()
+		v, _ := f0.String()
+		wantKey := SMM2ReplayKey(id, uint8(typ), objID)
+		if k != "key" || v != wantKey {
+			t.Fatalf("typ %d: key field %q=%q want %q", typ, k, v, wantKey)
+		}
+		objIDs[i] = objID
+	}
+	if len(mem.courses[id].Rel) != 0 {
+		t.Fatalf("replay upload mutated course relations: %v", mem.courses[id].Rel)
+	}
+
+	// Invalid replay relation requests: bad type, oversized, missing or pending course.
+	pending := rmc.NewReader(call(t, e, 77, 0x42, prepareBody("Draft", "", 0, 0)))
+	_, pinfo, _ := pending.Struct()
+	pendingID, _ := pinfo.U64()
+	for _, tc := range []struct {
+		body []byte
+		want uint32
+	}{
+		{prepRel(88, fmt.Sprint(id), 0, 100), rmc.ResultInvalidArgument},
+		{prepRel(88, fmt.Sprint(id), 14, 100), rmc.ResultInvalidArgument},
+		{prepRel(88, fmt.Sprint(id), 6, smm2RelationMax+1), rmc.ResultInvalidArgument},
+		{prepRel(88, "", 6, 100), rmc.ResultInvalidArgument},
+		{prepRel(88, fmt.Sprint(id+999), 6, 100), rmc.ResultDataStoreNotFound},
+		{prepRel(88, fmt.Sprint(pendingID), 6, 100), rmc.ResultDataStoreNotFound},
+	} {
+		_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 0x84, tc.body)))
+		if code != tc.want {
+			t.Fatalf("0x84 got %#x want %#x", code, tc.want)
+		}
+	}
+
+	// WR clear PostPlayResult (v1) with non-empty replay1 and replay2 succeeds and records clear.
+	call(t, e, 88, 96, makePostPlayResult(1, id, 3, 4120, 1, objIDs[0], objIDs[1]))
+	if mem.result.Course != id || mem.result.Player != 88 || mem.result.Attempts != 3 || mem.result.ClearMS != 4120 {
+		t.Fatalf("WR result not recorded: %+v", mem.result)
+	}
+
+	// v0 PostPlayResult with non-empty replay1 also succeeds.
+	call(t, e, 88, 96, makePostPlayResult(0, id, 1, 3900, 1, objIDs[0], ""))
+	if mem.result.ClearMS != 3900 {
+		t.Fatalf("v0 WR result not recorded: %+v", mem.result)
+	}
+
+	// Pause-menu pre-death PostPlayResult (attempts=0, ms=0xFFFFFFFF, cleared=0 or 2) succeeds without overwriting result.
+	prev := mem.result
+	for _, cleared := range []uint8{0, 2} {
+		call(t, e, 88, 96, makePostPlayResult(1, id, 0, ^uint32(0), cleared, "", ""))
+		if mem.result != prev {
+			t.Fatalf("pause-menu cleared=%d attempts=0 recorded a play", cleared)
+		}
+	}
+}
+
+func TestSMM2RatingsAndCourseStatus(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	mem.users[77] = &smm2User{Name: "Maker"}
+	id1 := upload(t, e, blobs, 77, "First")
+	id2 := upload(t, e, blobs, 77, "Second")
+
+	canRate := func(pid, id uint64) (bool, uint32) {
+		t.Helper()
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) { p.U64(id); p.U32(7) })
+		r := rmc.NewReader(call(t, e, pid, 61, w.Bytes()))
+		_, res, err := r.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotID, _ := res.U64()
+		if gotID != id {
+			t.Fatalf("canRate id %d want %d", gotID, id)
+		}
+		ok, _ := res.Bool()
+		reason, _ := res.U32()
+		_, _ = res.ListHeader()
+		commentOK, _ := res.Bool()
+		if commentOK {
+			t.Fatal("comments unexpectedly enabled")
+		}
+		return ok, reason
+	}
+
+	getStatus := func(pid, id uint64) (stars uint32, play, rating uint8) {
+		t.Helper()
+		gw := rmc.NewWriter()
+		gw.StructOf(0, func(w *rmc.Writer) { w.List(1); w.U64(id); w.U32(0x1FF) })
+		r := rmc.NewReader(call(t, e, pid, 0x46, gw.Bytes()))
+		n, _ := r.ListHeader()
+		if n != 1 {
+			t.Fatalf("GetCourses count %d", n)
+		}
+		_, stars, play, rating = readCourseInfoStatus(t, r)
+		return
+	}
+
+	ratingBody := func(id uint64, rating, mode, flag uint8) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.U64(id)
+			p.U8(rating)
+			p.U8(mode)
+			p.U8(flag)
+		})
+		return w.Bytes()
+	}
+
+	// Before playing: non-owner can rate, owner cannot; CourseInfo rating_status is 1 (enabled).
+	if ok, reason := canRate(88, id1); !ok || reason != 0 {
+		t.Fatalf("non-owner canRate=%v reason=%d", ok, reason)
+	}
+	if ok, reason := canRate(77, id1); ok || reason != 2 {
+		t.Fatalf("owner canRate=%v reason=%d", ok, reason)
+	}
+	if stars, play, rating := getStatus(88, id1); stars != 0 || play != 0 || rating != 1 {
+		t.Fatalf("unplayed status stars=%d play=%d rating=%d", stars, play, rating)
+	}
+
+	// Download id1 via PrepareGetObject (records fetch, enables pause-menu vote before PostPlayResult).
+	dw := rmc.NewWriter()
+	dw.StructOf(0, func(w *rmc.Writer) { w.U64(id1) })
+	call(t, e, 88, 0x19, dw.Bytes())
+	if !mem.fetches[[2]uint64{88, id1}] {
+		t.Fatal("PrepareGetObject did not record fetch")
+	}
+
+	// Like id1 from Pause Menu before PostPlayResult arrives.
+	call(t, e, 88, 104, ratingBody(id1, 1, 0, 1))
+	if stars, play, rating := getStatus(88, id1); stars != 1 || play != 0 || rating != 3 {
+		t.Fatalf("after pause like: stars=%d play=%d rating=%d", stars, play, rating)
+	}
+	if ok, reason := canRate(88, id1); ok || reason != 2 {
+		t.Fatalf("already-liked canRate=%v reason=%d", ok, reason)
+	}
+	// Duplicate vote does not double-count or fail.
+	call(t, e, 88, 104, ratingBody(id1, 2, 0, 1))
+	if mem.courses[id1].Stars != 1 {
+		t.Fatalf("stars after duplicate vote = %d", mem.courses[id1].Stars)
+	}
+
+	// Clear id1 -> play_status becomes 3 (cleared) while rating_status stays 3 (liked).
+	call(t, e, 88, 96, makePostPlayResult(1, id1, 1, 5000, 1, "", ""))
+	if stars, play, rating := getStatus(88, id1); stars != 1 || play != 3 || rating != 3 {
+		t.Fatalf("after clear: stars=%d play=%d rating=%d", stars, play, rating)
+	}
+
+	// Play id2 without clearing -> play_status=2, rating_status=2.
+	call(t, e, 88, 96, makePostPlayResult(1, id2, 2, ^uint32(0), 0, "", ""))
+	if stars, play, rating := getStatus(88, id2); stars != 0 || play != 2 || rating != 2 {
+		t.Fatalf("after attempt: stars=%d play=%d rating=%d", stars, play, rating)
+	}
+
+	// Skip (rating=0) does not consume vote.
+	call(t, e, 88, 104, ratingBody(id2, 0, 2, 0))
+	if ok, _ := canRate(88, id2); !ok {
+		t.Fatal("skip consumed rating eligibility")
+	}
+
+	// Batch PostRatingInfos (105): skip + boo id2. Stars stay 0 (boos private), rating_status becomes 4.
+	bw := rmc.NewWriter()
+	bw.List(2)
+	bw.Raw(ratingBody(id1, 0, 0, 0))
+	bw.Raw(ratingBody(id2, 2, 0, 1))
+	call(t, e, 88, 105, bw.Bytes())
+	if stars, play, rating := getStatus(88, id2); stars != 0 || play != 2 || rating != 4 {
+		t.Fatalf("after boo: stars=%d play=%d rating=%d", stars, play, rating)
+	}
+	if ok, reason := canRate(88, id2); ok || reason != 2 {
+		t.Fatalf("already-booed canRate=%v reason=%d", ok, reason)
+	}
+
+	// GetUserOrCourse: course lookup carries status, maker lookup leaves empty CourseInfo at 0,0.
+	lw := rmc.NewWriter()
+	lw.StructOf(0, func(p *rmc.Writer) { p.String(SMM2CourseCode(id2)); p.U32(1); p.U32(0x1ff) })
+	lr := rmc.NewReader(call(t, e, 88, 131, lw.Bytes()))
+	_, _, _ = lr.Struct()
+	if _, stars, play, rating := readCourseInfoStatus(t, lr); stars != 0 || play != 2 || rating != 4 {
+		t.Fatalf("lookup course status: stars=%d play=%d rating=%d", stars, play, rating)
+	}
+	mw := rmc.NewWriter()
+	mw.StructOf(0, func(p *rmc.Writer) { p.String(makerCode(77)); p.U32(1); p.U32(0x1ff) })
+	mr := rmc.NewReader(call(t, e, 88, 131, mw.Bytes()))
+	_, _, _ = mr.Struct()
+	if gotID, _, play, rating := readCourseInfoStatus(t, mr); gotID != 0 || play != 0 || rating != 0 {
+		t.Fatalf("lookup maker empty course status: id=%d play=%d rating=%d", gotID, play, rating)
+	}
+
+	// Malformed rating requests rejected.
+	for _, bad := range [][]byte{
+		ratingBody(id1, 3, 0, 0),
+		ratingBody(id1, 1, 0, 2),
+		ratingBody(0, 1, 0, 0),
+	} {
+		_, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 104, bad)))
+		if code != rmc.ResultInvalidArgument {
+			t.Fatalf("104 accepted invalid payload: %#x", code)
+		}
+	}
+	tooMany := rmc.NewWriter()
+	tooMany.List(101)
+	if _, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 105, tooMany.Bytes()))); code != rmc.ResultInvalidArgument {
+		t.Fatalf("105 accepted >100 items: %#x", code)
+	}
 }

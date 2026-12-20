@@ -61,12 +61,16 @@ func smm2History(ctx context.Context, env *Env, caller uint64, msg *rmc.RMCMessa
 		}
 	}
 	if !personal {
-		return smm2CourseList(env, msg, courses, false)
+		return smm2CourseList(ctx, env, caller, msg, courses, false)
+	}
+	states, err := smm2CourseStates(ctx, env, caller, courses)
+	if err != nil {
+		return errorResp(msg, rmc.ResultSystemError)
 	}
 	w := rmc.NewWriter()
 	w.List(len(courses))
 	for _, course := range courses {
-		writeSMM2CourseInfo(w, env, course)
+		writeSMM2CourseInfo(w, env, course, states[course.DataID])
 	}
 	return success(msg, w.Bytes())
 }

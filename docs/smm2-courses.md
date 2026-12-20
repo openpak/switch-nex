@@ -10,8 +10,10 @@ is set. Unset, it behaves as before (profiles in memory, empty Course World list
 | Makers (profile, Mii, maker code) | Postgres `smm2.users` (database `smm2`) |
 | Courses (metadata, stats, status, the raw upload parameter) | `smm2.courses`, ids from `smm2.course_ids` (start 1000000) |
 | Thumbnails and replays | `smm2.relations` (size per relation type), bytes in the bucket |
+| Course fetches (pause-menu rating eligibility) | `smm2.fetches` (`(course, player)`); never counts as a play |
 | Level body (`.bcd`) | MinIO bucket `nex-smm2`, key `course/<dataId>.bcd` |
-| Thumbnail / replay | `relation/<dataId>/<type>` (1 one-screen, 2 entire, 3 report, 5 replay) |
+| Course thumbnail / replay | `relation/<dataId>/<type>` (1 one-screen, 2 entire, 3 report, 4–5 course assets) |
+| Play / world-record replay | `replay/<dataId>/<type>/<objectId>` (types 6–13, player-uploaded before `PostPlayResult`) |
 
 The schema is created on start. The console never talks to Postgres or MinIO through this
 process: it POSTs the body to a presigned S3 form and GETs through presigned URLs, both signed
@@ -26,17 +28,17 @@ Numbers and structures are kinnay's NintendoClients `datastore_smm2` (MIT) and i
 | --- | --- |
 | 66 `PreparePostObjectCourse` | new pending course (cap 32 per maker), answers `DataStoreReqPostInfo` with the S3 POST form |
 | 68 `CompletePostObjectsCourse`, 26 `CompletePostObject` | course becomes visible; body size read back from the bucket |
-| 132 `PreparePostRelationObject` | S3 POST form for a thumbnail or replay |
-| 25 `PrepareGetObject` | presigned GET for a visible course body |
+| 132 `PreparePostRelationObject` | S3 POST form for owner course assets (types 1–5) or player play/world-record replays on published courses (types 6–13, unique object ID) |
+| 25 `PrepareGetObject` | presigned GET for a visible course body; records non-owner fetch in `smm2.fetches` for pause-menu voting |
 | 4 `DeleteObject` | owner only; the course disappears from every list |
-| 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists; thumbnails use signed GET URLs inside `CourseInfo` |
+| 70 `GetCourses`, 73 Latest, 72 Advanced (newest), 74 PostedBy, 71 PointRanking (hearts) | `CourseInfo` lists with signed thumbnail URLs and per-caller play/rating status (`play_status`: 0/2/3, `rating_status`: 1/2/3/4) |
 | 75/76 Liked and played | caller-only lists of published courses, newest activity first |
 | 80/81 First clear and best time | paginated published courses where the requested player holds the record |
-| 61 `CanPostRatingAndComment` | returns both permissions disabled while submitting ratings and comments is unavailable |
-| 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result. An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
+| 61 `CanPostRatingAndComment` | grants rating permission (`true`, reason `0`) for an unvoted published course by another maker, or `false` (reason `2`) otherwise; comments remain disabled |
+| 96 `PostPlayResult` | records a signed-in player’s single-course attempts and result (version 0/1 with optional replay relation IDs; acknowledges pause-menu `attempts=0` reports without counting a play). An exit without a clear counts as a play. CourseInfo includes the first clearer, fastest player and best time in milliseconds |
 | 103 `GetDeathPositions` | empty list of death markers |
 | 134 `GetReqGetInfoHeadersInfo` | no extra headers are needed for a signed thumbnail URL. The response includes the cache lifetime in seconds |
-| 104 `PostRatingInfo` | accepts the report sent when skipping after a retry. It does not infer a vote |
+| 104 `PostRatingInfo`, 105 `PostRatingInfos` | records a single Like (`rating=1`, increments `stars`) or Boo (`rating=2`, private) per player after fetch or play; ignores `rating=0` skips |
 | 108 `GetEndlessModeStatus` | supplies the initial lives for each difficulty |
 | 110–114 | checks the course on start, tracks clears and skips on the connection, and releases the unranked run on quit or game over |
 | 116 `GetEndlessModeRank` | returns a bare u32 zero for an unranked run. The game interprets the first four bytes as the rank |
@@ -75,11 +77,11 @@ The saved-run and notification reply shapes are inferred. Method 152 treats its 
   has a zero ID and blank code. Confirm the client accepts that convention,
   both option masks and DataStore::NotFound with two independent profiles.
   Test a published course, maker, unknown code and deleted test upload.
-* Ratings, comments and bookmarks are still unavailable.
+* Comments and bookmarks are still unavailable.
 
 ## Single-course results
 
-Version 3.0.3 sends a 51-byte version 1 report. A clear has a positive time in milliseconds and a set clear flag. An exit has a cleared flag of zero and an all-ones time. A nonzero course ID in the optional position must match the played course. The server takes the player ID from the authenticated connection and ignores the remaining play metadata. These are client-reported times. Repeating an RMC call on the same connection cannot increment totals twice. The game supplies no confirmed cross-session retry identifier. Own uploads and unpublished courses do not earn records. Earlier plays cannot be reconstructed.
+Version 3.0.3 sends a version 1 report (51 bytes when replay strings are empty, longer when world-record or clear replays were uploaded via method 132 types 6–13). Version 0 reports (omitting the second replay ID) are also accepted. A clear has a positive attempt count, positive time in milliseconds and `cleared=1`. An exit has `cleared=0` (or `2`) and an all-ones time (`0xFFFFFFFF`); pause-menu pre-death reports with `attempts=0` are acknowledged without recording a play. A nonzero course ID in the optional position must match the played course. The server takes the player ID from the authenticated connection. These are client-reported times. Repeating an RMC call on the same connection cannot increment totals twice. The game supplies no confirmed cross-session retry identifier. Own uploads and unpublished courses do not earn records. Earlier plays cannot be reconstructed.
 
 ## Configuration
 
@@ -122,13 +124,17 @@ the `mario-maker` repo's `docs/api-contract.md`.
 The store accepts one completed play session with a positive attempt count,
 a clear time in milliseconds (zero for failure) and an opaque 32-byte retry
 key scoped to the authenticated player and course. A retry with different
-data fails. A single vote is allowed after play. Likes increment stars, boos
-remain private. First clear and fastest time are selected from successful
-sessions, with the earliest committed run winning a tie. Account erasure
-removes the player's result and vote rows and retains anonymous totals.
+data fails. A single vote is allowed after play or course body download
+(`smm2.fetches`, so pause-menu voting works before `PostPlayResult` arrives).
+Likes increment stars, boos remain private. First clear and fastest time are
+selected from successful sessions, with the earliest committed run winning a
+tie. Account erasure removes the player's result, fetch and vote rows and
+retains anonymous totals.
 
 Method 96 writes play results. A body download alone never counts as a play.
-Votes and replay association still need separate verification.
+Methods 104 and 105 record likes and boos; `CourseInfo` returns per-caller
+play and rating statuses so the game enables Like/Boo controls and highlights
+existing votes.
 
 ## Private Library lookup
 

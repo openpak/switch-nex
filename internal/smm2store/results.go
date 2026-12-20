@@ -33,7 +33,12 @@ CREATE TABLE IF NOT EXISTS smm2.votes (
  PRIMARY KEY (course,player)
 );
 ALTER TABLE smm2.votes ADD COLUMN IF NOT EXISTS seq bigint GENERATED ALWAYS AS IDENTITY;
-CREATE INDEX IF NOT EXISTS smm2_player_votes ON smm2.votes(player,seq);`
+CREATE INDEX IF NOT EXISTS smm2_player_votes ON smm2.votes(player,seq);
+CREATE TABLE IF NOT EXISTS smm2.fetches (
+ course bigint NOT NULL REFERENCES smm2.courses(data_id) ON DELETE CASCADE,
+ player bigint NOT NULL REFERENCES smm2.users(pid) ON DELETE CASCADE,
+ PRIMARY KEY (course,player)
+);`
 
 var ErrInvalidResult = protocols.ErrInvalidSMM2Result
 
@@ -84,7 +89,22 @@ func (s *Store) RecordResult(ctx context.Context, r Result) (bool, error) {
 	return true, nil
 }
 
-// Vote accepts a single like or boo per player who has actually played.
+// RecordFetch remembers that a player downloaded a course body so they can
+// rate it from the pause menu before PostPlayResult arrives. Downloading a
+// body never increments plays or appears in played history.
+func (s *Store) RecordFetch(ctx context.Context, course, player uint64) error {
+	if course == 0 || player == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.fetches(course,player)
+ SELECT c.data_id,u.pid FROM smm2.courses c, smm2.users u
+ WHERE c.data_id=$1 AND c.status=1 AND c.owner<>$2 AND u.pid=$2
+ ON CONFLICT DO NOTHING`, int64(course), int64(player))
+	return err
+}
+
+// Vote accepts a single like or boo per player who has played or downloaded
+// the course (pause-menu voting arrives before PostPlayResult).
 // Keep boos private. Only likes contribute to the public star count.
 func (s *Store) Vote(ctx context.Context, course, player uint64, liked bool) (bool, error) {
 	if player == 0 || course == 0 {
@@ -93,7 +113,8 @@ func (s *Store) Vote(ctx context.Context, course, player uint64, liked bool) (bo
 	var eligible, added bool
 	err := s.pool.QueryRow(ctx, `WITH eligible AS (
  SELECT data_id FROM smm2.courses WHERE data_id=$1 AND status=1 AND owner<>$2
- AND EXISTS(SELECT 1 FROM smm2.results WHERE course=$1 AND player=$2) FOR UPDATE
+ AND (EXISTS(SELECT 1 FROM smm2.results WHERE course=$1 AND player=$2)
+   OR EXISTS(SELECT 1 FROM smm2.fetches WHERE course=$1 AND player=$2)) FOR UPDATE
  ), added AS (
  INSERT INTO smm2.votes(course,player,liked) SELECT data_id,$2,$3 FROM eligible
  ON CONFLICT DO NOTHING RETURNING course,liked
@@ -104,6 +125,40 @@ func (s *Store) Vote(ctx context.Context, course, player uint64, liked bool) (bo
 		return false, ErrInvalidResult
 	}
 	return added, err
+}
+
+// PlayerCourseStates returns per-course play and vote flags for one caller.
+func (s *Store) PlayerCourseStates(ctx context.Context, player uint64, courseIDs []uint64) (map[uint64]protocols.SMM2PlayerCourseState, error) {
+	out := map[uint64]protocols.SMM2PlayerCourseState{}
+	if player == 0 || len(courseIDs) == 0 {
+		return out, nil
+	}
+	arr := make([]int64, len(courseIDs))
+	for i, id := range courseIDs {
+		arr[i] = int64(id)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT c.id,
+ EXISTS(SELECT 1 FROM smm2.results r WHERE r.course=c.id AND r.player=$1),
+ EXISTS(SELECT 1 FROM smm2.results r WHERE r.course=c.id AND r.player=$1 AND r.clear_ms>0),
+ v.liked IS NOT NULL,
+ COALESCE(v.liked, false)
+ FROM (SELECT DISTINCT id FROM unnest($2::bigint[]) AS t(id)) c
+ LEFT JOIN smm2.votes v ON v.course=c.id AND v.player=$1`, int64(player), arr)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id int64
+			st protocols.SMM2PlayerCourseState
+		)
+		if err := rows.Scan(&id, &st.Played, &st.Cleared, &st.Voted, &st.Liked); err != nil {
+			return nil, err
+		}
+		out[uint64(id)] = st
+	}
+	return out, rows.Err()
 }
 
 type Records struct {
