@@ -26,7 +26,7 @@ func TestNativeRelayPacketWireFormatAnd50ByteHashCap(t *testing.T) {
 		DstPort:      0x5678,
 		GameServerID: 0x22150000,
 		KeyID:        0xAABBCCDD,
-		Timestamp:    1766120000,
+		Timestamp:    851194448, // 2026-12-21T18:54:08Z in Nintendo 2000-01-01 epoch
 	}
 	payload := bytes.Repeat([]byte{0x42}, 80) // > 50 bytes to verify cap
 	pkt, err := EncodeNativeRelayPacket(hdr, key16, payload)
@@ -143,7 +143,7 @@ func TestNativeRelayBidirectionalTranslatedUDPAndSecurity(t *testing.T) {
 	defer peerB.Close()
 
 	relayAddr := net.UDPAddrFromAddrPort(srv.LocalAddr())
-	nowSec := uint32(time.Now().Unix())
+	nowSec := uint32(time.Now().Unix() - nativeRelayEpoch2000)
 
 	// Logical station addresses advertised inside the Pia relay headers (different
 	// from the real NAT-translated local UDP socket ports!).
@@ -220,6 +220,16 @@ func TestNativeRelayBidirectionalTranslatedUDPAndSecurity(t *testing.T) {
 	}
 	_, _ = peerA.WriteToUDP(stalePkt, relayAddr)
 
+	// A 1970-epoch Unix timestamp must also be rejected (Switch Pia uses 2000-01-01).
+	unix1970Pkt, err := EncodeNativeRelayPacket(NativeRelayHeader{
+		SrcIP: aIP, DstIP: bIP, SrcPort: aPort, DstPort: bPort,
+		GameServerID: 0x22350000, KeyID: keyID, Timestamp: uint32(time.Now().Unix()),
+	}, key16, []byte("unix-1970"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = peerA.WriteToUDP(unix1970Pkt, relayAddr)
+
 	_ = peerB.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
 	if n, _, err := peerB.ReadFromUDP(buf); err == nil {
 		t.Fatalf("peerB received invalid packet (%d bytes)", n)
@@ -241,8 +251,8 @@ func TestNativeRelayBidirectionalTranslatedUDPAndSecurity(t *testing.T) {
 	if stats["native_relay_bad_auth"] < 2 {
 		t.Fatalf("bad_auth=%d want >=2", stats["native_relay_bad_auth"])
 	}
-	if stats["native_relay_bad_timestamp"] != 1 {
-		t.Fatalf("bad_timestamp=%d want 1", stats["native_relay_bad_timestamp"])
+	if stats["native_relay_bad_timestamp"] != 2 {
+		t.Fatalf("bad_timestamp=%d want 2", stats["native_relay_bad_timestamp"])
 	}
 	if stats["native_relay_sessions"] != 0 {
 		t.Fatalf("sessions=%d want 0", stats["native_relay_sessions"])

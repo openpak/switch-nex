@@ -304,21 +304,17 @@ func stationURLListWithHostWait(env *Env, peer *prudplite.Connection) []byte {
 }
 
 // hasValidReplaceURL checks if the station list contains a station with valid
-// post-NAT data from ReplaceURL. Pia 5.19+ (requireCID=true) always attaches
-// CID > 0 on ReplaceURL; legacy Pia titles (ARMS, Splatoon 2, etc.) never send
-// CID, so for them RVCID > 0 with a real post-NAT port/NAT flags suffices.
-func hasValidReplaceURL(stations []string, requireCID bool) bool {
+// post-NAT data from ReplaceURL. Pre-ReplaceURL registrations carry placeholder
+// ports (port=1 or port=5) with natm=0, natf=0, and no CID. Post-ReplaceURL
+// stations carry either CID > 0 (Pia 5.19+), reported NAT flags (natm/natf > 0),
+// or a real UDP port >= 1024 (Pia 5.2.5 MK8D and legacy Pia titles never attach
+// CID on ReplaceURL).
+func hasValidReplaceURL(stations []string, _ bool) bool {
 	for _, s := range stations {
 		u := switchnex.Parse(s)
 		rvcid := u.GetInt("RVCID")
 		port := u.GetInt("port")
 		if rvcid == 0 || port <= 1 || port > 65535 {
-			continue
-		}
-		if requireCID {
-			if u.GetInt("CID") > 0 {
-				return true
-			}
 			continue
 		}
 		if u.GetInt("CID") > 0 || u.GetInt("natm") > 0 || u.GetInt("natf") > 0 || port >= 1024 {

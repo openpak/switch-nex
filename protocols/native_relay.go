@@ -26,7 +26,8 @@ import (
 //	[14:16] destination UDP port (u16 little-endian)
 //	[16:20] game_server_id ^ 0xDB319579 (u32 little-endian)
 //	[20:24] session_key_id ^ 0xBEE17D2F (u32 little-endian; SessionKey[0:4] LE)
-//	[24:28] timestamp in POSIX seconds (u32 little-endian)
+//	[24:28] timestamp in seconds since 2000-01-01T00:00:00Z (u32 little-endian;
+//	        nn::nex::DateTime epoch = Unix - 946684800)
 //	[28:44] MD5(SessionKey[4:20] || header[0:28] || payload[0:min(len, 50)])
 //	[44:]   raw Pia UDP payload (1..1284 bytes)
 const (
@@ -37,6 +38,10 @@ const (
 
 	nativeRelayXORGameServerID uint32 = 0xDB319579
 	nativeRelayXORSessionKeyID uint32 = 0xBEE17D2F
+
+	// Switch Pia's nn::nex::DateTime::ToPosixTime (verified at 0x02bfb4) counts
+	// seconds since 2000-01-01T00:00:00Z (Unix 946684800), not 1970-01-01.
+	nativeRelayEpoch2000 int64 = 946684800
 
 	// Client UnwrapPacket enforces +-150s; keep a small clock-skew grace on the
 	// server while still rejecting replayed packets outside +-180s.
@@ -425,7 +430,8 @@ func (s *NativeRelayServer) handleDatagram(pkt []byte, remote netip.AddrPort) {
 		return
 	}
 	now := s.now()
-	delta := int64(hdr.Timestamp) - now.Unix()
+	nowRelaySec := now.Unix() - nativeRelayEpoch2000
+	delta := int64(hdr.Timestamp) - nowRelaySec
 	if delta < -nativeRelayTimestampWindow || delta > nativeRelayTimestampWindow {
 		s.badTimestamp.Add(1)
 		s.droppedPackets.Add(1)

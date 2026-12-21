@@ -443,7 +443,8 @@ It is **disabled by default** and mutually exclusive with Eagle, pair relays
 Sessions are registered on room create using the room's 32-byte `SessionKey`
 and unregistered immediately when the gathering closes. Datagrams must carry an
 active `(game_server_id, session_key_id)` pair, pass constant-time MD5
-verification, and fall within `+-180s` of server time. Fallback destination
+verification, and fall within `+-180s` of server time (Nintendo's `2000-01-01T00:00:00Z`
+epoch, i.e. `Unix - 946684800`). Fallback destination
 addresses are restricted to currently seated participants' NEX connection IPs.
 Aggregate counters (`native_relay_sessions`, `native_relay_forwarded_packets`,
 `native_relay_forwarded_bytes`, `native_relay_dropped_packets`,

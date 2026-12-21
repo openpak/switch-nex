@@ -49,6 +49,28 @@ func TestLegacyPiaHostStationsSatisfyReplaceURLWait(t *testing.T) {
 	}
 }
 
+// MK8D (Pia 5.2.5) uses SetPa=true (Pia519 public station shape) but does not
+// attach CID= on ReplaceURL. Post-ReplaceURL stations carrying NAT flags and a
+// mapped UDP port must satisfy the host wait immediately instead of burning
+// 2.5s on every join and mid-race host migration.
+func TestMK8DHostStationsSatisfyReplaceURLWait(t *testing.T) {
+	pre := []string{
+		"prudps:/address=192.168.1.20;port=1;Pl=2;Tpt=2;natf=0;natm=0;pmp=0;sid=15;upnp=0;PID=98765;RVCID=16",
+		"prudps:/address=198.51.100.5;port=1;Pl=2;Tpt=2;natf=0;natm=0;pmp=0;sid=15;upnp=0;PID=98765;RVCID=16;type=11;Pa=198.51.100.5",
+	}
+	if hasValidReplaceURL(pre, true) {
+		t.Fatalf("pre-ReplaceURL MK8D stations (port=1, natm/natf=0) should keep waiting")
+	}
+
+	post := []string{
+		"prudps:/address=192.168.1.20;port=49152;Pl=2;Tpt=2;natf=34;natm=1;pmp=0;sid=15;upnp=0;PID=98765;RVCID=16",
+		"prudps:/address=198.51.100.5;port=1;Pl=2;Tpt=2;natf=0;natm=0;pmp=0;sid=15;upnp=0;PID=98765;RVCID=16;type=11;Pa=198.51.100.5",
+	}
+	if !hasValidReplaceURL(post, true) {
+		t.Fatalf("post-ReplaceURL MK8D stations rejected: GetSessionURLs burns its full 2.5s wait")
+	}
+}
+
 // Regression check: GetSessionURLs runs under Dispatch's env.mu.Lock(), so
 // stationURLListWithHostWait must release env.mu while polling; otherwise the
 // host's concurrent ReplaceURL is blocked behind the very wait waiting for it.

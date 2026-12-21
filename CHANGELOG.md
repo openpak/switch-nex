@@ -10,6 +10,10 @@
 
 ## Unreleased
 
+- **Fix native Pia UDP relay 2000-epoch timestamp validation and MK8D `GetSessionURLs` 2.5 s wait stall (`protocols/native_relay.go`, `protocols/secureconnection.go`, `openpak/prds#237`):**
+  - Validate native Pia UDP relay packet timestamps against Switch Pia's `2000-01-01T00:00:00Z` epoch (`Unix - 946684800`, binary-verified in `nn::nex::DateTime::ToPosixTime` at `0x02bfb4`) instead of the 1970 Unix epoch. Comparing against 1970 rejected 100% of live Mario Kart 8 Deluxe relay packets with `native_relay_bad_timestamp`, causing `2618-0006` disconnects whenever peers relied on the native relay during joins or mid-race P2P fallback.
+  - Accept post-NAT `ReplaceURL` stations carrying `natm`/`natf` or a mapped UDP port (`>= 1024`) in `hasValidReplaceURL` even when `env.Pia.SetPa` is set. MK8D (`Pia 5.2.5`) does not attach `CID=` in `ReplaceURL`, so every `GetSessionURLs` (`0x15/0x29`) call—including during mid-race host migration—previously burned the full 2.5 s wait timeout.
+
 - **Super Mario Maker 2 Multiplayer Versus rating outcomes and post-match voting fix (`internal/smm2store/battle.go`, `protocols/smm2_battle.go`, `protocols/smm2_courses.go`, `protocols/smm2_types.go`, `openpak/prds#701`):**
   - Fix `EndBattleMode` (`0x77`) outcome decoding to match SMM2 v3.0.3 (`1` = win, `0` = lose, `3` = draw/time-up, `5` = disconnect, `6` = quit, `7` = reached goal after winner with reduced loss penalty) and cap rating at `8000` (`0x1f40`), resolving inverted win/loss points and 0-point players staying stuck at 0 on wins or secondary finishes.
   - Populate `CourseInfo`'s 3rd and 4th status bytes (`multiPlayStatus`, `multiRatingStatus`) instead of hardcoded `0, 0`: SMM2 v3.0.3's `CanRateCourse()` requires `multiRatingStatus` `1` or `2` to enable Boo and Like on the multiplayer post-match rating screen (sending `0` left only Normal selectable).
