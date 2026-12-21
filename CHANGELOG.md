@@ -10,6 +10,10 @@
 
 ## Unreleased
 
+- **Tetris 99 match-start fixes for `2623-0001` and `2306-0332` (`eagle/server.go`, `cmd/switch-nexd/main.go`, `openpak/prds#698`):**
+  - Add `IncludeServerNode` (and `KeepAfterDeparture`) to `eagle.Tetris99` so `NodeNotice` type `4` sets server node bit `0` (`all[1] |= 0x80`). Tetris 99 v2.6.0 (libeagle 2.6.1) rejects any ready bitmap with bit `0` clear and aborts match start with `2623-0001`; SMB35 (libeagle 2.0.4) keeps bit `0` clear.
+  - Set `e.MessageDeliveryAck = true` on `tetris-99` so `MessageDelivery::DeliverMessage` (`0x1B/0x01`) returns an empty RMC success reply in addition to relaying the message, matching Tetris 99's NEX 4.6.9 `CallContext`/`ProcessResponse` (`0x8001`) and preventing the `2306-0332` (`Transport::Disconnected`) timeout at countdown `0`.
+
 - **Tetris 99 solo lobby start at countdown 0 (`protocols/utility.go`, `openpak/prds#698`):**
   - Lowered the final minimum-player thresholds in `protocols.Tetris99IntegerSettings` (`key[9] = 1` at 75 s for public lobbies, stepping down `99 -> 50 -> 10 -> 2 -> 1`, and `key[61] = 1` at 60 s for private lobbies). In Tetris 99 v2.6.0 (`0x1b6ec`, `0x1b9b0`, `0x1c610`), the gathering host never resets the countdown at 0 and only starts once `current_players >= min_players`, so `min_players = 2` left lone players permanently stuck at `0`.
 

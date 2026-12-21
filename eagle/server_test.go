@@ -432,3 +432,54 @@ func TestDisconnectedGetsCloseFrame(t *testing.T) {
 		t.Fatalf("want a normal close frame, got %v", err)
 	}
 }
+
+// Tetris 99 v2.6.0 (libeagle 2.6.1) validates that node 0 (server) is set in
+// the NodeNotice type 4 active-node bitmap and fails with 2623-0001 if unset,
+// while SMB35 (libeagle 2.0.4) leaves bit 0 clear.
+func TestTetris99ReadyBitmapIncludesServerNode(t *testing.T) {
+	s, err := NewServerProfile(Tetris99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewServer(s)
+	defer web.Close()
+	token, err := s.Ticket(11, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase0, _ := hex.DecodeString("00400001000000000300000000000000000000000005322e362e31")
+	c := openClient(t, web.URL, "/11")
+	c.write(phase0)
+	tok := token + "\x00"
+	c.write(append([]byte{0, 0x40, 0, 3, byte(len(tok))}, tok...))
+	if binary.BigEndian.Uint32(c.receive(2)[3:]) != 1 {
+		t.Fatal("2.6.1 login rejected")
+	}
+	c.write([]byte{0, 0xc0, 0})
+	all := c.receive(8)
+	if len(all) != 140 || all[3] != 4 {
+		t.Fatalf("unexpected NodeNotice len=%d type=%d", len(all), all[3])
+	}
+	if all[4]&0x80 == 0 {
+		t.Fatalf("Tetris99 active-node bitmap omitted server node 0 bit (byte0=%#02x)", all[4])
+	}
+	if all[4+int(c.node)/8]&(1<<uint(7-c.node%8)) == 0 {
+		t.Fatalf("Tetris99 active-node bitmap omitted client node %d", c.node)
+	}
+
+	smb, err := NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweb := httptest.NewServer(smb)
+	defer sweb.Close()
+	stoken, _ := smb.Ticket(12, 1)
+	sc := openClient(t, sweb.URL, "/12")
+	sc.authenticate(stoken)
+	sc.receive(2)
+	sc.write([]byte{0, 0xc0, 0})
+	sall := sc.receive(8)
+	if sall[4]&0x80 != 0 {
+		t.Fatalf("SMB35 active-node bitmap unexpectedly set server node 0 bit (byte0=%#02x)", sall[4])
+	}
+}

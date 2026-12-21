@@ -51,6 +51,11 @@ type Profile struct {
 	// its results screen; closing its relay socket there left both players
 	// stuck behind "Main Menu" (Harbor + retail Switch, 2026-10-24 23:25 UTC).
 	KeepAfterDeparture bool
+	// IncludeServerNode sets bit 0 (server node ID 0) in the NodeNotice type 4
+	// active-node bitmap sent on ClientReady. libeagle 2.6.1 (Tetris 99 v2.6.0)
+	// validates that node 0 is present in the bitmap and marks both node 0 and
+	// the local node ready; omitting bit 0 aborts readiness with 2623-0001.
+	IncludeServerNode bool
 }
 
 // SMB35 is Super Mario Bros. 35: libeagle 2.0.4, 35 players.
@@ -62,8 +67,14 @@ var PacMan99 = Profile{Name: "pac-man-99", Version: "2.0.5", Players: 99, KeepAf
 
 // Tetris99 is Tetris 99 (update 2.6.0): libeagle 2.6.1 (its version getter
 // returns that string; same module set as 2.0.x), a newer build than SMB35's.
-// Login fields unmeasured: accepted and logged until the first boot.
-var Tetris99 = Profile{Name: "tetris-99", Version: "2.6.1", Players: 99}
+// Its NodeNotice type 4 handler requires the server node bit (bit 0) to be set.
+var Tetris99 = Profile{
+	Name:               "tetris-99",
+	Version:            "2.6.1",
+	Players:            99,
+	KeepAfterDeparture: true,
+	IncludeServerNode:  true,
+}
 
 type room struct {
 	mu       sync.Mutex
@@ -439,6 +450,9 @@ func (s *Server) ready(p *peer) error {
 	p.phase = 3
 	all := make([]byte, 1+nodeLimit/8+8)
 	all[0] = 4
+	if s.profile.IncludeServerNode {
+		all[1] |= 0x80 // node 0 (server)
+	}
 	for id, member := range r.peers {
 		if member.ready {
 			all[1+int(id)/8] |= 1 << uint(7-id%8)

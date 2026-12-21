@@ -19,6 +19,17 @@ Tetris 99 (`010040600C5CE000`, update 2.6.0) is registered in `cmd/switch-nexd` 
   `Tetris99` profile can log the client's login fields (`TETRIS99_EAGLE_URL`,
   `TETRIS99_EAGLE_LISTEN`); readiness and routing still use the 2.x framing until the wire
   is measured. Overrides: `TETRIS99_SOURCE_KEY_BYTES`, `TETRIS99_INTEGER_SETTINGS`.
+- **Eagle 2.6.1 readiness (`eagle.Tetris99.IncludeServerNode`)**: In Tetris 99 v2.6.0, the
+  `NodeNotice` (`op 8`) type `4` active-node bitmap handler validates that bit 0 (server node
+  `0`) is set before marking both node `0` and the local node ready; omitting bit 0 aborts
+  match start with `2623-0001`. `eagle.Tetris99` sets `IncludeServerNode: true` (and
+  `KeepAfterDeparture: true`) so `all[1] |= 0x80` is included without changing SMB35's 2.0.4
+  bitmap.
+- **NEX 4.6.9 `DeliverMessage` replies (`MessageDeliveryAck`)**: Tetris 99's
+  `MessageDeliveryProtocolClient::DeliverMessage` (`0x1B/0x01`) registers a `CallContext` and
+  expects an empty RMC success reply (`ProcessResponse` handles `0x8001`). Leaving
+  `MessageDeliveryAck` false causes the host's countdown-0 gathering message to time out with
+  `Transport::Disconnected` (`2306-0332`). `tetris-99` sets `MessageDeliveryAck = true`.
 - **Lobby fill schedule (`protocols.Tetris99IntegerSettings`)**: `GetIntegerSettings(0)` steps
   the public lobby threshold down to `2` at 60 s and `1` at 75 s (`key[9] = 1`), and private
   lobbies to `1` at 60 s (`key[61] = 1`), so a lone player launches a CPU-filled match when the

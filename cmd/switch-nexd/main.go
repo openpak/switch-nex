@@ -278,16 +278,18 @@ var titles = []title{
 	{"tetris-99", 23150, "", func(e *protocols.Env) {
 		// Tetris 99 (010040600C5CE000, update 2.6.0, game server
 		// 23BDA200; both single literals in the main). NEX 4.6.9 with
-		// MM/UT (no Ranking2) and Pia 5.47 for local play. Its libeagle is
-		// a different lineage from SMB35's (WebSocket driver, no URL
-		// parser strings), probably Kinnay's 1.x wire: this entry exists
-		// to measure it. The relay logs the login fields; the 1.x node
-		// width and notices are not implemented. Listener :23153.
+		// MM/UT (no Ranking2), Pia 5.47 for local play, and libeagle
+		// 2.6.1 over WebSocket on :23153. Its NEX 4.6.9
+		// MessageDeliveryProtocolClient::DeliverMessage (0x1B/0x01)
+		// registers a CallContext and waits for an empty RMC reply
+		// (ProcessResponse dispatches method 0x8001), timing out with
+		// Transport::Disconnected (2306-0332) if unanswered.
 		// Linked protocol clients (RTTI): SMB35's set minus Ranking2.
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.MatchmakeReferee = true
 		e.MessageDelivery = true
+		e.MessageDeliveryAck = true
 		e.Eagle = true
 		unmeasuredEagleTitle(e, "TETRIS99")
 		if e.IntegerSettings == nil {
