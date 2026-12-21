@@ -66,16 +66,42 @@ func (s *Store) EndBattle(ctx context.Context, pid uint64, in protocols.SMM2Batt
 	}
 	prev = protocols.SMM2BattleRating{Rating: uint32(max(rating, 0)), Rank: uint8(max(rank, 1))}
 
-	// Determine outcome for pid from battleResults map: 0 = winner/1st, non-zero = loser.
+	// Determine outcome for pid from battleResults map (SMM2 v3.0.3 enum):
+	// 1=win (1st), 0=lose, 3=draw/time-up, 5=disconnect, 6=quit, 7=goal-after-winner.
 	res, hasSelf := in.Results[pid]
-	won = hasSelf && res == 0
+	if !hasSelf {
+		res = protocols.SMM2BattleOutcomeLose
+	}
 	delta := int32(0)
-	if won {
+	disconnectsInc := int32(0)
+	switch res {
+	case protocols.SMM2BattleOutcomeWin:
+		won = true
 		delta = 100
 		wins++
 		wStreak++
 		lStreak = 0
-	} else {
+	case protocols.SMM2BattleOutcomeDraw, protocols.SMM2BattleOutcomeQuit:
+		// Draw or non-participant: preserve rating and streaks.
+	case protocols.SMM2BattleOutcomeGoalAfterWin:
+		// Reached the flagpole after the winner: reduced loss penalty.
+		if rating >= 4000 {
+			delta = -15
+		} else if rating >= 2000 {
+			delta = -10
+		} else {
+			delta = -5
+		}
+		losses++
+		lStreak++
+		wStreak = 0
+	case protocols.SMM2BattleOutcomeDisconnect:
+		delta = -30
+		losses++
+		lStreak++
+		wStreak = 0
+		disconnectsInc = 1
+	default: // SMM2BattleOutcomeLose (0) and any other non-win outcome
 		// Gentle loss penalty at lower ranks, steeper at higher ranks.
 		if rating >= 4000 {
 			delta = -45
@@ -88,7 +114,7 @@ func (s *Store) EndBattle(ctx context.Context, pid uint64, in protocols.SMM2Batt
 		lStreak++
 		wStreak = 0
 	}
-	newRating := max(int32(0), rating+delta)
+	newRating := min(int32(protocols.SMM2MaxBattleRating), max(int32(0), rating+delta))
 	newRank := int16(protocols.SMM2BattleRankForRating(uint32(newRating)))
 	plays++
 
@@ -100,11 +126,13 @@ func (s *Store) EndBattle(ctx context.Context, pid uint64, in protocols.SMM2Batt
   glicko_rate=CASE WHEN $11>0 THEN $11 ELSE glicko_rate END,
   glicko_deviation=CASE WHEN $12>0 THEN $12 ELSE glicko_deviation END,
   glicko_volatility=CASE WHEN $13>0 THEN $13 ELSE glicko_volatility END,
+  versus_disconnects=versus_disconnects+$14,
   updated=now()
 WHERE pid=$1`,
 		int64(pid), newRating, newRank, plays, wins, losses, wStreak, lStreak,
 		int32(in.KillCount), int32(in.KilledCount),
-		int32(in.GlickoRate), int32(in.GlickoDeviation), int32(in.GlickoVolatility))
+		int32(in.GlickoRate), int32(in.GlickoDeviation), int32(in.GlickoVolatility),
+		disconnectsInc)
 	if err != nil {
 		return prev, cur, false, err
 	}

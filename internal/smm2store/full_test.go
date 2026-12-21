@@ -309,7 +309,7 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("after FinishEndless: %+v", st2)
 	}
 
-	// 9. Multiplayer Versus & Co-op (117-122, 77-78, 148).
+	// 9. Multiplayer Versus & Co-op (117-122, 77-78, 106-107, 148).
 	bmw := rmc.NewWriter()
 	bmw.StructOf(0, func(w *rmc.Writer) { w.U32(0x1FF); w.U32(10) })
 	if n, _ := rmc.NewReader(mustCall(playerB, 0x4D, bmw.Bytes())).ListHeader(); n != 2 {
@@ -318,36 +318,109 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	sbw := rmc.NewWriter()
 	sbw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U32(55); w.List(2); w.U64(playerB); w.U64(playerC) })
 	mustCall(playerB, 0x76, sbw.Bytes())
-	ebw := rmc.NewWriter()
-	ebw.StructOf(0, func(w *rmc.Writer) {
-		w.List(2)
-		w.U64(playerB)
-		w.U8(0) // winner
-		w.U64(playerC)
-		w.U8(1)
-		w.U32(2) // kills
-		w.U32(0) // killed
-		w.U32(1600)
-		w.U32(200)
-		w.U32(60)
-	})
-	ebout := mustCall(playerB, 0x77, ebw.Bytes())
-	ebr := rmc.NewReader(ebout)
-	_, prevBR, _ := ebr.Struct()
-	pRate, _ := prevBR.U32()
-	_, curBR, _ := ebr.Struct()
-	cRate, _ := curBR.U32()
-	if pRate != 0 || cRate != 100 {
-		t.Fatalf("EndBattleMode ratings prev=%d cur=%d, want 0->100", pRate, cRate)
+
+	callEndBattle := func(caller uint64, results map[uint64]uint8, kills, killed, gRate uint32) (uint32, uint32) {
+		t.Helper()
+		ebw := rmc.NewWriter()
+		ebw.StructOf(1, func(w *rmc.Writer) {
+			w.List(len(results))
+			for p, o := range results {
+				w.U64(p)
+				w.U8(o)
+			}
+			w.U32(kills)
+			w.U32(killed)
+			w.U32(gRate)
+			w.U32(200)
+			w.U32(6000000)
+			w.U32(55) // v1 gid
+		})
+		ebout := mustCall(caller, 0x77, ebw.Bytes())
+		ebr := rmc.NewReader(ebout)
+		_, prevBR, err := ebr.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pRate, _ := prevBR.U32()
+		_, curBR, err := ebr.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cRate, _ := curBR.U32()
+		return pRate, cRate
 	}
+
+	// SMM2 v3.0.3 outcome enum: 1=win, 0=lose, 3=draw, 5=disconnect, 7=goal-after-winner.
+	// Win (1): 0 -> 100
+	if pRate, cRate := callEndBattle(playerB, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeWin,
+		playerC: protocols.SMM2BattleOutcomeLose,
+	}, 2, 0, 1600); pRate != 0 || cRate != 100 {
+		t.Fatalf("EndBattleMode win ratings prev=%d cur=%d, want 0->100", pRate, cRate)
+	}
+	// Goal-after-winner (7): reduced loss 100 -> 95 (-5)
+	if pRate, cRate := callEndBattle(playerB, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeGoalAfterWin,
+		playerC: protocols.SMM2BattleOutcomeWin,
+	}, 0, 1, 1550); pRate != 100 || cRate != 95 {
+		t.Fatalf("EndBattleMode goal-after-win ratings prev=%d cur=%d, want 100->95", pRate, cRate)
+	}
+	// Full loss (0): 95 -> 80 (-15)
+	if pRate, cRate := callEndBattle(playerB, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeLose,
+		playerC: protocols.SMM2BattleOutcomeWin,
+	}, 0, 1, 1480); pRate != 95 || cRate != 80 {
+		t.Fatalf("EndBattleMode loss ratings prev=%d cur=%d, want 95->80", pRate, cRate)
+	}
+	// Draw (3): 80 -> 80 (no change)
+	if pRate, cRate := callEndBattle(playerB, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeDraw,
+		playerC: protocols.SMM2BattleOutcomeDraw,
+	}, 0, 0, 1480); pRate != 80 || cRate != 80 {
+		t.Fatalf("EndBattleMode draw ratings prev=%d cur=%d, want 80->80", pRate, cRate)
+	}
+	// Disconnect (5): 80 -> 50 (-30)
+	if pRate, cRate := callEndBattle(playerB, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeDisconnect,
+		playerC: protocols.SMM2BattleOutcomeWin,
+	}, 0, 0, 1450); pRate != 80 || cRate != 50 {
+		t.Fatalf("EndBattleMode disconnect ratings prev=%d cur=%d, want 80->50", pRate, cRate)
+	}
+	// Verify opponent winning (1) also gains points (0 -> 100), not stuck at 0!
+	if pRate, cRate := callEndBattle(playerC, map[uint64]uint8{
+		playerB: protocols.SMM2BattleOutcomeLose,
+		playerC: protocols.SMM2BattleOutcomeWin,
+	}, 1, 0, 1620); pRate != 0 || cRate != 100 {
+		t.Fatalf("EndBattleMode playerC win ratings prev=%d cur=%d, want 0->100", pRate, cRate)
+	}
+	// Verify stats persisted accurately for playerB.
+	if bStats, err := s.GetUserStats(ctx, []uint64{playerB}); err != nil {
+		t.Fatal(err)
+	} else if bs := bStats[playerB]; bs.VersusPlays != 5 || bs.VersusWins != 1 || bs.VersusLosses != 3 || bs.VersusDisconnects != 1 || bs.BattleRating != 50 {
+		t.Fatalf("playerB versus stats = %+v, want plays=5 wins=1 losses=3 disconnects=1 rating=50", bs)
+	}
+
+	// Post-match multiplayer rating (0x6A Personal Like + 0x6B Entire Boo must preserve Personal Like).
+	mpv := rmc.NewWriter()
+	mpv.StructOf(0, func(w *rmc.Writer) { w.U64(c2); w.U8(1) }) // Like
+	mustCall(playerC, 0x6A, mpv.Bytes())
+	mpe := rmc.NewWriter()
+	mpe.StructOf(0, func(w *rmc.Writer) { w.U64(c2); w.U8(2) }) // Entire Boo
+	mustCall(playerC, 0x6B, mpe.Bytes())
+	if stMap, err := s.PlayerCourseStates(ctx, playerC, []uint64{c2}); err != nil {
+		t.Fatal(err)
+	} else if !stMap[c2].Voted || !stMap[c2].Liked {
+		t.Fatalf("playerC vote on c2 after 0x6A Like + 0x6B Entire Boo = %+v, want Voted=true Liked=true", stMap[c2])
+	}
+
 	// Co-op clear must NOT change Versus rating!
 	mustCall(playerB, 0x79, nil)
 	ecw := rmc.NewWriter()
 	ecw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1) })
 	mustCall(playerB, 0x7A, ecw.Bytes())
 	brAfter, _, _ := s.GetBattleRating(ctx, playerB)
-	if brAfter.Rating != 100 {
-		t.Fatalf("Co-op changed Versus rating to %d", brAfter.Rating)
+	if brAfter.Rating != 50 {
+		t.Fatalf("Co-op changed Versus rating to %d, want 50", brAfter.Rating)
 	}
 
 	// 10. Super Worlds (159-166) + Read API /v1/worlds!

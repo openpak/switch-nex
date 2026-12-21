@@ -84,6 +84,21 @@ type SMM2EndlessStatus struct {
 	HighScores [4]uint32
 }
 
+// SMM2BattleOutcome values reported in EndBattleModeParam.battleResults (method 119),
+// verified against SMM2 v3.0.3 exefs/main (0x1437770, 0x1504a54, 0x1587ad0).
+const (
+	SMM2BattleOutcomeLose         uint8 = 0 // lost (did not reach goal)
+	SMM2BattleOutcomeWin          uint8 = 1 // won (1st to reach goal)
+	SMM2BattleOutcomeDraw         uint8 = 3 // draw / time up
+	SMM2BattleOutcomeDisconnect   uint8 = 5 // disconnected / unfinished
+	SMM2BattleOutcomeQuit         uint8 = 6 // non-participant / quit
+	SMM2BattleOutcomeGoalAfterWin uint8 = 7 // reached goal after winner (reduced loss)
+)
+
+// SMM2MaxBattleRating is the maximum Versus rating accepted by the SMM2 v3.0.3
+// post-match display (0x1bf0edc caps prev/cur at 0x1f40 = 8000).
+const SMM2MaxBattleRating uint32 = 8000
+
 // SMM2BattleRating is a player's Multiplayer Versus rating and rank (methods 117/119).
 type SMM2BattleRating struct {
 	Rating uint32
@@ -92,7 +107,7 @@ type SMM2BattleRating struct {
 
 // SMM2BattleEndInput carries the EndBattleMode (119) report.
 type SMM2BattleEndInput struct {
-	Results          map[uint64]uint8 // pid -> outcome (0=win, 1=lose, 2=draw/disconnect)
+	Results          map[uint64]uint8 // pid -> SMM2BattleOutcome (0=lose, 1=win, 3=draw, 5=disconnect, 6=quit, 7=goal-after-winner)
 	KillCount        uint32
 	KilledCount      uint32
 	GlickoRate       uint32

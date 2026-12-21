@@ -979,10 +979,16 @@ func readCourseInfoStatus(t *testing.T, r *rmc.Reader) (id uint64, stars uint32,
 	must(err)
 	ratingStatus, err = c.U8()
 	must(err)
-	_, err = c.U8()
+	multiPlayStatus, err := c.U8()
 	must(err)
-	_, err = c.U8()
+	multiRatingStatus, err := c.U8()
 	must(err)
+	if multiPlayStatus != playStatus {
+		t.Fatalf("CourseInfo multiPlayStatus=%d, want %d", multiPlayStatus, playStatus)
+	}
+	if multiRatingStatus != ratingStatus {
+		t.Fatalf("CourseInfo multiRatingStatus=%d, want %d", multiRatingStatus, ratingStatus)
+	}
 	for range 2 {
 		_, _, err = c.Struct()
 		must(err)
@@ -1370,5 +1376,72 @@ func TestSMM2UploadClearCheckTime(t *testing.T) {
 	}
 	if uploadTime != 42789 {
 		t.Fatalf("CourseInfo.CourseTimeStats.upload_time = %d, want 42789", uploadTime)
+	}
+}
+
+func TestSMM2MultiplayerCourseRatingStatusAndVote(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	maker := uint64(0x101)
+	voter := uint64(0x202)
+	id := upload(t, e, blobs, maker, "VS Arena")
+
+	// Unplayed course must advertise multiRatingStatus=1 (rateable in SMM2 v3.0.3 CanRateCourse).
+	getStatus := func() (uint32, uint8, uint8) {
+		gw := rmc.NewWriter()
+		gw.StructOf(0, func(w *rmc.Writer) {
+			w.List(1)
+			w.U64(id)
+			w.U32(0x1ff)
+		})
+		gr := rmc.NewReader(call(t, e, voter, 0x46, gw.Bytes()))
+		if n, _ := gr.ListHeader(); n != 1 {
+			t.Fatalf("GetCourses count=%d, want 1", n)
+		}
+		_, stars, playStatus, ratingStatus := readCourseInfoStatus(t, gr)
+		return stars, playStatus, ratingStatus
+	}
+
+	if stars, ps, rs := getStatus(); stars != 0 || ps != 0 || rs != 1 {
+		t.Fatalf("unplayed status = (stars=%d play=%d rating=%d), want (0, 0, 1)", stars, ps, rs)
+	}
+
+	// Normal vote (0) on 0x6A must not mark the course liked or booed.
+	vw := rmc.NewWriter()
+	vw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.U8(0) })
+	call(t, e, voter, 0x6A, vw.Bytes())
+	if stars, _, rs := getStatus(); stars != 0 || rs != 1 {
+		t.Fatalf("after Normal vote = (stars=%d rating=%d), want (0, 1)", stars, rs)
+	}
+
+	// Like (1) on 0x6A (PostRatingInfoBattleModePersonal) records the like and flips ratingStatus to 3.
+	vw = rmc.NewWriter()
+	vw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.U8(1) })
+	call(t, e, voter, 0x6A, vw.Bytes())
+	if stars, _, rs := getStatus(); stars != 1 || rs != 3 {
+		t.Fatalf("after Like 0x6A = (stars=%d rating=%d), want (1, 3)", stars, rs)
+	}
+
+	// Host room tally (0x6B PostRatingInfoBattleModeEntire) with Boo (2) must NOT overwrite host's Like.
+	vw = rmc.NewWriter()
+	vw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.U8(2) })
+	call(t, e, voter, 0x6B, vw.Bytes())
+	if stars, _, rs := getStatus(); stars != 1 || rs != 3 {
+		t.Fatalf("after Entire 0x6B = (stars=%d rating=%d), want (1, 3) preserved", stars, rs)
+	}
+
+	// Another player's Boo (2) on 0x6A marks them booed (ratingStatus=4) without changing stars.
+	booer := uint64(0x303)
+	vw = rmc.NewWriter()
+	vw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.U8(2) })
+	call(t, e, booer, 0x6A, vw.Bytes())
+	if mem.courses[id].Stars != 1 {
+		t.Fatalf("course stars=%d after Boo, want 1", mem.courses[id].Stars)
+	}
+	gw := rmc.NewWriter()
+	gw.StructOf(0, func(w *rmc.Writer) { w.List(1); w.U64(id); w.U32(0x1ff) })
+	gr := rmc.NewReader(call(t, e, booer, 0x46, gw.Bytes()))
+	_, _ = gr.ListHeader()
+	if _, _, _, rs := readCourseInfoStatus(t, gr); rs != 4 {
+		t.Fatalf("booer ratingStatus=%d, want 4", rs)
 	}
 }

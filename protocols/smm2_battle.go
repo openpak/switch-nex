@@ -239,7 +239,9 @@ func smm2BattleMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 		if err != nil || rating > 2 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		if (rating == 1 || rating == 2) && courseID != 0 && c.PID != 0 && env.SMM2 != nil {
+		// Only 0x6A (Personal) carries the caller's own vote (0=Normal, 1=Like, 2=Boo).
+		// 0x6B (Entire) is the host's aggregated room tally and must not overwrite the host's personal vote.
+		if msg.MethodID == 0x6A && (rating == 1 || rating == 2) && courseID != 0 && c.PID != 0 && env.SMM2 != nil {
 			_ = env.SMM2.RecordFetch(ctx, courseID, c.PID)
 			_, _ = env.SMM2.Vote(ctx, courseID, c.PID, rating == 1)
 		}

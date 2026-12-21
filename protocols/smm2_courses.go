@@ -1329,8 +1329,8 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course, st SMM2PlayerCo
 		}
 		w.U8(playStatus)
 		w.U8(ratingStatus)
-		w.U8(0)
-		w.U8(0)
+		w.U8(playStatus)   // multiplayer play status (v3.0.3 0x14db118 takes max of solo & multiplayer)
+		w.U8(ratingStatus) // multiplayer rating status (v3.0.3 0x1505ac0 requires 1 or 2 to enable Like/Boo)
 		w.StructOf(0, rel(SMM2RelOneScreen, 2, fmt.Sprintf("%d_one_screen.jpg", cr.DataID)))
 		w.StructOf(0, rel(SMM2RelEntire, 3, fmt.Sprintf("%d_entire.jpg", cr.DataID)))
 	})

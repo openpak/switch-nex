@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 Multiplayer Versus rating outcomes and post-match voting fix (`internal/smm2store/battle.go`, `protocols/smm2_battle.go`, `protocols/smm2_courses.go`, `protocols/smm2_types.go`, `openpak/prds#701`):**
+  - Fix `EndBattleMode` (`0x77`) outcome decoding to match SMM2 v3.0.3 (`1` = win, `0` = lose, `3` = draw/time-up, `5` = disconnect, `6` = quit, `7` = reached goal after winner with reduced loss penalty) and cap rating at `8000` (`0x1f40`), resolving inverted win/loss points and 0-point players staying stuck at 0 on wins or secondary finishes.
+  - Populate `CourseInfo`'s 3rd and 4th status bytes (`multiPlayStatus`, `multiRatingStatus`) instead of hardcoded `0, 0`: SMM2 v3.0.3's `CanRateCourse()` requires `multiRatingStatus` `1` or `2` to enable Boo and Like on the multiplayer post-match rating screen (sending `0` left only Normal selectable).
+  - Record personal multiplayer votes only on `PostRatingInfoBattleModePersonal` (`0x6A`) so the host's room-aggregate `PostRatingInfoBattleModeEntire` (`0x6B`) call never overwrites their own vote.
+
 - **Tetris 99 match-start fixes for `2623-0001` and `2306-0332` (`eagle/server.go`, `cmd/switch-nexd/main.go`, `openpak/prds#698`):**
   - Add `IncludeServerNode` (and `KeepAfterDeparture`) to `eagle.Tetris99` so `NodeNotice` type `4` sets server node bit `0` (`all[1] |= 0x80`). Tetris 99 v2.6.0 (libeagle 2.6.1) rejects any ready bitmap with bit `0` clear and aborts match start with `2623-0001`; SMB35 (libeagle 2.0.4) keeps bit `0` clear.
   - Set `e.MessageDeliveryAck = true` on `tetris-99` so `MessageDelivery::DeliverMessage` (`0x1B/0x01`) returns an empty RMC success reply in addition to relaying the message, matching Tetris 99's NEX 4.6.9 `CallContext`/`ProcessResponse` (`0x8001`) and preventing the `2306-0332` (`Transport::Disconnected`) timeout at countdown `0`.
