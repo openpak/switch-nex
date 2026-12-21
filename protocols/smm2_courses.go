@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -241,8 +242,26 @@ type postCourseParam struct {
 }
 
 // parsePreparePostCourse reads PreparePostCourseParam's 3.0.3 layout (@ 0x5f2950):
-// string name, string desc, u32 size, bool, u8 style, u8 theme, u32 x4, qbuffer,
-// u8 unk1, u32 clearCond, u16 clearMag, u16 unk2, bool, u32 tag1, u32 tag2, list<string>.
+//
+//	+0x10 string  name
+//	+0x38 string  description
+//	+0x60 u32     clear_check_tries (BCD header +0x1c)
+//	+0x64 bool    unk_bool
+//	+0x65 u8      style
+//	+0x66 u8      theme
+//	+0x68 u32     hardcoded constant 5 in 3.0.3
+//	+0x6c u32     unk_game_version (BCD header +0x14)
+//	+0x70 u32     game_version (BCD header +0x30)
+//	+0x74 u32     clear_check_time in ms (BCD header +0x20; 0xFFFFFFFF = unset)
+//	+0x78 qbuffer meta_blob (48 bytes)
+//	+0xb0 u8      unk1
+//	+0xb4 u32     clear_condition
+//	+0xb8 u16     clear_magnitude
+//	+0xba u16     unk2
+//	+0xbc bool    unk_bool2
+//	+0xc0 u32     body_size (0x5c000 in 3.0.3; synthetic fixtures may pass tag1 <= 15)
+//	+0xc4 u32     aux_size (0x40 in 3.0.3; synthetic fixtures may pass tag2 <= 15)
+//	+0xc8 list<string>
 func parsePreparePostCourse(r *rmc.Reader) postCourseParam {
 	var p postCourseParam
 	p.Name, _ = r.String()
@@ -251,9 +270,11 @@ func parsePreparePostCourse(r *rmc.Reader) postCourseParam {
 	r.Bool()
 	p.Style, _ = r.U8()
 	p.Theme, _ = r.U8()
-	p.UploadTimeMS, _ = r.U32()
 	for range 3 {
 		r.U32()
+	}
+	if ut, err := r.U32(); err == nil && ut != math.MaxUint32 {
+		p.UploadTimeMS = ut
 	}
 	p.MetaBlob, _ = r.QBuffer()
 	p.Unk1, _ = r.U8()
@@ -268,6 +289,50 @@ func parsePreparePostCourse(r *rmc.Reader) postCourseParam {
 		p.Tag2 = uint8(t2)
 	}
 	return p
+}
+
+// ParseSMM2PreparePostCourseRaw extracts the verified clear-check time (ms) from
+// a stored PreparePostObjectCourse (0x42) request body (smm2.courses.raw).
+// Returns ok=false if raw is empty, malformed, or truncated before +0x74.
+func ParseSMM2PreparePostCourseRaw(raw []byte) (uint32, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	_, p, err := rmc.NewReader(raw).Struct()
+	if err != nil {
+		return 0, false
+	}
+	if _, err := p.String(); err != nil {
+		return 0, false
+	}
+	if _, err := p.String(); err != nil {
+		return 0, false
+	}
+	if _, err := p.U32(); err != nil {
+		return 0, false
+	}
+	if _, err := p.Bool(); err != nil {
+		return 0, false
+	}
+	if _, err := p.U8(); err != nil {
+		return 0, false
+	}
+	if _, err := p.U8(); err != nil {
+		return 0, false
+	}
+	for range 3 {
+		if _, err := p.U32(); err != nil {
+			return 0, false
+		}
+	}
+	ut, err := p.U32()
+	if err != nil {
+		return 0, false
+	}
+	if ut == math.MaxUint32 {
+		return 0, true
+	}
+	return ut, true
 }
 
 func ctxDB() (context.Context, context.CancelFunc) {

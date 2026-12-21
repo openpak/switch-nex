@@ -1261,3 +1261,114 @@ func TestSMM2RatingsAndCourseStatus(t *testing.T) {
 		t.Fatalf("105 accepted >100 items: %#x", code)
 	}
 }
+
+func TestSMM2UploadClearCheckTime(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	makeParam := func(name string, clearCheckMS uint32) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.String(name)
+			w.String("desc")
+			w.U32(3) // clear_check_tries (+0x60)
+			w.Bool(false)
+			w.U8(2)            // style
+			w.U8(1)            // theme
+			w.U32(5)           // hardcoded constant 5 (+0x68)
+			w.U32(0)           // unk_game_version (+0x6c)
+			w.U32(3)           // game_version (+0x70)
+			w.U32(clearCheckMS) // clear_check_time (+0x74)
+			w.QBuffer(make([]byte, 48))
+			w.U8(1)
+			w.U32(0)
+			w.U16(0)
+			w.U16(0)
+			w.Bool(false)
+			w.U32(0x5c000)
+			w.U32(0x40)
+			w.EmptyList()
+		})
+		return w.Bytes()
+	}
+
+	rawValid := makeParam("Clear Check Course", 42789)
+	if ut, ok := ParseSMM2PreparePostCourseRaw(rawValid); !ok || ut != 42789 {
+		t.Fatalf("ParseSMM2PreparePostCourseRaw(valid) = (%d, %v), want (42789, true)", ut, ok)
+	}
+	rawUnset := makeParam("Unset Time", ^uint32(0))
+	if ut, ok := ParseSMM2PreparePostCourseRaw(rawUnset); !ok || ut != 0 {
+		t.Fatalf("ParseSMM2PreparePostCourseRaw(0xFFFFFFFF) = (%d, %v), want (0, true)", ut, ok)
+	}
+	if _, ok := ParseSMM2PreparePostCourseRaw([]byte{0, 1}); ok {
+		t.Fatal("ParseSMM2PreparePostCourseRaw accepted truncated payload")
+	}
+
+	// Upload via 0x42 PreparePostObjectCourse and confirm via 0x1A.
+	r := rmc.NewReader(call(t, e, 77, 0x42, rawValid))
+	_, info, err := r.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := info.U64()
+	blobs.sizes[SMM2BodyKey(id)] = 0x5c000
+	cw := rmc.NewWriter()
+	cw.StructOf(0, func(w *rmc.Writer) { w.U64(id); w.Bool(true) })
+	call(t, e, 77, 0x1A, cw.Bytes())
+
+	if got := mem.courses[id].UploadTimeMS; got != 42789 {
+		t.Fatalf("stored UploadTimeMS = %d, want 42789 (must not read +0x68 constant 5)", got)
+	}
+
+	// Fetch CourseInfo via GetCourses (0x46) and verify CourseTimeStats.upload_time.
+	gw := rmc.NewWriter()
+	gw.StructOf(0, func(w *rmc.Writer) {
+		w.List(1)
+		w.U64(id)
+		w.U32(0x1ff)
+	})
+	gr := rmc.NewReader(call(t, e, 88, 0x46, gw.Bytes()))
+	n, _ := gr.ListHeader()
+	if n != 1 {
+		t.Fatalf("GetCourses returned %d courses, want 1", n)
+	}
+	_, ci, err := gr.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = ci.U64()    // data_id
+	_, _ = ci.String() // code
+	_, _ = ci.U64()    // owner
+	_, _ = ci.String() // name
+	_, _ = ci.String() // desc
+	_, _ = ci.U8()     // style
+	_, _ = ci.U8()     // theme
+	_, _ = ci.U64()    // upload_time datetime
+	_, _ = ci.U8()     // difficulty
+	_, _ = ci.U8()     // tag1
+	_, _ = ci.U8()     // tag2
+	_, _ = ci.U8()     // unk1
+	_, _ = ci.U32()    // clear_condition
+	_, _ = ci.U16()    // clear_magnitude
+	_, _ = ci.U16()    // unk2
+	_, _ = ci.QBuffer()
+	for range 3 { // play, rating, weekly maps
+		m, _ := ci.ListHeader()
+		for range m {
+			_, _ = ci.U8()
+			_, _ = ci.U32()
+		}
+	}
+	_, ts, err := ci.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = ts.U64() // first_clear
+	_, _ = ts.U64() // world_record_holder
+	_, _ = ts.U32() // world_record
+	uploadTime, err := ts.U32()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploadTime != 42789 {
+		t.Fatalf("CourseInfo.CourseTimeStats.upload_time = %d, want 42789", uploadTime)
+	}
+}

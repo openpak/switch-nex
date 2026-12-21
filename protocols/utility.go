@@ -264,3 +264,60 @@ func MPSIntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 	}
 	return map[uint16]uint32{0: 1000, 1: 1000, 2: 500, 3: 250, 4: 20, 5: 1}, 0
 }
+
+// SMM2IntegerSettings is Super Mario Maker 2's index-0 table, verified against
+// v3.0.3 exefs/main (UtilityClient::GetIntegerSettings(0) copies keys 0..37
+// into [0x2c115e0]+0x28..+0xbc). Returning only key 0 leaves Normal/Expert/
+// Super Expert Endless, Multiplayer Versus/Co-op/Friends, and Super Worlds
+// disabled ("This feature is not available yet"), sets the pre-match RTT gate
+// (key 35) to 0 ms, and sets SearchWorldMapPickUp's request count (key 36) to 0.
+//
+//	0..3    Endless Challenge enabled per difficulty (Easy, Normal, Expert, Super Expert; > 0)
+//	4       Multiplayer Versus enabled (!= 0)
+//	5       Local / Friends multiplayer network check enabled (!= 0)
+//	6       Multiplayer Co-op enabled (!= 0)
+//	9       Matchmaking waiting-room countdown (seconds)
+//	10      In-match RTT lag-spike threshold (ms; 0 marks every RTT > 0 ms as lag)
+//	11      Max consecutive lag windows before disconnect (0 disconnects immediately)
+//	12      RTT check window duration (ms)
+//	13..14  Versus / Friends internet sync parameters (local hardcodes 3, 1)
+//	15..16  Co-op internet sync parameters (local hardcodes 3, 1)
+//	17..20  Connection quality bar RTT thresholds in ms (1, 2, 3, 4 bars; 20 < 19 < 18 < 17)
+//	22      In-game multiplayer timer (seconds, multiplied by 60 frames)
+//	33      Course / user cache refresh TTL (seconds)
+//	34      Random course selection weight percentage (0..100)
+//	35      Pre-match State::cCheckRTT max allowed RTT (ms; rtt >= key[35] rejects)
+//	36      SearchWorldMapPickUp requested Super World count
+//	37      Super Worlds enabled (client checks == 1)
+func SMM2IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	if index != 0 {
+		return nil, 0
+	}
+	return map[uint16]uint32{
+		0:  1,
+		1:  1,
+		2:  1,
+		3:  1,
+		4:  1,
+		5:  1,
+		6:  1,
+		9:  60,
+		10: 300,
+		11: 3,
+		12: 5000,
+		13: 3,
+		14: 1,
+		15: 3,
+		16: 1,
+		17: 250,
+		18: 180,
+		19: 120,
+		20: 60,
+		22: 10,
+		33: 60,
+		34: 50,
+		35: 1000,
+		36: 20,
+		37: 1,
+	}, 0
+}

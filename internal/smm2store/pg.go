@@ -3,6 +3,7 @@ package smm2store
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -81,7 +82,53 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool}, nil
+	s := &Store{pool: pool}
+	if err := s.backfillUploadTimes(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// backfillUploadTimes recovers real clear-check times from stored raw
+// PreparePostCourseParam payloads for courses uploaded before the +0x74 offset
+// fix (which previously stored 0 or the hardcoded 5 at +0x68).
+func (s *Store) backfillUploadTimes(ctx context.Context) error {
+	rows, err := s.pool.Query(ctx, `SELECT data_id, raw, upload_time_ms FROM smm2.courses
+WHERE raw IS NOT NULL AND octet_length(raw) > 0 AND upload_time_ms IN (0, 5)`)
+	if err != nil {
+		return err
+	}
+	type fix struct {
+		id int64
+		ut int32
+	}
+	var fixes []fix
+	for rows.Next() {
+		var (
+			id  int64
+			raw []byte
+			cur int32
+		)
+		if err := rows.Scan(&id, &raw, &cur); err != nil {
+			rows.Close()
+			return err
+		}
+		ut, ok := protocols.ParseSMM2PreparePostCourseRaw(raw)
+		if ok && ut <= math.MaxInt32 && int32(ut) != cur {
+			fixes = append(fixes, fix{id: id, ut: int32(ut)})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		if _, err := s.pool.Exec(ctx, `UPDATE smm2.courses SET upload_time_ms=$2 WHERE data_id=$1`, f.id, f.ut); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close releases the pool.

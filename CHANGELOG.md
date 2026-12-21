@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 v3.0.3 clear-check time, Play with Friends room discovery, and full Utility integer settings (`protocols/smm2_courses.go`, `internal/smm2store/pg.go`, `protocols/utility.go`, `cmd/switch-nexd/main.go`, `openpak/prds#684`):**
+  - Read `clear_check_time` (`upload_time_ms`) from the 4th `u32` (`+0x74`) of `PreparePostCourseParam` (treating `0xFFFFFFFF` as `0`) instead of the 1st `u32` (`+0x68`, which v3.0.3 hardcodes to `5`, causing `00:00.005` / `00:00.000` display), and backfill existing `smm2.courses` rows with `upload_time_ms IN (0, 5)` from stored `smm2.courses.raw` on startup.
+  - Serve the binary-verified v3.0.3 `Utility::GetIntegerSettings(0)` table (`protocols.SMM2IntegerSettings`, overridable via `SMM2_INTEGER_SETTINGS`), enabling all four Endless Challenge difficulties (`0..3`), Multiplayer Versus/Friends/Co-op (`4..6`), RTT & sync tuning (`9..20`, `22`, `33..35`), and Super Worlds (`36..37`) instead of only key `0`.
+  - Enable `FindByParticipant = true` (`0x6D/0x33` friend room discovery for Play with Friends `GameMode=3`), `MatchModeAttribute = true` (isolating Versus `GameMode=1`, Co-op `GameMode=11`, and Play with Friends rooms), and `HoldForOpening = 4s` on `super-mario-maker-2`.
+
 - **Super Mario Bros. 35 complete online feature set, Coin Rankings, Special Battle tracking, and Rewards (`openpak/prds#671`):**
   - Enable `MatchModeAttribute = true` on `super-mario-bros-35` and enforce exact `CodeWord` equality in `fitsRoom` so 35-Player Battle (`GameMode=10000`), Special Battles (`GameMode=20000+id`), and Password Matches stay strictly isolated.
   - Decode the full 38-byte NEX 4.6 `Ranking2GetParam` (`0x7A/0x05`, `0x0B`), return weekly reset metadata for `GetCategorySetting(100)`, serve weekly and past Coin Ranking boards (`r2-100-s<season>`) + Special Battle boards (`r2-<BoardId>`), fall back to OpenPak display names on missing `PutCommonData`, and answer `Utility::GetIntegerSettings(10)` with the `v1.0.2` Coin Ranking schedule (`epoch=1594598400`, `ceiling=999999`).

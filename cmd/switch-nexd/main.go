@@ -694,14 +694,23 @@ var titles = []title{
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSSMM2
-		// Course World reads this at login. With an empty table, New Game
-		// reports the service inactive before it searches for an Endless course.
-		e.IntegerSettings = func(index uint32) (map[uint16]uint32, uint32) {
-			if index == 0 {
-				return map[uint16]uint32{0: 1}, 0
-			}
-			return nil, 0
+		// Course World reads index 0 (keys 0..37) at login to gate Endless
+		// difficulties, Multiplayer Versus/Co-op/Friends, RTT thresholds, and
+		// Super Worlds (verified against v3.0.3 exefs/main).
+		e.IntegerSettings = protocols.SMM2IntegerSettings
+		if os.Getenv("SMM2_INTEGER_SETTINGS") != "" {
+			e.IntegerSettings = envIntegerSettings("SMM2_INTEGER_SETTINGS")
 		}
+		// Verified against v3.0.3 exefs/main:
+		// - Play with Friends (State::cFriendFindMatchReady -> cFindParticipantMatchReady)
+		//   discovers friends' GameMode=3 rooms via 0x6D/0x33 FindMatchmakeSessionByParticipant.
+		//   SMM2 never calls 0x6D/0x33 at boot.
+		// - AutoMatchmake uses GameMode/Attribs[0] = 1 (Versus) and 11 (Co-op);
+		//   MatchModeAttribute keeps those queues isolated and HoldForOpening lets
+		//   simultaneous searchers converge while the first host opens participation.
+		e.FindByParticipant = true
+		e.MatchModeAttribute = true
+		e.HoldForOpening = 4 * time.Second
 		// Not console-measured for this title: applied from the pattern that held
 		// on every Switch NEX title actually tested on 2026-09-25 (Risk of Rain,
 		// Risk of Rain Returns, Streets of Rage 4). Nothing here was ever measured

@@ -66,17 +66,33 @@ Course World formats the nine characters received in `CourseInfo` itself. On the
 
 Large secure responses for this title use ordered PRUDPLite DATA fragments of up to 1024 bytes. Each fragment has its own sequence number. The final fragment has ID zero. This also applies to the signed thumbnail URLs in course search results.
 
-### Endless Challenge
+### Utility integer settings (`0x6E/0x07`, index `0`) & Endless Challenge
 
-The title reads Utility integer settings at login. Index 0, key 0 set to 1 enables course selection. Returning an empty table causes New Game to report that the service is inactive. Active runs and per-difficulty high scores persist in PostgreSQL (`smm2.endless_runs` and `smm2.endless_highscores`). Players can suspend and resume runs across restarts (`SuspendEndlessMode` 113, `GetEndlessModeStatus` 108, `GetEndlessModePlayInfo` 115), see their global rank (`GetEndlessModeRank` 116), and appear on the Endless Challenge leaderboards (`SearchUsersEndlessMode` 51). Courses already played in the active run are excluded while unplayed courses remain in that difficulty band. The regular single-course report records the play independently, so the Endless clear message never increments course totals a second time.
+At login, SMM2 v3.0.3 calls `Utility::GetIntegerSettings(0)` and copies keys `0..37` into its runtime feature/tuning table (`protocols.SMM2IntegerSettings`, overridable via `SMM2_INTEGER_SETTINGS`). Returning only key `0` leaves Normal/Expert/Super Expert Endless, Multiplayer Versus/Co-op/Friends, and Super Worlds disabled ("This feature is not available yet"), sets the pre-match `State::cCheckRTT` cap (key `35`) to `0` ms, and sets `SearchWorldMapPickUp`'s requested count (key `36`) to `0`.
 
-## Inferred, not console-measured
+| Key(s) | Value | Meaning (verified in v3.0.3 `exefs/main`) |
+| --- | --- | --- |
+| `0..3` | `1, 1, 1, 1` | Enable Endless Challenge per difficulty (Easy, Normal, Expert, Super Expert; `> 0`) |
+| `4`, `5`, `6` | `1, 1, 1` | Enable Multiplayer Versus (`4`), Local/Friends check (`5`), Multiplayer Co-op (`6`) |
+| `9` | `60` | Matchmaking waiting-room countdown (seconds) |
+| `10`, `11`, `12` | `300`, `3`, `5000` | In-match RTT lag-spike threshold (ms), max consecutive lag windows, RTT check window (ms) |
+| `13..14`, `15..16` | `3, 1` / `3, 1` | Internet sync parameters for Versus/Friends and Co-op (matching local defaults) |
+| `17..20` | `250, 180, 120, 60` | Connection quality bar RTT thresholds in ms (1..4 bars) |
+| `22` | `10` | In-game multiplayer timer (seconds) |
+| `33`, `34` | `60`, `50` | Course/user cache TTL (seconds), random course weight percentage (`0..100`) |
+| `35` | `1000` | Pre-match `State::cCheckRTT` max allowed RTT (ms; `rtt >= key[35]` rejects) |
+| `36`, `37` | `20`, `1` | `SearchWorldMapPickUp` requested count (`36`); Super Worlds enabled (`37`, client checks `== 1`) |
 
-* `PreparePostCourseParam` is mostly "Unknown" in the wiki. The name and description are
-  taken from its first two strings, style and theme from the two bytes after the bool, clear
-  condition and magnitude from the later integers, following the order of `CourseInfo`.
-  The whole parameter is stored in `smm2.courses.raw`, so the first capture can correct the
-  mapping and existing rows can be re-read.
+Active Endless runs and per-difficulty high scores persist in PostgreSQL (`smm2.endless_runs` and `smm2.endless_highscores`). Players can suspend and resume runs across restarts (`SuspendEndlessMode` 113, `GetEndlessModeStatus` 108, `GetEndlessModePlayInfo` 115), see their global rank (`GetEndlessModeRank` 116), and appear on the Endless Challenge leaderboards (`SearchUsersEndlessMode` 51). Courses already played in the active run are excluded while unplayed courses remain in that difficulty band. The regular single-course report records the play independently, so the Endless clear message never increments course totals a second time.
+
+### Matchmaking (`0x6D`) — Play with Friends, Versus, and Co-op
+
+* **Play with Friends** (`GameMode=3`): `State::cFriendFindMatchReady` discovers friends' rooms via `0x6D/0x33` (`FindMatchmakeSessionByParticipant`) and filters on `GameMode == 3`, `OpenParticipation != 0`, and `HostPID == OwnerPID == friendPID`. `super-mario-maker-2` enables `FindByParticipant = true` (SMM2 does not call `0x6D/0x33` at boot).
+* **Versus (`GameMode=1`, `Attribs[0]=1`) & Co-op (`GameMode=11`, `Attribs[0]=11`)**: `MatchModeAttribute = true` keeps Versus, Co-op, and Play with Friends rooms strictly isolated in `AutoMatchmake`, and `HoldForOpening = 4s` lets simultaneous searchers converge while the first host opens participation.
+
+## Binary-verified & inferred wire details
+
+* `PreparePostCourseParam` (`0x42`, verified in v3.0.3 `PreparePostCourseParam::Add` @ `0x5f2950`): after `name`, `description`, `clear_check_tries` (`+0x60`), `bool`, `style`, and `theme`, the four `u32` fields are hardcoded constant `5` (`+0x68`), `unk_game_version` (`+0x6c`), `game_version` (`+0x70`), and `clear_check_time` in milliseconds (`+0x74`, `0xFFFFFFFF` when unset). `smm2store.Open` backfills existing `smm2.courses` rows with `upload_time_ms IN (0, 5)` from the stored raw parameter (`smm2.courses.raw`).
 * The first u32 of `PreparePostRelationObjectParam` is taken as the relation type and the
   second as its size.
 * The trailing bool of the search answers is `true`, as the earlier empty answers sent.

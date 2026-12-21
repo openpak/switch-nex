@@ -116,10 +116,10 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 			w.Bool(false)
 			w.U8(style)
 			w.U8(theme)
-			w.U32(12345) // upload_time_ms
-			w.U32(0)
-			w.U32(0)
-			w.U32(0)
+			w.U32(5)     // hardcoded constant 5 (+0x68)
+			w.U32(0)     // unk_game_version (+0x6c)
+			w.U32(3)     // game_version (+0x70)
+			w.U32(12345) // clear_check_time / upload_time_ms (+0x74)
 			w.QBuffer([]byte{9, 8})
 			w.U8(1)
 			w.U32(0)
@@ -476,6 +476,28 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &cResp)
 	if len(cResp.Courses) != 2 || len(cResp.Courses[0].Tags) == 0 {
 		t.Fatalf("/v1/courses tags missing: %+v", cResp.Courses)
+	}
+	if cResp.Courses[0].UploadTimeMS != 12345 {
+		t.Fatalf("/v1/courses upload_time_ms=%d, want 12345", cResp.Courses[0].UploadTimeMS)
+	}
+
+	// Verify startup backfill recovers real clear_check_time from stored raw payload
+	// for courses previously saved with upload_time_ms=0 or 5.
+	if _, err := s.pool.Exec(ctx, `UPDATE smm2.courses SET upload_time_ms=5 WHERE data_id=$1`, int64(c1)); err != nil {
+		t.Fatalf("simulate legacy upload_time_ms=5: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE smm2.courses SET upload_time_ms=0 WHERE data_id=$1`, int64(c2)); err != nil {
+		t.Fatalf("simulate legacy upload_time_ms=0: %v", err)
+	}
+	if err := s.backfillUploadTimes(ctx); err != nil {
+		t.Fatalf("backfillUploadTimes: %v", err)
+	}
+	gotBackfill, err := s.GetCourses(ctx, []uint64{c1, c2})
+	if err != nil {
+		t.Fatalf("GetCourses after backfill: %v", err)
+	}
+	if gotBackfill[c1].UploadTimeMS != 12345 || gotBackfill[c2].UploadTimeMS != 12345 {
+		t.Fatalf("backfilled upload_time_ms: c1=%d c2=%d, want 12345", gotBackfill[c1].UploadTimeMS, gotBackfill[c2].UploadTimeMS)
 	}
 
 	reqW := httptest.NewRequest("GET", "/v1/worlds", nil)
