@@ -191,6 +191,9 @@ func TestUtilitySettingsCoversTetris99(t *testing.T) {
 			t.Fatalf("missing required Tetris 99 key %d", k)
 		}
 	}
+	if got[9] != 1 || got[61] != 1 {
+		t.Fatalf("final Tetris 99 min_players must reach 1 so solo lobbies start at countdown 0: got key[9]=%d key[61]=%d", got[9], got[61])
+	}
 }
 
 // TestRefereeRoundLifecycle exercises the non-Eagle referee: start refuses

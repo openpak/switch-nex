@@ -218,6 +218,14 @@ func PacMan99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 // 40..42, 50, 70..79) and shows 2-ARZNA-0008 if any key is missing. Private
 // password lobbies also read keys 60 and 61 (0xa1eac0).
 //
+// In the lobby state machine (0x1c610 / 0x1b6ec / 0x1b9b0), the countdown runs
+// from the largest seconds key with a non-zero player threshold down to 0 and
+// clamps at 0; the gathering host never resets the timer and only starts the
+// match once current_players >= min_players. Ending the schedule at min_players
+// = 1 (key 9 = 1 public, key 61 = 1 private) lets a lone player launch a
+// 99-player match filled with CPU opponents when the countdown hits 0 instead
+// of stalling at 0 indefinitely.
+//
 //	0..9    public lobby fill schedule (seconds, min_players) pairs
 //	20..22  garbage delay seconds per phase (built-in offline defaults: 5, 3, 1)
 //	30..31  phase-transition elapsed seconds (built-in offline defaults: 60, 180)
@@ -231,16 +239,16 @@ func Tetris99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 		return map[uint16]uint32{}, 0
 	}
 	return map[uint16]uint32{
-		0: 20, 1: 99,
-		2: 40, 3: 50,
-		4: 60, 5: 20,
-		6: 80, 7: 8,
-		8: 100, 9: 2,
+		0: 15, 1: 99,
+		2: 30, 3: 50,
+		4: 45, 5: 10,
+		6: 60, 7: 2,
+		8: 75, 9: 1,
 		20: 5, 21: 3, 22: 1,
 		30: 60, 31: 180, 32: 6,
 		40: 0, 41: 50, 42: 50,
 		50: 0,
-		60: 60, 61: 2,
+		60: 60, 61: 1,
 		70: 0, 71: 1, 72: 3, 73: 5, 74: 7,
 		75: 9, 76: 9, 77: 9, 78: 9, 79: 9,
 	}, 0

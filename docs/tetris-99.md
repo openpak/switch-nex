@@ -19,6 +19,11 @@ Tetris 99 (`010040600C5CE000`, update 2.6.0) is registered in `cmd/switch-nexd` 
   `Tetris99` profile can log the client's login fields (`TETRIS99_EAGLE_URL`,
   `TETRIS99_EAGLE_LISTEN`); readiness and routing still use the 2.x framing until the wire
   is measured. Overrides: `TETRIS99_SOURCE_KEY_BYTES`, `TETRIS99_INTEGER_SETTINGS`.
+- **Lobby fill schedule (`protocols.Tetris99IntegerSettings`)**: `GetIntegerSettings(0)` steps
+  the public lobby threshold down to `2` at 60 s and `1` at 75 s (`key[9] = 1`), and private
+  lobbies to `1` at 60 s (`key[61] = 1`), so a lone player launches a CPU-filled match when the
+  countdown reaches 0 instead of stalling at 0 (the v2.6.0 gathering host never resets the
+  countdown at 0).
 
 ## Maximus Cups & Referee Tracking
 

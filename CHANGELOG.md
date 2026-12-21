@@ -10,6 +10,9 @@
 
 ## Unreleased
 
+- **Tetris 99 solo lobby start at countdown 0 (`protocols/utility.go`, `openpak/prds#698`):**
+  - Lowered the final minimum-player thresholds in `protocols.Tetris99IntegerSettings` (`key[9] = 1` at 75 s for public lobbies, stepping down `99 -> 50 -> 10 -> 2 -> 1`, and `key[61] = 1` at 60 s for private lobbies). In Tetris 99 v2.6.0 (`0x1b6ec`, `0x1b9b0`, `0x1c610`), the gathering host never resets the countdown at 0 and only starts once `current_players >= min_players`, so `min_players = 2` left lone players permanently stuck at `0`.
+
 - **Super Mario Maker 2 `SyncUserProfile` comment/tag lock fix (`protocols/smm2.go`, `internal/smm2store/pg.go`, `internal/smm2store/full_schema.go`, `openpak/prds#697`):**
   - Return the maker's actual `comments_enabled` and `tags_enabled` booleans (plus the v1 trailing bool when the client sends a v1 struct) in `SyncUserProfileResult` (`0x31`) instead of hardcoded `false, false`, which SMM2 v3.0.3 writes directly into local save bits 5 and 6 (locking comments and tags on every sync).
   - Parse `SyncUserProfileParam`'s `u32 sync_flags` change bitmask (`+0xe8`, verified in v3.0.3 `exefs/main`) and only update `comments_enabled` / `tags_enabled` when bits `0x20` / `0x40` are set, so login syncs from already-corrupted local saves preserve server defaults and self-heal.
