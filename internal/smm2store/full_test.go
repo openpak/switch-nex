@@ -500,6 +500,36 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("backfilled upload_time_ms: c1=%d c2=%d, want 12345", gotBackfill[c1].UploadTimeMS, gotBackfill[c2].UploadTimeMS)
 	}
 
+	// Verify one-time comment/tag preference repair migration restores corrupted
+	// accounts once and never overrides intentional toggles afterward.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM smm2.schema_migrations WHERE id='20261221_reset_sync_user_profile_prefs'`); err != nil {
+		t.Fatalf("clear migration marker: %v", err)
+	}
+	if err := s.UpdateUserPrefs(ctx, makerA, false, false); err != nil {
+		t.Fatalf("simulate corrupted prefs: %v", err)
+	}
+	if err := s.repairCorruptedCommentPrefs(ctx); err != nil {
+		t.Fatalf("repairCorruptedCommentPrefs #1: %v", err)
+	}
+	uRepaired, ok, err := s.GetUser(ctx, makerA)
+	if err != nil || !ok || uRepaired.CommentsEnabled == nil || !*uRepaired.CommentsEnabled || uRepaired.TagsEnabled == nil || !*uRepaired.TagsEnabled {
+		t.Fatalf("after first repair: ok=%v err=%v u=%+v, want comments=true tags=true", ok, err, uRepaired)
+	}
+	if err := s.UpdateUserPrefs(ctx, makerA, false, true); err != nil {
+		t.Fatalf("intentional comments lock after repair: %v", err)
+	}
+	if err := s.repairCorruptedCommentPrefs(ctx); err != nil {
+		t.Fatalf("repairCorruptedCommentPrefs #2: %v", err)
+	}
+	uLocked, ok, err := s.GetUser(ctx, makerA)
+	if err != nil || !ok || uLocked.CommentsEnabled == nil || *uLocked.CommentsEnabled {
+		t.Fatalf("second repair clobbered intentional comments lock: ok=%v err=%v u=%+v", ok, err, uLocked)
+	}
+	// Restore makerA back to enabled so any subsequent checks stay clean.
+	if err := s.UpdateUserPrefs(ctx, makerA, true, true); err != nil {
+		t.Fatalf("restore makerA prefs: %v", err)
+	}
+
 	reqW := httptest.NewRequest("GET", "/v1/worlds", nil)
 	reqW.Header.Set("X-Internal-Key", "secret")
 	recW := httptest.NewRecorder()

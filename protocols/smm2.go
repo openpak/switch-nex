@@ -31,6 +31,20 @@ const resultSuccess uint32 = 0x00010001
 // code with its error bit. (The RMC error path adds the bit itself.)
 const resultNotFoundInList = rmc.ResultDataStoreNotFound | rmc.ErrorCodeBit
 
+// SyncUserProfileParam (+0xe8) change bitmask verified in SMM2 v3.0.3 exefs/main
+// (0x14cf3ac..0x14cf3f0, 0x152ba5c..0x152baa0, 0x15361cc, 0x1536d8c).
+const (
+	smm2SyncFlagUsername uint32 = 1 << 0 // 0x001
+	smm2SyncFlagClothes  uint32 = 1 << 1 // 0x002
+	smm2SyncFlagMii      uint32 = 1 << 2 // 0x004
+	smm2SyncFlagRegion   uint32 = 1 << 3 // 0x008
+	smm2SyncFlagCountry  uint32 = 1 << 4 // 0x010
+	smm2SyncFlagComments uint32 = 1 << 5 // 0x020
+	smm2SyncFlagTags     uint32 = 1 << 6 // 0x040
+	smm2SyncFlagDevice   uint32 = 1 << 7 // 0x080
+	smm2SyncFlagV1Bool   uint32 = 1 << 8 // 0x100
+)
+
 // smm2User is one registered maker.
 type smm2User struct {
 	Name            string
@@ -235,7 +249,7 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 		return success(msg, w.Bytes()), true
 
 	case 0x31: // SyncUserProfile(SyncUserProfileParam) -> SyncUserProfileResult
-		u, err := readSMM2Profile(r, true)
+		sp, err := readSMM2SyncProfile(r)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
@@ -243,15 +257,34 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 		if !ok {
 			return errorResp(msg, rmc.ResultDataStoreNotFound), true
 		}
+		u := sp.user
 		u.Device = old.Device
+		// Only overwrite comment/tag preferences when the client explicitly marks
+		// them changed in SyncUserProfileParam.sync_flags (+0xe8). On normal login
+		// syncs (bits 0x20/0x40 unset), preserve the server's values so SyncUserProfileResult
+		// acts as the source of truth and heals any stale local save flags.
+		commOn := old.commentsOn()
+		if sp.hasPrefs && sp.syncFlags&smm2SyncFlagComments != 0 {
+			commOn = sp.commentsOn
+		}
+		tagsOn := old.tagsOn()
+		if sp.hasPrefs && sp.syncFlags&smm2SyncFlagTags != 0 {
+			tagsOn = sp.tagsOn
+		}
+		u.CommentsEnabled = &commOn
+		u.TagsEnabled = &tagsOn
 		env.putSMM2User(c.PID, u)
-		if full, ok := env.SMM2.(SMM2FullBackend); ok && u.CommentsEnabled != nil && u.TagsEnabled != nil {
+		if full, ok := env.SMM2.(SMM2FullBackend); ok {
 			ctx, cancel := ctxDB()
 			defer cancel()
-			_ = full.UpdateUserPrefs(ctx, c.PID, *u.CommentsEnabled, *u.TagsEnabled)
+			_ = full.UpdateUserPrefs(ctx, c.PID, commOn, tagsOn)
+		}
+		resVer := uint8(0)
+		if sp.ver >= 1 {
+			resVer = 1
 		}
 		w := rmc.NewWriter()
-		w.StructOf(0, func(w *rmc.Writer) {
+		w.StructOf(resVer, func(w *rmc.Writer) {
 			w.U64(c.PID)
 			w.String(u.Name)
 			writeClothes(w, u.Clothes)
@@ -259,8 +292,11 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 			w.U8(u.Region)
 			w.String(u.Country)
 			w.U8(0)
-			w.Bool(false)
-			w.Bool(false)
+			w.Bool(commOn)
+			w.Bool(tagsOn)
+			if resVer >= 1 {
+				w.Bool(sp.v1Flag)
+			}
 		})
 		return success(msg, w.Bytes()), true
 
@@ -276,10 +312,69 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 	return nil, false
 }
 
-// readSMM2Profile reads RegisterUserParam, or with sync the longer
-// SyncUserProfileParam: both open with name, clothes, Mii, a region byte and
-// the country.
-func readSMM2Profile(r *rmc.Reader, sync bool) (*smm2User, error) {
+type smm2SyncProfile struct {
+	ver        uint8
+	user       *smm2User
+	hasPrefs   bool
+	commentsOn bool
+	tagsOn     bool
+	syncFlags  uint32
+	v1Flag     bool
+}
+
+// readSMM2SyncProfile reads v0 or v1 SyncUserProfileParam (verified in SMM2 v3.0.3 @ 0x5f61c0):
+// string name, UnknownStruct1 clothes, qBuffer mii, u8 region, string country,
+// bool comments_enabled, bool tags_enabled, string device_id, u32 sync_flags, [v1: bool flag].
+func readSMM2SyncProfile(r *rmc.Reader) (smm2SyncProfile, error) {
+	ver, p, err := r.Struct()
+	if err != nil {
+		return smm2SyncProfile{}, err
+	}
+	u := &smm2User{}
+	if u.Name, err = p.String(); err != nil {
+		return smm2SyncProfile{}, err
+	}
+	_, cl, err := p.Struct()
+	if err != nil {
+		return smm2SyncProfile{}, err
+	}
+	for i := range u.Clothes {
+		if u.Clothes[i], err = cl.U16(); err != nil {
+			return smm2SyncProfile{}, err
+		}
+	}
+	if u.Mii, err = p.QBuffer(); err != nil {
+		return smm2SyncProfile{}, err
+	}
+	if u.Region, err = p.U8(); err != nil {
+		return smm2SyncProfile{}, err
+	}
+	if u.Country, err = p.String(); err != nil {
+		return smm2SyncProfile{}, err
+	}
+	out := smm2SyncProfile{ver: ver, user: u}
+	if commOn, err := p.Bool(); err == nil {
+		if tagsOn, err := p.Bool(); err == nil {
+			out.hasPrefs = true
+			out.commentsOn = commOn
+			out.tagsOn = tagsOn
+			if _, err := p.String(); err == nil { // pseudo device id
+				if flags, err := p.U32(); err == nil {
+					out.syncFlags = flags
+					if ver >= 1 && p.Remaining() > 0 {
+						if f, err := p.Bool(); err == nil {
+							out.v1Flag = f
+						}
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// readSMM2Profile reads RegisterUserParam: name, clothes, Mii, region, country and device id.
+func readSMM2Profile(r *rmc.Reader, _ bool) (*smm2User, error) {
 	_, p, err := r.Struct()
 	if err != nil {
 		return nil, err
@@ -306,17 +401,8 @@ func readSMM2Profile(r *rmc.Reader, sync bool) (*smm2User, error) {
 	if u.Country, err = p.String(); err != nil {
 		return nil, err
 	}
-	if !sync {
-		if u.Device, err = p.String(); err != nil {
-			return nil, err
-		}
-	} else {
-		if commOn, err := p.Bool(); err == nil {
-			u.CommentsEnabled = &commOn
-			if tagsOn, err := p.Bool(); err == nil {
-				u.TagsEnabled = &tagsOn
-			}
-		}
+	if u.Device, err = p.String(); err != nil {
+		return nil, err
 	}
 	return u, nil
 }

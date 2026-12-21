@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 `SyncUserProfile` comment/tag lock fix (`protocols/smm2.go`, `internal/smm2store/pg.go`, `internal/smm2store/full_schema.go`, `openpak/prds#697`):**
+  - Return the maker's actual `comments_enabled` and `tags_enabled` booleans (plus the v1 trailing bool when the client sends a v1 struct) in `SyncUserProfileResult` (`0x31`) instead of hardcoded `false, false`, which SMM2 v3.0.3 writes directly into local save bits 5 and 6 (locking comments and tags on every sync).
+  - Parse `SyncUserProfileParam`'s `u32 sync_flags` change bitmask (`+0xe8`, verified in v3.0.3 `exefs/main`) and only update `comments_enabled` / `tags_enabled` when bits `0x20` / `0x40` are set, so login syncs from already-corrupted local saves preserve server defaults and self-heal.
+  - Add a one-time idempotent startup migration (`smm2.schema_migrations` id `20261221_reset_sync_user_profile_prefs`) restoring `comments_enabled=true, tags_enabled=true` for accounts affected during the regression window without overwriting future intentional toggles.
+
 - **Super Mario Maker 2 v3.0.3 clear-check time, Play with Friends room discovery, and full Utility integer settings (`protocols/smm2_courses.go`, `internal/smm2store/pg.go`, `protocols/utility.go`, `cmd/switch-nexd/main.go`, `openpak/prds#684`):**
   - Read `clear_check_time` (`upload_time_ms`) from the 4th `u32` (`+0x74`) of `PreparePostCourseParam` (treating `0xFFFFFFFF` as `0`) instead of the 1st `u32` (`+0x68`, which v3.0.3 hardcodes to `5`, causing `00:00.005` / `00:00.000` display), and backfill existing `smm2.courses` rows with `upload_time_ms IN (0, 5)` from stored `smm2.courses.raw` on startup.
   - Serve the binary-verified v3.0.3 `Utility::GetIntegerSettings(0)` table (`protocols.SMM2IntegerSettings`, overridable via `SMM2_INTEGER_SETTINGS`), enabling all four Endless Challenge difficulties (`0..3`), Multiplayer Versus/Friends/Co-op (`4..6`), RTT & sync tuning (`9..20`, `22`, `33..35`), and Super Worlds (`36..37`) instead of only key `0`.

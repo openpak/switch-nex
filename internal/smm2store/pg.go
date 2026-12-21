@@ -87,7 +87,34 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
+	if err := s.repairCorruptedCommentPrefs(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return s, nil
+}
+
+// repairCorruptedCommentPrefs is a one-time idempotent startup migration that
+// restores comments_enabled and tags_enabled to true for accounts that were
+// locked out while SyncUserProfileResult hardcoded false/false (openpak/prds#697).
+// Recorded in smm2.schema_migrations so intentional future toggles are preserved.
+func (s *Store) repairCorruptedCommentPrefs(ctx context.Context) error {
+	const migrationID = "20261221_reset_sync_user_profile_prefs"
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `INSERT INTO smm2.schema_migrations (id) VALUES ($1) ON CONFLICT DO NOTHING`, migrationID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		if _, err := tx.Exec(ctx, `UPDATE smm2.users SET comments_enabled=true, tags_enabled=true WHERE NOT comments_enabled OR NOT tags_enabled`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // backfillUploadTimes recovers real clear-check times from stored raw

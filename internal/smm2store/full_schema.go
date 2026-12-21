@@ -172,6 +172,11 @@ CREATE TABLE IF NOT EXISTS smm2.reports (
   detail text NOT NULL DEFAULT '',
   created timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS smm2.schema_migrations (
+  id text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
 `
 
 // smm2DifficultyForClearRate maps (clears, attempts) to SMM2 difficulty (0=Easy, 1=Normal, 2=Expert, 3=Super Expert).

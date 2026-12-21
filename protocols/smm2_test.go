@@ -110,6 +110,123 @@ func TestSMM2RegisterThenGetUsers(t *testing.T) {
 	if name, _ := res.String(); name != "Maker2" {
 		t.Fatalf("sync name %q", name)
 	}
+	_, _, err = res.Struct() // clothes
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = res.QBuffer(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = res.U8(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = res.String(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = res.U8(); err != nil {
+		t.Fatal(err)
+	}
+	commOn, err := res.Bool()
+	if err != nil || !commOn {
+		t.Fatalf("SyncUserProfileResult comments_enabled = (%v, %v), want (true, nil)", commOn, err)
+	}
+	tagsOn, err := res.Bool()
+	if err != nil || !tagsOn {
+		t.Fatalf("SyncUserProfileResult tags_enabled = (%v, %v), want (true, nil)", tagsOn, err)
+	}
+	if res.Remaining() != 0 {
+		t.Fatalf("SyncUserProfileResult has %d unread bytes", res.Remaining())
+	}
+}
+
+// TestSMM2SyncUserProfilePrefsAndChangeMask verifies SMM2 v3.0.3 SyncUserProfile (0x31):
+//   - login syncs without sync_flags bits 0x20/0x40 preserve server prefs and echo them
+//     in SyncUserProfileResult so stale local saves self-heal;
+//   - explicit toggles with sync_flags 0x20 (comments) and 0x40 (tags) update and echo back;
+//   - v1 SyncUserProfileParam requests receive a v1 SyncUserProfileResult with the trailing bool.
+func TestSMM2SyncUserProfilePrefsAndChangeMask(t *testing.T) {
+	env := smm2Env()
+	if _, _, errCode := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, 0x2F, registerUserBody("Maker")))); errCode != 0 {
+		t.Fatalf("RegisterUser: %#x", errCode)
+	}
+
+	callSync := func(ver uint8, commOn, tagsOn bool, flags uint32, v1Bool bool) (resVer uint8, gotComm, gotTags, gotV1 bool) {
+		t.Helper()
+		w := rmc.NewWriter()
+		w.StructOf(ver, func(w *rmc.Writer) {
+			w.String("Maker")
+			w.StructOf(0, func(w *rmc.Writer) { w.U16(0); w.U16(0); w.U16(0); w.U16(0) })
+			w.QBuffer(nil)
+			w.U8(1)
+			w.String("US")
+			w.Bool(commOn)
+			w.Bool(tagsOn)
+			w.String("00000000-0000-0000-0000-000000000000")
+			w.U32(flags)
+			if ver >= 1 {
+				w.Bool(v1Bool)
+			}
+		})
+		_, body, errCode := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, 0x31, w.Bytes())))
+		if errCode != 0 {
+			t.Fatalf("SyncUserProfile(ver=%d flags=%#x): %#x", ver, flags, errCode)
+		}
+		rv, res, err := rmc.NewReader(body).Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = res.U64()
+		_, _ = res.String()
+		_, _, _ = res.Struct()
+		_, _ = res.QBuffer()
+		_, _ = res.U8()
+		_, _ = res.String()
+		_, _ = res.U8()
+		c, err := res.Bool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tg, err := res.Bool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v1 bool
+		if rv >= 1 {
+			v1, err = res.Bool()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if res.Remaining() != 0 {
+			t.Fatalf("SyncUserProfileResult(v%d) has %d unread bytes", rv, res.Remaining())
+		}
+		return rv, c, tg, v1
+	}
+
+	// 1. Stale local save sends false/false on login sync (flags=0x88, bits 0x20/0x40 unset):
+	//    server must preserve true/true and return true/true in v1 SyncUserProfileResult.
+	rv, c, tg, v1 := callSync(1, false, false, smm2SyncFlagRegion|smm2SyncFlagDevice, true)
+	if rv != 1 || !c || !tg || !v1 {
+		t.Fatalf("login sync got (v%d, comm=%v, tags=%v, v1=%v), want (v1, true, true, true)", rv, c, tg, v1)
+	}
+
+	// 2. Explicit comments lock (flags=0x20) disables comments while keeping tags enabled.
+	rv, c, tg, _ = callSync(1, false, false, smm2SyncFlagComments, true)
+	if rv != 1 || c || !tg {
+		t.Fatalf("lock comments got (v%d, comm=%v, tags=%v), want (v1, false, true)", rv, c, tg)
+	}
+
+	// 3. Explicit tags lock (flags=0x40) disables tags while preserving locked comments.
+	rv, c, tg, _ = callSync(1, true, false, smm2SyncFlagTags, false)
+	if rv != 1 || c || tg {
+		t.Fatalf("lock tags got (v%d, comm=%v, tags=%v), want (v1, false, false)", rv, c, tg)
+	}
+
+	// 4. Explicit comments unlock (flags=0x20) re-enables comments cleanly.
+	rv, c, tg, _ = callSync(1, true, false, smm2SyncFlagComments, true)
+	if rv != 1 || !c || tg {
+		t.Fatalf("unlock comments got (v%d, comm=%v, tags=%v), want (v1, true, false)", rv, c, tg)
+	}
 }
 
 // readUserInfo walks UserInfo v3 field by field (kinnay's datastore_smm2
