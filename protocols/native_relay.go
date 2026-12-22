@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/openpak/switch-nex/prudplite"
 )
 
 // Native Switch Pia UDP relay wire constants (verified in Pia 5.2.5 and 5.38.0).
@@ -550,8 +552,25 @@ func (e *Env) CloseNativeRelay() error {
 	return r.Close()
 }
 
-func (e *Env) nativeRelayReady(gid uint32) bool {
-	return e.nativeRelay != nil && e.nativeRelay.HasSession(e, gid)
+// A registered room alone says nothing about client support. Require the
+// current sockets on both ends of each incompatible pair to have requested
+// the descriptor. Direct peers need no relay capability.
+func (e *Env) nativeRelayReady(g *gathering, c *prudplite.Connection) bool {
+	if !e.nativeRelay.HasSession(e, g.sess.GID) || !c.NativeRelayRequested.Load() {
+		return false
+	}
+	if current, ok := e.push.connection(c.PID); !ok || current != c {
+		return false
+	}
+	for pid := range g.participants {
+		if e.directCompatible(c.PID, pid) {
+			continue
+		}
+		if peer, ok := e.push.connection(pid); !ok || !peer.NativeRelayRequested.Load() {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Env) gatheringHosts(g *gathering) []string {

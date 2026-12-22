@@ -350,25 +350,25 @@ func TestRestrictiveNATRequiresEveryIncompatiblePair(t *testing.T) {
 	leaseFor(t, e, 202, "192.168.1.11:50001")
 	f.prebound = true
 	e.RefreshVerifiedRelays()
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("missing peer admitted")
 	}
 	e.nat.put(303, natOpen)
-	if !e.canSeat(g, 202) {
+	if !e.canSeat(g, conn(202)) {
 		t.Fatal("verified pair rejected")
 	}
 	e.RelayProbeOnly = true
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("inactive probe admitted")
 	}
 	e.RelayProbeOnly = false
 	f.fail = true
 	e.RefreshVerifiedRelays()
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("stale authorization")
 	}
 	e.nat.put(202, natOpen)
-	if !e.canSeat(g, 202) {
+	if !e.canSeat(g, conn(202)) {
 		t.Fatal("direct path lost")
 	}
 }

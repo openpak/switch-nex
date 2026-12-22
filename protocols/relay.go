@@ -8,6 +8,7 @@ import (
 
 	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/internal/connectivity"
+	"github.com/openpak/switch-nex/prudplite"
 	"github.com/openpak/switch-nex/rmc"
 )
 
@@ -334,11 +335,12 @@ func (e *Env) linkLive(l *pairRelay) bool {
 	}
 	return e.RelayProbeOnly || e.verifiedPair(a, b).ID == l.id
 }
-func (e *Env) canSeat(g *gathering, pid uint64) bool {
+func (e *Env) canSeat(g *gathering, c *prudplite.Connection) bool {
+	pid := c.PID
 	if e.Eagle || e.directCompatibleWith(g, pid) {
 		return true
 	}
-	if e.nativeRelayReady(g.sess.GID) {
+	if e.nativeRelayReady(g, c) {
 		return true
 	}
 	if e.UseRelay && !e.RelayProbeOnly && e.Connectivity != nil {

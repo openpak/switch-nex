@@ -440,6 +440,16 @@ It is **disabled by default** and mutually exclusive with Eagle, pair relays
   `0x...` or decimal) returned in `GetRelaySignatureKey`; defaults to the title's
   port base.
 
+A listener does not enable a client's relay implementation. For a pair that
+fails the direct NAT compatibility check, both current secure connections must
+have sent a parameterless `GetRelaySignatureKey` request while the native
+listener was active. Matchmaking checks every incompatible pair against the
+live room registration. Reconnecting requires a new request. Direct peers
+remain eligible without one, and automatic searches prefer direct rooms.
+A request establishes that the client asked for the descriptor. Verify
+forwarding independently with packet and byte counter deltas during play.
+The aggregate `native_requests` counter alone cannot confirm a working relay.
+
 Sessions are registered on room create using the room's 32-byte `SessionKey`
 and unregistered immediately when the gathering closes. Datagrams must carry an
 active `(game_server_id, session_key_id)` pair, pass constant-time MD5

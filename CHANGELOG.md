@@ -10,6 +10,11 @@
 
 ## Unreleased
 
+- Require a native relay descriptor request on both live secure sockets before
+  admitting a NAT-incompatible pair to a registered room. Apply this to searches,
+  explicit joins and participation. Preserve direct matching and invalidate
+  capability on reconnect (openpak/prds#237).
+
 - **Super Smash Bros. Ultimate Battle Arena isolation, stale secure-socket eviction, and explicit re-join fix (`cmd/switch-nexd/main.go`, `protocols/matchmaking.go`, `protocols/matchmaking_codes.go`, `protocols/smash_arena.go`, `prudplite/server.go`, `openpak/prds#720`):**
   - Isolate Quickplay (`0x6D/0x28`) from Battle Arenas (`0x6D/0x26` + `0x6D/0x37`): enable `MatchModeAttribute = true` and `FindByParticipant = true` on `super-smash-bros-ultimate`, reject non-auto-match and room-coded gatherings in `fitsRoom`, filter Quickplay rooms (`g.auto`) and apply NEX search criteria (`CodeWord`, `GameMode`, `MatchmakeSystemType`, `VacantOnly`, password exclusion, live host, password scrubbing) in `0x6D/0x34` (`smashBrowse`), and exclude Quickplay rooms from `0x6D/0x33` Friends' Battle Arena lookups. Previously, Quickplay searchers auto-joined active Battle Arenas (33+ times across 8 arenas in 7 hours of production logs), injecting Quickplay clients into Battle Arena Pia meshes and corrupting ring/ready states.
   - Supersede stale secure connections for the same PID on `CONNECT` in `prudplite.Endpoint.handleConnect` (evicting, running `OnDisconnect` once synchronously, and closing the old socket before marking the new connection connected), make `ConnectionByPID` prefer the newest `ID` deterministically, and guard `OnDisconnect` in `switch-nexd` against a newer live connection tearing down active gatherings. Fixes half-open zombie sockets stealing `3001`/`InitiateProbe` pushes and dropping newly joined Arenas on idle timeout.

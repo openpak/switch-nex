@@ -934,7 +934,7 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 				time.Since(g.created) >= env.HoldForOpening {
 				continue
 			}
-			if pending == nil && env.fitsRoom(g, c, sess, criteria) && env.canSeat(g, c.PID) {
+			if pending == nil && env.fitsRoom(g, c, sess, criteria) && env.canSeat(g, c) {
 				pending = g
 			}
 			continue
@@ -942,7 +942,7 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 		if !env.fitsRoom(g, c, sess, criteria) {
 			continue
 		}
-		if !env.canSeat(g, c.PID) {
+		if !env.canSeat(g, c) {
 			if mayProve && pending == nil && env.prepareHarbor(g, c.PID) {
 				return nil, candidate.GID
 			}
@@ -1308,7 +1308,7 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (version %s, theirs %s)", env.Name, gid, redact.Tag(c.PID), g.version, env.AppVersion(c.PID))
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
-		if !env.canSeat(g, c.PID) {
+		if !env.canSeat(g, c) {
 			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -1803,7 +1803,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 			if g, ok := env.Match.get(gid); ok {
 				if msg.MethodID == 0x0B {
 					if !g.participants[c.PID] {
-						if !env.canSeat(g, c.PID) {
+						if !env.canSeat(g, c) {
 							log.Printf("[%s] matchmake: participate gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
 							return errorResp(msg, rmc.ResultSessionVoid)
 						}
@@ -1987,7 +1987,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if !g.participants[c.PID] {
 			return errorResp(msg, rmc.ResultPermissionDenied)
 		}
-		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c) {
 			log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetSessionURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
 			leaveGathering(env, gid, g, c.PID)
 			return errorResp(msg, rmc.ResultSessionVoid)
@@ -2005,7 +2005,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if !ok || !g.participants[c.PID] {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
-		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c) {
 			log.Printf("[%s] matchmake: evicting pid=%s from gid=%d after host wait (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
 			leaveGathering(env, gid, g, c.PID)
 			return errorResp(msg, rmc.ResultSessionVoid)
@@ -2259,7 +2259,7 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 			if len(g.participants) == 0 || g.participants[c.PID] {
 				continue // never offer the caller the session it is already in
 			}
-			if !env.canSeat(g, c.PID) {
+			if !env.canSeat(g, c) {
 				continue
 			}
 			if seenGID[g.sess.GID] {
@@ -2451,7 +2451,7 @@ func getParticipantsURLs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	if !g.participants[c.PID] {
 		return errorResp(msg, rmc.ResultPermissionDenied)
 	}
-	if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c.PID) {
+	if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c) {
 		log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetParticipantsURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
 		leaveGathering(env, gid, g, c.PID)
 		return errorResp(msg, rmc.ResultSessionVoid)

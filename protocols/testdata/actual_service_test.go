@@ -147,7 +147,7 @@ func TestActualHarborAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.RefreshVerifiedRelays()
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("unverified pair admitted")
 	}
 	var procs [2]*exec.Cmd
@@ -168,7 +168,7 @@ func TestActualHarborAdmission(t *testing.T) {
 		}
 	}
 	e.RefreshVerifiedRelays()
-	if !e.canSeat(g, 202) {
+	if !e.canSeat(g, conn(202)) {
 		t.Fatal("verified pair rejected")
 	}
 	e.ensurePairRelays(gid, 202)
@@ -177,7 +177,7 @@ func TestActualHarborAdmission(t *testing.T) {
 	}
 	e.dropGatheringRelays(gid)
 	e.RefreshVerifiedRelays()
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("released pair still eligible")
 	}
 }
@@ -238,7 +238,7 @@ func testAutomatic(t *testing.T, e *Env, g *gathering, bin string, port int, ip 
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("admitted before proof")
 	}
 	done := make(chan struct{})
@@ -266,11 +266,11 @@ func testAutomatic(t *testing.T, e *Env, g *gathering, bin string, port int, ip 
 		t.Fatalf("automatic fallback failed: %v", e.NetworkSnapshot())
 	}
 	e.dropGatheringRelays(g.sess.GID)
-	if e.canSeat(g, 202) || len(e.harborPairs) != 0 {
+	if e.canSeat(g, conn(202)) || len(e.harborPairs) != 0 {
 		t.Fatal("stale snapshot after teardown")
 	}
 	e.RefreshVerifiedRelays()
-	if e.canSeat(g, 202) {
+	if e.canSeat(g, conn(202)) {
 		t.Fatal("release retained admission")
 	}
 }

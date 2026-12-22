@@ -47,6 +47,9 @@ func natTraversalHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 
 	case 0x06: // GetRelaySignatureKey -> relay descriptor
 		env.Network.RelayRequests.Add(1)
+		if c != nil && c.PID != 0 && len(msg.Body) == 0 && env.nativeRelay != nil && !env.nativeRelay.closed.Load() {
+			c.NativeRelayRequested.Store(true)
+		}
 		return success(msg, env.relaySignatureKey())
 
 	case 0x04, 0x07: // ReportNATTraversalResult(Ext): the client's own verdict

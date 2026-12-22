@@ -314,7 +314,42 @@ func TestNativeRelayMatchmakingAdmitsStrictModerateAndPrefersDirect(t *testing.T
 		t.Fatalf("relay did not register gid=%d", sess.GID)
 	}
 
-	// Moderate joiner can now explicitly join the strict host's room!
+	live := map[uint64]*prudplite.Connection{strictHost.PID: strictHost, modJoiner.PID: modJoiner}
+	env.push.lookup = func(pid uint64) (*prudplite.Connection, bool) { c, ok := live[pid]; return c, ok }
+	g, _ := env.Match.get(sess.GID)
+	rejected, err := rmc.Decode(joinSessionByGID(env, modJoiner, request(ProtoMatchmakeExt, 0x27, nil), sess.GID))
+	if err != nil || !rejected.IsError || g.participants[modJoiner.PID] || env.Network.RelayAdmitted.Load() != 0 {
+		t.Fatal("explicit join without a descriptor should leave the roster unchanged")
+	}
+	if env.canSeat(g, modJoiner) {
+		t.Fatal("listener and host request alone admitted an incompatible joiner")
+	}
+	Dispatch(env, modJoiner, request(ProtoNatTraversal, 6, []byte{1}))
+	if env.canSeat(g, modJoiner) {
+		t.Fatal("malformed request enabled fallback")
+	}
+	Dispatch(env, modJoiner, request(ProtoNatTraversal, 6, nil))
+	live[strictHost.PID] = conn(strictHost.PID)
+	if env.canSeat(g, modJoiner) {
+		t.Fatal("replacement host inherited relay capability")
+	}
+	live[strictHost.PID] = strictHost
+	live[modJoiner.PID] = conn(modJoiner.PID)
+	if env.canSeat(g, modJoiner) {
+		t.Fatal("superseded joiner admitted")
+	}
+	live[modJoiner.PID] = modJoiner
+	g.participants[4000] = true
+	env.nat.put(4000, natStrict)
+	if env.canSeat(g, modJoiner) {
+		t.Fatal("unreachable third participant admitted")
+	}
+	env.nat.put(4000, natOpen)
+	if !env.canSeat(g, modJoiner) {
+		t.Fatal("direct peer required a relay request")
+	}
+	delete(g.participants, 4000)
+	// Both incompatible endpoints have requested the descriptor.
 	joinResp := joinSessionByGID(env, modJoiner, &rmc.RMCMessage{Protocol: ProtoMatchmakeExt, MethodID: 0x27, CallID: 3}, sess.GID)
 	parsedJoin, err := rmc.Decode(joinResp)
 	if err != nil || parsedJoin.IsError {
@@ -328,7 +363,9 @@ func TestNativeRelayMatchmakingAdmitsStrictModerateAndPrefersDirect(t *testing.T
 	// create an older strict room and a newer open room, then verify moderate
 	// auto-match picks the open room.
 	strictRoom := &Session{MaxParticipants: 4, OpenParticipation: true}
-	_ = createSessionAs(env, &prudplite.Connection{PID: 2001, Host: "198.51.100.11"}, &rmc.RMCMessage{Protocol: ProtoMatchmakeExt, MethodID: 0x26, CallID: 4}, strictRoom, true)
+	live[2001] = &prudplite.Connection{PID: 2001, Host: "198.51.100.11"}
+	Dispatch(env, live[2001], request(ProtoNatTraversal, 6, nil))
+	_ = createSessionAs(env, live[2001], &rmc.RMCMessage{Protocol: ProtoMatchmakeExt, MethodID: 0x26, CallID: 4}, strictRoom, true)
 	env.nat.put(2001, natStrict)
 	time.Sleep(2 * time.Millisecond)
 	openRoom := &Session{MaxParticipants: 4, OpenParticipation: true}
@@ -336,6 +373,8 @@ func TestNativeRelayMatchmakingAdmitsStrictModerateAndPrefersDirect(t *testing.T
 
 	searcher := &prudplite.Connection{PID: 2002, Host: "198.51.100.12"}
 	env.nat.put(searcher.PID, natModerate)
+	live[searcher.PID] = searcher
+	Dispatch(env, searcher, request(ProtoNatTraversal, 6, nil))
 	autoRaw, wait := autoMatchmakeStep(env, searcher, &rmc.RMCMessage{Protocol: ProtoMatchmakeExt, MethodID: 0x25, CallID: 6}, &Session{MaxParticipants: 4}, nil, false, false, nil)
 	if wait != 0 {
 		t.Fatalf("unexpected wait=%d", wait)

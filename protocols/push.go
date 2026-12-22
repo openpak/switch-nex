@@ -39,34 +39,37 @@ const (
 // requests the server originates. Call ids start high so they cannot collide
 // with a client's own sequence.
 type pusher struct {
-	allowed  func(uint64) bool
-	mu       sync.Mutex
-	endpoint *prudplite.Endpoint
-	callID   atomic.Uint32
+	allowed func(uint64) bool
+	mu      sync.Mutex
+	lookup  func(uint64) (*prudplite.Connection, bool)
+	callID  atomic.Uint32
 }
 
 // bind attaches the secure endpoint once it exists.
 func (p *pusher) bind(e *prudplite.Endpoint) {
 	p.mu.Lock()
-	p.endpoint = e
+	p.lookup = nil
+	if e != nil {
+		p.lookup = e.ConnectionByPID
+	}
 	p.mu.Unlock()
 }
 
 func (p *pusher) bound() bool {
 	p.mu.Lock()
-	ok := p.endpoint != nil
+	ok := p.lookup != nil
 	p.mu.Unlock()
 	return ok
 }
 
 func (p *pusher) connection(pid uint64) (*prudplite.Connection, bool) {
 	p.mu.Lock()
-	e := p.endpoint
+	lookup := p.lookup
 	p.mu.Unlock()
-	if e == nil || (p.allowed != nil && !p.allowed(pid)) {
+	if lookup == nil || (p.allowed != nil && !p.allowed(pid)) {
 		return nil, false
 	}
-	return e.ConnectionByPID(pid)
+	return lookup(pid)
 }
 
 func (p *pusher) nextCallID() uint32 { return 0xFFFE0000 + p.callID.Add(1) }

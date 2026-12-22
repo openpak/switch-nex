@@ -207,6 +207,10 @@ func (e *Endpoint) forget(c *Connection) {
 
 // Connection is one client's PRUDPLite session.
 type Connection struct {
+	// NativeRelayRequested belongs to this secure socket only. A replacement
+	// connection for the same principal must request its own descriptor.
+	NativeRelayRequested atomic.Bool
+
 	Endpoint *Endpoint
 	Remote   *net.TCPAddr
 	Host     string // client IP — the recall key
