@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,10 @@ import (
 	"github.com/openpak/switch-nex/protocols"
 	"github.com/openpak/switch-nex/rmc"
 )
+
+type minecraftRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f minecraftRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestMinecraftPeerLease(t *testing.T) {
 	t.Setenv("MINECRAFT_SERVICE_STATION", "203.0.113.5:22960")
@@ -38,6 +43,7 @@ func TestMinecraftPeerLease(t *testing.T) {
 	}
 	const guestPID = uint64(0xabcd000012345678)
 	var blocked atomic.Bool
+	var lookupCount, failHost atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Internal-Key") != "identity" {
 			t.Error("wrong credentials")
@@ -48,6 +54,7 @@ func TestMinecraftPeerLease(t *testing.T) {
 		guest := player{PID: 8, BaasUserID: fmt.Sprintf("%016x", guestPID), AccountID: "guest", Blocks: []string{}}
 		enc := json.NewEncoder(w)
 		if r.URL.Path == "/internal/switch/player" && r.URL.Query().Get("account_id") == "guest" {
+			lookupCount.Add(1)
 			enc.Encode(guest)
 			return
 		}
@@ -58,6 +65,10 @@ func TestMinecraftPeerLease(t *testing.T) {
 		}
 		switch {
 		case query.PID == 7:
+			if status := failHost.Swap(0); status != 0 {
+				w.WriteHeader(int(status))
+				return
+			}
 			host.Friends = []player{guest}
 			enc.Encode(host)
 		case query.BaasUserID == guest.BaasUserID:
@@ -107,6 +118,42 @@ func TestMinecraftPeerLease(t *testing.T) {
 	q.Host = "host"
 	ask("PUT", "bridge", 200)
 	ask("PUT", "bridge", 200)
+	// A temporary failure must recheck both players without creating a
+	// second seat. Explicit denials are final even if a retry would pass.
+	for _, tc := range []struct {
+		failure, want int
+		attempts      int32
+		blocked       bool
+	}{
+		{502, 200, 2, false}, {503, 200, 2, false}, {504, 409, 2, true}, {403, 409, 1, false}, {404, 409, 1, false},
+	} {
+		blocked.Store(tc.blocked)
+		lookupCount.Store(0)
+		failHost.Store(int32(tc.failure))
+		ask("PUT", "bridge", tc.want)
+		if got := lookupCount.Load(); got != tc.attempts {
+			t.Fatalf("status %d: %d attempts", tc.failure, got)
+		}
+	}
+	blocked.Store(false)
+	for _, recoverOnRetry := range []bool{false, true} {
+		var attempts atomic.Int32
+		ids.client.Transport = minecraftRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet && (attempts.Add(1) == 1 || !recoverOnRetry) {
+				return nil, context.DeadlineExceeded
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})
+		if recoverOnRetry {
+			ask("PUT", "bridge", 200)
+		} else {
+			ask("PUT", "bridge", 409)
+		}
+		if attempts.Load() != 2 {
+			t.Fatal("expected exactly one retry")
+		}
+	}
+	ids.client.Transport = nil
 	h.call(ProtoUtility, 1, nil)
 	var joined, probed int
 	for _, p := range h.pushes {

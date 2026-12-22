@@ -182,3 +182,11 @@ Never log it. Repeat the same PUT every 15 seconds to renew. DELETE with
 `gathering` and `lease` releases the guest. The reservation also ends after
 45 seconds without renewal, on host departure or on native guest login.
 Admission triggers a NAT probe and does not establish gameplay by itself.
+
+For Minecraft peer admission and renewal, a timed-out identity lookup
+or an upstream HTTP 502, 503 or 504 triggers one repeat of the full
+identity and friendship check within a shared 15-second deadline. A
+denied or incomplete identity, a block or a missing reciprocal friendship
+ends the check. A retry never extends a lease without verifying both
+accounts. Run `go test ./cmd/switch-nexd -run TestMinecraftPeerLease` to
+exercise recovery and denial with a local identity service.

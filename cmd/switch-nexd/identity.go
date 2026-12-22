@@ -19,6 +19,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -177,11 +178,22 @@ func (i *identity) stillAllowed(nexPID uint64) error {
 }
 
 func (i *identity) post(query map[string]any) (*player, error) {
+	return i.postContext(context.Background(), query)
+}
+
+type identityHTTPError struct {
+	code   int
+	status string
+}
+
+func (e *identityHTTPError) Error() string { return "nx-baas identity: " + e.status }
+
+func (i *identity) postContext(ctx context.Context, query map[string]any) (*player, error) {
 	body, err := json.Marshal(query)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, i.url+"/internal/switch/identity", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.url+"/internal/switch/identity", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +215,7 @@ func (i *identity) post(query map[string]any) (*player, error) {
 	case http.StatusNotFound:
 		return nil, errNoAccount
 	default:
-		return nil, fmt.Errorf("nx-baas identity: %s", resp.Status)
+		return nil, &identityHTTPError{resp.StatusCode, resp.Status}
 	}
 
 	var p player
