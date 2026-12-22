@@ -413,14 +413,67 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("playerC vote on c2 after 0x6A Like + 0x6B Entire Boo = %+v, want Voted=true Liked=true", stMap[c2])
 	}
 
+	// GetBattleModeRating (0x75) after completed Versus matches must report penaltyApplied=false.
+	readBattleRating := func(pid uint64) (penalty bool, prevRate, curRate uint32) {
+		t.Helper()
+		out := mustCall(pid, 0x75, nil)
+		rr := rmc.NewReader(out)
+		pen, err := rr.Bool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, pStruct, err := rr.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pVal, _ := pStruct.U32()
+		_, cStruct, err := rr.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cVal, _ := cStruct.U32()
+		return pen, pVal, cVal
+	}
+	if pen, pRate, cRate := readBattleRating(playerB); pen || pRate != 50 || cRate != 50 {
+		t.Fatalf("0x75 after completed Versus = (pen=%v, %d->%d), want (false, 50->50)", pen, pRate, cRate)
+	}
+
 	// Co-op clear must NOT change Versus rating!
 	mustCall(playerB, 0x79, nil)
 	ecw := rmc.NewWriter()
 	ecw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1) })
 	mustCall(playerB, 0x7A, ecw.Bytes())
-	brAfter, _, _ := s.GetBattleRating(ctx, playerB)
-	if brAfter.Rating != 50 {
-		t.Fatalf("Co-op changed Versus rating to %d, want 50", brAfter.Rating)
+	if _, brAfter, pen, err := s.GetBattleRating(ctx, playerB); err != nil || pen || brAfter.Rating != 50 {
+		t.Fatalf("Co-op changed Versus rating: rating=%d pen=%v err=%v, want 50/false/nil", brAfter.Rating, pen, err)
+	}
+
+	// Unfinished Co-op session (0x79 without 0x7A) must NOT trigger a Versus disconnect penalty.
+	mustCall(playerB, 0x79, nil)
+	if pen, pRate, cRate := readBattleRating(playerB); pen || pRate != 50 || cRate != 50 {
+		t.Fatalf("0x75 with open Co-op session = (pen=%v, %d->%d), want (false, 50->50)", pen, pRate, cRate)
+	}
+
+	// Unfinished Versus session (0x76 without 0x77/0x78) penalizes once on 0x75 (50 -> 20) and clears the session.
+	sbw2 := rmc.NewWriter()
+	sbw2.StructOf(0, func(w *rmc.Writer) {
+		w.U64(c1)
+		w.U32(99)
+		w.List(2)
+		w.U64(playerB)
+		w.U64(playerC)
+	})
+	mustCall(playerB, 0x76, sbw2.Bytes())
+	if pen, pRate, cRate := readBattleRating(playerB); !pen || pRate != 50 || cRate != 20 {
+		t.Fatalf("0x75 with unfinished Versus session = (pen=%v, %d->%d), want (true, 50->20)", pen, pRate, cRate)
+	}
+	// Second 0x75 call after penalty must NOT re-trigger the disconnect popup.
+	if pen, pRate, cRate := readBattleRating(playerB); pen || pRate != 20 || cRate != 20 {
+		t.Fatalf("0x75 second call after penalty = (pen=%v, %d->%d), want (false, 20->20)", pen, pRate, cRate)
+	}
+	// Unfinished Versus session at rating 0 cleans up without reporting a rating decrease.
+	mustCall(makerA, 0x76, sbw2.Bytes())
+	if pen, pRate, cRate := readBattleRating(makerA); pen || pRate != 0 || cRate != 0 {
+		t.Fatalf("0x75 unfinished Versus at rating 0 = (pen=%v, %d->%d), want (false, 0->0)", pen, pRate, cRate)
 	}
 
 	// 10. Super Worlds (159-166) + Read API /v1/worlds!

@@ -23,23 +23,24 @@ func writeBattleRating(w *rmc.Writer, br SMM2BattleRating) {
 func smm2BattleMethods(ctx context.Context, env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Reader) ([]byte, bool) {
 	full, hasFull := env.SMM2.(SMM2FullBackend)
 	switch msg.MethodID {
-	case 0x75: // 117 GetBattleModeRating -> (bool, BattleModeRating, BattleModeRating)
+	case 0x75: // 117 GetBattleModeRating -> (bool penaltyApplied, BattleModeRating prev, BattleModeRating cur)
 		if r.Remaining() != 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		br := SMM2BattleRating{Rating: 0, Rank: 1}
-		has := false
+		prev := SMM2BattleRating{Rating: 0, Rank: 1}
+		cur := prev
+		penaltyApplied := false
 		if hasFull && c.PID != 0 {
 			var err error
-			br, has, err = full.GetBattleRating(ctx, c.PID)
+			prev, cur, penaltyApplied, err = full.GetBattleRating(ctx, c.PID)
 			if err != nil {
 				return errorResp(msg, rmc.ResultSystemError), true
 			}
 		}
 		w := rmc.NewWriter()
-		w.Bool(has)
-		writeBattleRating(w, br)
-		writeBattleRating(w, br)
+		w.Bool(penaltyApplied)
+		writeBattleRating(w, prev)
+		writeBattleRating(w, cur)
 		return success(msg, w.Bytes()), true
 
 	case 0x76: // 118 StartBattleMode(StartBattleModeParam{dataId, gid, list<pid>}) -> empty

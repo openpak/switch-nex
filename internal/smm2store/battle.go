@@ -9,19 +9,49 @@ import (
 )
 
 // GetBattleRating returns a player's Multiplayer Versus rating and rank.
-func (s *Store) GetBattleRating(ctx context.Context, pid uint64) (protocols.SMM2BattleRating, bool, error) {
+// In SMM2 v3.0.3 (0x14e75e4 -> 0x174853c..0x1748588), the first bool returned
+// by GetBattleModeRating (0x75) indicates that a disconnect penalty was applied
+// for an interrupted Versus match and triggers dialog 0x31 ("Your Versus rating
+// has decreased because the connection was interrupted while playing Multiplayer
+// Versus"). It must be false after normal completed matches and true only once
+// when a stale open Versus session (mode=0) is found and penalized here.
+func (s *Store) GetBattleRating(ctx context.Context, pid uint64) (prev, cur protocols.SMM2BattleRating, penaltyApplied bool, err error) {
+	def := protocols.SMM2BattleRating{Rating: 0, Rank: 1}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return prev, cur, false, err
+	}
+	defer tx.Rollback(ctx)
 	var rating int32
 	var rank int16
-	var plays int32
-	err := s.pool.QueryRow(ctx, `SELECT battle_rating, battle_rank, versus_plays FROM smm2.users WHERE pid=$1`, int64(pid)).
-		Scan(&rating, &rank, &plays)
+	err = tx.QueryRow(ctx, `SELECT battle_rating, battle_rank FROM smm2.users WHERE pid=$1 FOR UPDATE`, int64(pid)).
+		Scan(&rating, &rank)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return protocols.SMM2BattleRating{Rating: 0, Rank: 1}, false, nil
+		return def, def, false, nil
 	}
 	if err != nil {
-		return protocols.SMM2BattleRating{}, false, err
+		return prev, cur, false, err
 	}
-	return protocols.SMM2BattleRating{Rating: uint32(max(rating, 0)), Rank: uint8(max(rank, 1))}, plays > 0, nil
+	prev = protocols.SMM2BattleRating{Rating: uint32(max(rating, 0)), Rank: uint8(max(rank, 1))}
+	tag, err := tx.Exec(ctx, `DELETE FROM smm2.battle_sessions WHERE pid=$1 AND mode=0`, int64(pid))
+	if err != nil {
+		return prev, cur, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return prev, prev, false, nil
+	}
+	newRating := max(int32(0), rating-30)
+	newRank := int16(protocols.SMM2BattleRankForRating(uint32(newRating)))
+	if _, err := tx.Exec(ctx, `UPDATE smm2.users SET
+  battle_rating=$2, battle_rank=$3, versus_disconnects=versus_disconnects+1,
+  versus_win_streak=0, updated=now() WHERE pid=$1`, int64(pid), newRating, newRank); err != nil {
+		return prev, cur, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return prev, cur, false, err
+	}
+	cur = protocols.SMM2BattleRating{Rating: uint32(newRating), Rank: uint8(newRank)}
+	return prev, cur, newRating < rating, nil
 }
 
 // StartBattle records an active Multiplayer Versus (isCoop=false) or Co-op (isCoop=true) match.

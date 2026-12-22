@@ -300,7 +300,7 @@ type SMM2FullBackend interface {
 	GetEndlessRank(ctx context.Context, pid uint64, difficulty uint8) (uint32, error)
 
 	// Multiplayer Versus & Co-op
-	GetBattleRating(ctx context.Context, pid uint64) (SMM2BattleRating, bool, error)
+	GetBattleRating(ctx context.Context, pid uint64) (prev, cur SMM2BattleRating, penaltyApplied bool, err error)
 	StartBattle(ctx context.Context, pid, course uint64, gid uint32, isCoop bool) error
 	EndBattle(ctx context.Context, pid uint64, in SMM2BattleEndInput) (prev, cur SMM2BattleRating, won bool, err error)
 	ForceEndBattle(ctx context.Context, pid uint64) error

@@ -10,6 +10,9 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 false Versus disconnect popup fix (`protocols/smm2_battle.go`, `protocols/smm2_types.go`, `internal/smm2store/battle.go`, `openpak/prds#753`):**
+  - Return `(prev, cur, penaltyApplied)` from `GetBattleRating` (`GetBattleModeRating` `0x75`) with `penaltyApplied=false` after normal completed Versus matches. In SMM2 v3.0.3 (`0x14e75e4` → `0x174853c..0x1748588`), the leading bool signals that a disconnect penalty was applied and queues dialog `0x31` ("Your Versus rating has decreased because the connection was interrupted while playing Multiplayer Versus"). Returning `plays > 0` caused the popup after every match; `GetBattleRating` now applies a one-time `-30` penalty and returns `penaltyApplied = newRating < prevRating` only when a stale unfinished Versus session (`mode=0`) remains in `smm2.battle_sessions`, leaving Co-op sessions (`mode=1`) untouched.
+
 - **Super Mario Maker 2 drawing comments infinite-loading fix (`protocols/smm2_comments.go`, `protocols/smm2_courses.go`, `openpak/prds#750`):**
   - Set `CommentPictureReqGetInfoWithoutHeaders.filename` to `cm.ID` (without the `.png` suffix). In SMM2 v3.0.3 (`0x14b7530`, `0x14b84b0`, `0x151fc7c`, `0x15285d0`), the comment picture cache is keyed by `CommentInfo.id` while completed downloads look up the cache entry by `picture.filename`; the `.png` suffix prevented cache hits, leaving drawing comments loading indefinitely in a retry loop.
   - Return a short harmless header (`X-Rel: 1`, within the 7-char `FixedSafeString<8>` key buffer at `0x14c635c`) from `GetReqGetInfoHeadersInfo` (`0x86`). SMM2 v3.0.3 (`0x14e1a00`) returns early without storing `expiration` or `valid` when the headers list is empty, re-querying `0x86` on every download batch.
