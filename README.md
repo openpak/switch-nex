@@ -157,3 +157,14 @@ against friends who share game activity. Never log the responses or reuse
 a challenge. A match grants no joining rights and reveals no room code.
 
 The internal `X-Community-Scope=staff-inspect` scope returns every occupied room, including closed and private rooms, with gathering IDs, host and player accounts (PID fallback), room settings, codes and user passwords. Restrict this scope to authorized staff and never log its responses.
+
+### Minecraft Nintendo Switch Edition world inspection
+
+On the minecraft health listener (TCP 22312), authenticated
+`GET /internal/minecraft/gatherings` with `X-Internal-Key` set to
+`NX_INTERNAL_KEY` returns an array of occupied worlds with a verified host
+account. Each row has `gathering`, `host_account`, `players`, `max_participants`,
+`open`, `policy`, `restricted` (code or password), `title_version` and
+`application_buffer` (opaque hex). Closed worlds are included. Keep this
+listener private. Treat the buffer as untrusted console data. This snapshot
+does not authorize joins or advertise worlds to Wii U.

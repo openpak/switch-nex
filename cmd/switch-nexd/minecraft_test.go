@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/openpak/switch-nex/rmc"
@@ -57,5 +59,57 @@ func TestMinecraftResolvesAFriendsWorldBeforeJoining(t *testing.T) {
 	resp = joiner.call(ProtoMatchMaking, 0x15, u32le(0))
 	if !resp.IsError || resp.ErrorCode != rmc.ResultSessionVoid {
 		t.Fatal("a missing world must still answer SessionVoid")
+	}
+}
+
+func TestMinecraftWorldSnapshot(t *testing.T) {
+	a, b, svc := start(t, "minecraft")
+	host := secureSession(t, a, b, titleAccessKey(t, "minecraft"), "host")
+	ids := newIdentity("http://nx-baas.invalid", "test-key")
+	mux := svc.healthMux(&voiceIndex{ids: ids})
+	ask := func(key string, status int) []map[string]any {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/internal/minecraft/gatherings", nil)
+		r.Header.Set("X-Internal-Key", key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status %d", w.Code)
+		}
+		var rows []map[string]any
+		if status == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rows
+	}
+	ask("", 401)
+	ask("wrong", 401)
+	if host.call(ProtoMatchmakeExt, 6, sessionHolderWithAccess(8, 0, 0, "invite", "private")).IsError {
+		t.Fatal("create")
+	}
+	if len(ask("test-key", 200)) != 0 {
+		t.Fatal("unverified account")
+	}
+	ids.members.Store(host.pid, member{AccountID: "acct"})
+	rows := ask("test-key", 200)
+	if len(rows) != 1 {
+		t.Fatal(rows)
+	}
+	gid := uint32(rows[0]["gathering"].(float64))
+	update := rmc.NewWriter()
+	update.U32(gid)
+	update.Buffer([]byte{0xab, 0, 0xcd})
+	if host.call(ProtoMatchmakeExt, 11, update.Bytes()).IsError {
+		t.Fatal("update")
+	}
+	row := ask("test-key", 200)[0]
+	if len(row) != 9 || row["host_account"] != "acct" || row["application_buffer"] != "ab00cd" || row["restricted"] != true || row["players"] != float64(1) || row["max_participants"] != float64(8) {
+		t.Fatal(row)
+	}
+	svc.env.Disconnected(host.pid)
+	if len(ask("test-key", 200)) != 0 {
+		t.Fatal("stale world")
 	}
 }

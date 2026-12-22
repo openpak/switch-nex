@@ -1697,6 +1697,9 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 		s.registerSMB35EventRoutes(mux)
 	}
 	if voice != nil {
+		if s.env.Name == "minecraft" {
+			mux.HandleFunc("GET /internal/minecraft/gatherings", s.minecraftGatherings(voice.ids))
+		}
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)
 		mux.HandleFunc("GET /internal/community/lobbies", voice.lobbies)
 	}
