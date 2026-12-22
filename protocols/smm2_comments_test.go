@@ -316,7 +316,7 @@ func TestSMM2CommentsFlow(t *testing.T) {
 		t.Fatalf("SearchComments count=%d want 3", n)
 	}
 	cmPic, gotURL, dt, sz, fn := readCommentInfo(t, sr)
-	if cmPic.ID != picID || cmPic.Kind != SMM2CommentPicture || gotURL != "https://ds.test/get/"+SMM2CommentPictureKey(picID) || dt != 10 || sz != 4321 || fn != picID+".png" {
+	if cmPic.ID != picID || cmPic.Kind != SMM2CommentPicture || gotURL != "https://ds.test/get/"+SMM2CommentPictureKey(picID) || dt != 10 || sz != 4321 || fn != picID {
 		t.Fatalf("picture comment mismatch: %+v url=%q dt=%d sz=%d fn=%q", cmPic, gotURL, dt, sz, fn)
 	}
 	cmStamp, stampURL, _, stampSz, _ := readCommentInfo(t, sr)
@@ -370,6 +370,31 @@ func TestSMM2CommentsFlow(t *testing.T) {
 		t.Fatalf("course comment count after deletes = %d want 1", mem.courses[id].Comments)
 	}
 
-	// GetReqGetInfoHeadersInfo (0x86) supports relation data type 10 (comment pictures).
-	call(t, e, 88, 0x86, []byte{10})
+	// GetReqGetInfoHeadersInfo (0x86) supports relation data type 10 (comment pictures)
+	// and returns a non-empty short header (<=7 chars) so SMM2 caches the TTL.
+	hr := rmc.NewReader(call(t, e, 88, 0x86, []byte{10}))
+	_, hinfo, err := hr.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hn, err := hinfo.ListHeader()
+	if err != nil || hn != 1 {
+		t.Fatalf("0x86 headers len=%d err=%v want 1", hn, err)
+	}
+	_, kv, err := hinfo.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hk, err := kv.String()
+	if err != nil || hk == "" || len(hk) > 7 {
+		t.Fatalf("0x86 header key=%q err=%v (must be 1..7 chars)", hk, err)
+	}
+	hv, err := kv.String()
+	if err != nil || hv == "" {
+		t.Fatalf("0x86 header val=%q err=%v", hv, err)
+	}
+	exp, err := hinfo.U32()
+	if err != nil || exp != uint32(smm2URLTTL/time.Second) || hinfo.Remaining() != 0 {
+		t.Fatalf("0x86 expiration=%d rem=%d err=%v", exp, hinfo.Remaining(), err)
+	}
 }

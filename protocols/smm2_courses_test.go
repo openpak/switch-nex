@@ -647,14 +647,22 @@ func TestSMM2PlayRequests(t *testing.T) {
 	e, _, _ := courseEnv()
 	w := rmc.NewWriter()
 	w.StructOf(0, func(p *rmc.Writer) { p.U64(123); p.U32(7) })
+	hdrWant := func() string {
+		hw := rmc.NewWriter()
+		hw.StructOf(0, func(p *rmc.Writer) {
+			formList(p, [][2]string{{"X-Rel", "1"}})
+			p.U32(uint32(smm2URLTTL / time.Second))
+		})
+		return fmt.Sprintf("%x", hw.Bytes())
+	}()
 	for _, test := range []struct {
 		method uint32
 		req    []byte
 		want   string
 	}{
 		{61, w.Bytes(), "001a0000007b00000000000000000200000000000000000200000000000000"},
-		{134, []byte{2}, "000800000000000000100e0000"},
-		{134, []byte{3}, "000800000000000000100e0000"},
+		{134, []byte{2}, hdrWant},
+		{134, []byte{3}, hdrWant},
 
 		{103, make([]byte, 8), "00000000"},
 		{104, append([]byte{0, 11, 0, 0, 0}, make([]byte, 11)...), ""},

@@ -444,10 +444,14 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		if r.Remaining() != 1 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		// Presigned URLs carry authorization for every relation type.
+		// Presigned URLs carry authorization for every relation type, but SMM2 v3.0.3
+		// (0x14e1a00) returns early without storing expiration/valid when the headers
+		// list is empty, causing a fresh 0x86 call on every download batch and a blank
+		// HTTP header. Return a short harmless header (key buffer is FixedSafeString<8>
+		// at 0x14c635c, max 7 chars).
 		w := rmc.NewWriter()
 		w.StructOf(0, func(p *rmc.Writer) {
-			p.EmptyList()
+			formList(p, [][2]string{{"X-Rel", "1"}})
 			p.U32(uint32(smm2URLTTL / time.Second))
 		})
 		return success(msg, w.Bytes()), true

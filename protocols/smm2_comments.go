@@ -186,7 +186,11 @@ func writeSMM2CommentInfo(w *rmc.Writer, env *Env, cm SMM2Comment) {
 			var size uint32
 			if cm.Kind == SMM2CommentPicture && env.SMM2Blobs != nil {
 				url = env.SMM2Blobs.GetURL(SMM2CommentPictureKey(cm.ID), smm2URLTTL)
-				filename = cm.ID + ".png"
+				// SMM2 v3.0.3 (0x14b7530, 0x14b84b0, 0x151fc7c, 0x15285d0) indexes its
+				// comment picture cache by CommentInfo.id and looks up the completed
+				// download by CommentPictureReqGetInfoWithoutHeaders.filename; any suffix
+				// (such as ".png") misses the cache and loops downloads indefinitely.
+				filename = cm.ID
 				size = cm.PictureSize
 			}
 			w.String(url)

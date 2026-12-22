@@ -10,6 +10,10 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 drawing comments infinite-loading fix (`protocols/smm2_comments.go`, `protocols/smm2_courses.go`, `openpak/prds#750`):**
+  - Set `CommentPictureReqGetInfoWithoutHeaders.filename` to `cm.ID` (without the `.png` suffix). In SMM2 v3.0.3 (`0x14b7530`, `0x14b84b0`, `0x151fc7c`, `0x15285d0`), the comment picture cache is keyed by `CommentInfo.id` while completed downloads look up the cache entry by `picture.filename`; the `.png` suffix prevented cache hits, leaving drawing comments loading indefinitely in a retry loop.
+  - Return a short harmless header (`X-Rel: 1`, within the 7-char `FixedSafeString<8>` key buffer at `0x14c635c`) from `GetReqGetInfoHeadersInfo` (`0x86`). SMM2 v3.0.3 (`0x14e1a00`) returns early without storing `expiration` or `valid` when the headers list is empty, re-querying `0x86` on every download batch.
+
 - Require a native relay descriptor request on both live secure sockets before
   admitting a NAT-incompatible pair to a registered room. Apply this to searches,
   explicit joins and participation. Preserve direct matching and invalidate
