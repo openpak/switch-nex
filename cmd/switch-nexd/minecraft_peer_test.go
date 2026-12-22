@@ -1,0 +1,154 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/openpak/switch-nex/protocols"
+	"github.com/openpak/switch-nex/rmc"
+)
+
+func TestMinecraftPeerLease(t *testing.T) {
+	t.Setenv("MINECRAFT_SERVICE_STATION", "203.0.113.5:22960")
+	t.Setenv("MINECRAFT_INTERNAL_KEY", "bridge")
+	a, b, svc := start(t, "minecraft")
+	h := secureSession(t, a, b, titleAccessKey(t, "minecraft"), "host")
+	household{lan: "192.168.3.2", mapped: 50912}.register(t, h)
+	svc.env.SetAppVersion(h.pid, "00110000")
+	// Gathering header, id, owner, host and two u16 sizes precede the policy.
+	holder := sessionHolderBytes(8, 0, 0)
+	holder[len("MatchmakeSession")+3+8+5+4+8+8+4] = 95
+	if h.call(ProtoMatchmakeExt, 6, holder).IsError {
+		t.Fatal("create")
+	}
+	gid := svc.env.MinecraftWorlds()[0].Gathering
+	update := rmc.NewWriter()
+	update.U32(gid)
+	buf := make([]byte, 356)
+	buf[0], buf[1], buf[336], buf[346], buf[347] = 128, 7, 0x89, 1, 1
+	update.Buffer(buf)
+	if h.call(ProtoMatchmakeExt, 11, update.Bytes()).IsError {
+		t.Fatal("update")
+	}
+	const guestPID = uint64(0xabcd000012345678)
+	var blocked atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Internal-Key") != "identity" {
+			t.Error("wrong credentials")
+			w.WriteHeader(401)
+			return
+		}
+		host := player{PID: 7, BaasUserID: fmt.Sprintf("%016x", h.pid), AccountID: "host", Blocks: []string{}}
+		guest := player{PID: 8, BaasUserID: fmt.Sprintf("%016x", guestPID), AccountID: "guest", Blocks: []string{}}
+		enc := json.NewEncoder(w)
+		if r.URL.Path == "/internal/switch/player" && r.URL.Query().Get("account_id") == "guest" {
+			enc.Encode(guest)
+			return
+		}
+		var query player
+		if json.NewDecoder(r.Body).Decode(&query) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		switch {
+		case query.PID == 7:
+			host.Friends = []player{guest}
+			enc.Encode(host)
+		case query.BaasUserID == guest.BaasUserID:
+			guest.Friends = []player{host}
+			if blocked.Load() {
+				guest.Blocks = []string{host.BaasUserID}
+			}
+			enc.Encode(guest)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer api.Close()
+	ids := newIdentity(api.URL, "identity")
+	ids.accounts.Store(h.pid, uint64(7))
+	ids.members.Store(h.pid, member{AccountID: "host"})
+	mux := svc.healthMux(&voiceIndex{ids: ids})
+	q := minecraftPeerRequest{Gathering: gid, Host: "host", Guest: "guest", Lease: strings.Repeat("ab", 16), CID: 88, Port: 3658}
+	ask := func(method, key string, status int) {
+		t.Helper()
+		data, _ := json.Marshal(q)
+		r := httptest.NewRequest(method, "/internal/minecraft/peer", bytes.NewReader(data))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status %d want %d", w.Code, status)
+		}
+		if status == 200 {
+			var leg protocols.MinecraftConnection
+			if json.Unmarshal(w.Body.Bytes(), &leg) != nil || leg.Host != h.pid || leg.Guest != guestPID || len(leg.SessionKey) != 32 {
+				t.Fatal("bad admission")
+			}
+		} else if strings.Contains(w.Body.String(), "session_key") {
+			t.Fatal("unexpected session material")
+		}
+	}
+	ask("PUT", "identity", 401)
+	q.Port = 1234
+	ask("PUT", "bridge", 400)
+	q.Port = 3658
+	blocked.Store(true)
+	ask("PUT", "bridge", 409)
+	blocked.Store(false)
+	q.Host = "wrong"
+	ask("PUT", "bridge", 409)
+	q.Host = "host"
+	ask("PUT", "bridge", 200)
+	ask("PUT", "bridge", 200)
+	h.call(ProtoUtility, 1, nil)
+	var joined, probed int
+	for _, p := range h.pushes {
+		if p.Protocol == ProtoNotification {
+			typ, about := pushTypeAbout(t, p)
+			if typ == 3001 && about == guestPID {
+				joined++
+			}
+		}
+		if p.Protocol == protoNAT && p.MethodID == 2 {
+			station, err := rmc.NewReader(p.Body).String()
+			if err != nil || !strings.Contains(station, "address=203.0.113.5;port=3658;PID="+itoa(guestPID)+";") {
+				t.Fatal("wrong bridge station")
+			}
+			probed++
+		}
+	}
+	if joined != 1 || probed != 1 || svc.env.MinecraftWorlds()[0].Players != 2 {
+		t.Fatalf("joined %d probed %d", joined, probed)
+	}
+	old := q.Lease
+	q.Lease = strings.Repeat("cd", 16)
+	ask("PUT", "bridge", 409)
+	ask("DELETE", "bridge", 204)
+	if svc.env.MinecraftWorlds()[0].Players != 2 {
+		t.Fatal("stale release removed guest")
+	}
+	q.Lease = old
+	ask("DELETE", "bridge", 204)
+	if svc.env.MinecraftWorlds()[0].Players != 1 {
+		t.Fatal("seat not released")
+	}
+	q.Lease = strings.Repeat("ef", 16)
+	ask("PUT", "bridge", 200)
+	svc.env.MinecraftNativeConnected(guestPID)
+	if svc.env.MinecraftWorlds()[0].Players != 1 {
+		t.Fatal("native reconnect did not release seat")
+	}
+	q.Lease = strings.Repeat("12", 16)
+	ask("PUT", "bridge", 200)
+	svc.env.Disconnected(h.pid)
+	if len(svc.env.MinecraftWorlds()) != 0 {
+		t.Fatal("guest inherited host")
+	}
+}

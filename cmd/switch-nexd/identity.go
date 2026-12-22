@@ -59,6 +59,7 @@ type player struct {
 	Nickname   string   `json:"nickname"`
 	Country    string   `json:"country"`
 	Friends    []player `json:"friends"`
+	Blocks     []string `json:"blocks"`
 	// AccountID is the core account behind the console, when nx-baas knows it.
 	// Voice chat maps a gathering's participants to accounts with it.
 	AccountID string `json:"account_id"`

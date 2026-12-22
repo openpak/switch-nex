@@ -38,7 +38,7 @@ func (e *Env) MinecraftWorlds() []MinecraftWorld {
 			Gathering: s.GID, HostPID: s.HostPID,
 			Players: n, Max: s.MaxParticipants, Open: e.Match.isOpen(g),
 			Policy:     s.ParticipationPolicy,
-			Restricted: s.CodeWord != "" || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || g.systemPassword != "",
+			Restricted: g.minecraftRestricted(),
 			Version:    g.version, Buffer: hex.EncodeToString(s.ApplicationBuffer),
 		})
 	}

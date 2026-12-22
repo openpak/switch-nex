@@ -1594,6 +1594,7 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 			return pid, true
 		},
 		OnConnect: func(c *prudplite.Connection) {
+			env.MinecraftNativeConnected(c.PID)
 			log.Printf("[%s] secure: connected pid=%s cid=%d host=%s ticket=%t", env.Name, redact.Tag(c.PID), c.CID, redact.Tag(c.Host), len(c.SessionKey) > 0)
 		},
 		OnRMC: func(c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
@@ -1699,6 +1700,9 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	if voice != nil {
 		if s.env.Name == "minecraft" {
 			mux.HandleFunc("GET /internal/minecraft/gatherings", s.minecraftGatherings(voice.ids))
+			peer := s.minecraftPeer(voice.ids)
+			mux.HandleFunc("PUT /internal/minecraft/peer", peer)
+			mux.HandleFunc("DELETE /internal/minecraft/peer", peer)
 		}
 		mux.HandleFunc("GET /internal/voice/gathering", voice.gathering)
 		mux.HandleFunc("GET /internal/community/lobbies", voice.lobbies)

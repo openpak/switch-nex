@@ -168,3 +168,17 @@ account. Each row has `gathering`, `host_account`, `players`, `max_participants`
 `application_buffer` (opaque hex). Closed worlds are included. Keep this
 listener private. Treat the buffer as untrusted console data. This snapshot
 does not authorize joins or advertise worlds to Wii U.
+
+The private Minecraft listener also accepts PUT and DELETE at
+`/internal/minecraft/peer` with bearer `MINECRAFT_INTERNAL_KEY`. Restrict this
+credential to trusted bridge processes that have authenticated the guest.
+PUT takes JSON fields `gathering`, `host_account`, `guest_account`, `lease`
+(16 random bytes as hex), `cid` and `port` (UDP 3658–3667 on the IPv4
+address from `MINECRAFT_SERVICE_STATION`). The guest needs a linked Switch
+identity, reciprocal friendship and no blocks. Initial admission requires
+a solo host in a recognized open, unprotected 00110000 world with policy 95.
+The response contains private host and guest PIDs and session material.
+Never log it. Repeat the same PUT every 15 seconds to renew. DELETE with
+`gathering` and `lease` releases the guest. The reservation also ends after
+45 seconds without renewal, on host departure or on native guest login.
+Admission triggers a NAT probe and does not establish gameplay by itself.

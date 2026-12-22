@@ -29,6 +29,7 @@ import (
 
 // gathering is a stored session plus its participants.
 type gathering struct {
+	minecraft    *minecraftSeat
 	sess         *Session
 	participants map[uint64]bool
 	// systemPassword is the server-generated system password (0x6D/0x24), kept
@@ -1191,6 +1192,7 @@ func (e *Env) Disconnected(pid uint64) {
 		if !g.participants[pid] {
 			continue
 		}
+		e.detachMinecraft(g, pid)
 		e.dropPairRelays(g.sess.GID, pid)
 		delete(g.participants, pid)
 		e.eagleDepart(g.sess.GID, pid)
@@ -1443,6 +1445,7 @@ func migrateOwnership(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r 
 		return errorResp(msg, rmc.ResultPermissionDenied)
 	}
 	candidates, _ := readPIDList(r)
+	env.detachMinecraft(g, c.PID)
 	next := firstOtherParticipant(g, c.PID, candidates)
 	if next == 0 {
 		env.codes.forget(gid)
@@ -1504,6 +1507,7 @@ func leaveGathering(env *Env, gid uint32, g *gathering, pid uint64) (deleted boo
 	if !g.participants[pid] {
 		return false
 	}
+	env.detachMinecraft(g, pid)
 	env.dropPairRelays(gid, pid)
 	delete(g.participants, pid)
 	env.eagleDepart(gid, pid)
@@ -1959,6 +1963,9 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		// The caller is claiming the host role for itself.
 		if gid, err := r.U32(); err == nil {
 			if g, ok := env.Match.get(gid); ok && g.participants[c.PID] {
+				if g.sess.HostPID != c.PID {
+					env.detachMinecraft(g, g.sess.HostPID)
+				}
 				g.sess.HostPID = c.PID
 				env.notifyGathering(gid, c.PID, notificationEvent{
 					SourcePID: c.PID,
@@ -2485,6 +2492,10 @@ func gatheringStationURLs(env *Env, g *gathering, self uint64) ([]string, error)
 	var stations []string
 	for _, pid := range participantPIDs(g) {
 		if self != 0 && pid == self {
+			continue
+		}
+		if seat := g.minecraft; seat != nil && seat.peer.Guest == pid {
+			stations = append(stations, seat.station)
 			continue
 		}
 		if peer, connected := env.push.connection(pid); connected {
