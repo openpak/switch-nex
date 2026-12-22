@@ -83,16 +83,21 @@ type Endpoint struct {
 }
 
 // ConnectionByPID returns the live connection for a principal, if it has one.
-// Server-initiated pushes address a player, not a socket.
+// Server-initiated pushes address a player, not a socket. When multiple
+// connections overlap transiently for the same PID, the newest (highest ID)
+// wins deterministically rather than Go's random map order.
 func (e *Endpoint) ConnectionByPID(pid uint64) (*Connection, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var best *Connection
 	for _, c := range e.conns {
 		if c.PID == pid && c.State == StateConnected {
-			return c, true
+			if best == nil || c.ID > best.ID {
+				best = c
+			}
 		}
 	}
-	return nil, false
+	return best, best != nil
 }
 
 // Connections is a snapshot of the endpoint's live connections.
@@ -112,7 +117,9 @@ func (c *Connection) Drop() {
 	c.writeMu.Lock()
 	conn := c.conn
 	c.writeMu.Unlock()
-	conn.Close()
+	if conn != nil {
+		conn.Close()
+	}
 }
 
 // Listen starts serving the endpoint on an already-open TLS listener.
@@ -181,9 +188,17 @@ func (e *Endpoint) acceptLoop() {
 }
 
 func (e *Endpoint) forget(c *Connection) {
+	key := ""
+	if c.Remote != nil {
+		key = c.Remote.String()
+	}
 	e.mu.Lock()
-	_, had := e.conns[c.Remote.String()]
-	delete(e.conns, c.Remote.String())
+	cur, had := e.conns[key]
+	if had && cur == c {
+		delete(e.conns, key)
+	} else {
+		had = false
+	}
 	e.mu.Unlock()
 	if had && e.OnDisconnect != nil {
 		e.OnDisconnect(c)
@@ -679,6 +694,29 @@ func (c *Connection) handleConnect(p *Packet, raw []byte) {
 		c.Endpoint.forget(c)
 		c.conn.Close()
 		return
+	}
+	var stale []*Connection
+	if c.Endpoint.IsSecure && c.PID != 0 {
+		// Evict any prior connection for this PID before marking c connected,
+		// so server pushes (3001 notifications, InitiateProbe) never route to a
+		// half-open zombie socket and its later idle timeout cannot kick c out
+		// of a newly joined gathering.
+		c.Endpoint.mu.Lock()
+		for key, other := range c.Endpoint.conns {
+			if other != c && other.PID == c.PID {
+				delete(c.Endpoint.conns, key)
+				stale = append(stale, other)
+			}
+		}
+		c.Endpoint.mu.Unlock()
+		for _, old := range stale {
+			log.Printf("[%s] superseding stale connection %s pid=%s (replaced by %s)",
+				c.Endpoint.Name, redact.Tag(old.Remote), redact.Tag(old.PID), redact.Tag(c.Remote))
+			if c.Endpoint.OnDisconnect != nil {
+				c.Endpoint.OnDisconnect(old)
+			}
+			old.Drop()
+		}
 	}
 	c.Endpoint.mu.Lock()
 	c.State = StateConnected

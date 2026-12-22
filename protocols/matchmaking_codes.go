@@ -66,6 +66,15 @@ func (cs *codeStore) resolve(code string) (uint32, bool) {
 	return gid, ok
 }
 
+// hasGID reports whether gid currently has a room code assigned (e.g. a Smash
+// Battle Arena ID created via 0x6D/0x37).
+func (cs *codeStore) hasGID(gid uint32) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	_, ok := cs.byGID[gid]
+	return ok
+}
+
 // forget drops a gathering's code when the gathering goes.
 func (cs *codeStore) forget(gid uint32) {
 	cs.mu.Lock()

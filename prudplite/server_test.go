@@ -627,3 +627,72 @@ func TestUnknownPacketTypeKeepaliveAckAndSummary(t *testing.T) {
 		t.Fatalf("lastNonRMC=%q", c.lastNonRMC)
 	}
 }
+
+func TestSecureConnectSupersedesStaleConnection(t *testing.T) {
+	oldClient, oldServer := net.Pipe()
+	defer oldClient.Close()
+	defer oldServer.Close()
+
+	var disconnected []*Connection
+	var connected []*Connection
+	ep := &Endpoint{
+		Name:     "super-smash-bros-ultimate/secure",
+		IsSecure: true,
+		conns:    map[string]*Connection{},
+		OnDisconnect: func(c *Connection) {
+			disconnected = append(disconnected, c)
+		},
+		OnConnect: func(c *Connection) {
+			connected = append(connected, c)
+		},
+	}
+
+	oldConn := &Connection{
+		Endpoint: ep,
+		Remote:   &net.TCPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 40001},
+		Host:     "198.51.100.10",
+		PID:      999,
+		ID:       10,
+		State:    StateConnected,
+		conn:     oldServer,
+	}
+	ep.conns[oldConn.Remote.String()] = oldConn
+
+	newWire := &ackRecorder{}
+	newConn := &Connection{
+		Endpoint: ep,
+		Remote:   &net.TCPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 40002},
+		Host:     "198.51.100.10",
+		ID:       11,
+		State:    StateNew,
+		conn:     newWire,
+	}
+	ep.conns[newConn.Remote.String()] = newConn
+	ep.RecallPID = func(string) (uint64, bool) { return 999, true }
+
+	// Completing CONNECT on newConn must immediately evict oldConn, fire
+	// OnDisconnect(oldConn) once, drop oldConn's socket, and route
+	// ConnectionByPID(999) exclusively to newConn.
+	newConn.handleConnect(&Packet{Type: Connect, SequenceID: 1, MinorVersion: 1}, nil)
+
+	if len(disconnected) != 1 || disconnected[0] != oldConn {
+		t.Fatalf("OnDisconnect calls = %v, want [%p]", disconnected, oldConn)
+	}
+	if len(connected) != 1 || connected[0] != newConn {
+		t.Fatalf("OnConnect calls = %v, want [%p]", connected, newConn)
+	}
+	got, ok := ep.ConnectionByPID(999)
+	if !ok || got != newConn {
+		t.Fatalf("ConnectionByPID(999) = (%p, %v), want (%p, true)", got, ok, newConn)
+	}
+	// oldConn's later serve() exit calling forget(oldConn) must NOT fire OnDisconnect again.
+	ep.forget(oldConn)
+	if len(disconnected) != 1 {
+		t.Fatalf("forget(oldConn) fired OnDisconnect again: %d calls", len(disconnected))
+	}
+	// Verify oldConn's underlying socket was actually closed.
+	buf := make([]byte, 1)
+	if _, err := oldClient.Read(buf); err == nil {
+		t.Fatal("expected oldClient.Read to fail after oldConn was superseded and dropped")
+	}
+}

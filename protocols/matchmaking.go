@@ -182,6 +182,9 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if env.Name == "risk-of-rain-returns" {
 			return success(msg, env.rorrBrowse(c, bc, valid))
 		}
+		if env.Name == "super-smash-bros-ultimate" {
+			return success(msg, env.smashBrowse(c, bc, valid))
+		}
 		var sessions []*Session
 		for _, s := range env.sameVersionOpen(c.PID) {
 			if bc.CodeWord == "" || s.CodeWord == bc.CodeWord {
@@ -890,6 +893,15 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 		}
 	}
 
+	if env.Name == "super-smash-bros-ultimate" {
+		// Battle Arenas are created via 0x6D/0x26 (auto=false) and assigned a
+		// room code via 0x6D/0x37. Quickplay (0x6D/0x28) must never auto-join
+		// an active Battle Arena (openpak/prds#720).
+		if !g.auto || env.codes.hasGID(candidate.GID) {
+			return false
+		}
+	}
+
 	return true
 }
 
@@ -911,6 +923,9 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 		})
 	}
 	for _, g := range rooms {
+		if g.participants[c.PID] {
+			continue
+		}
 		candidate := g.sess
 		if !env.Match.isOpen(g) {
 			// Only a room an auto-match search made, that its host has had no
@@ -940,6 +955,7 @@ func autoMatchmakeStep(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, s
 			continue
 		}
 		if !g.participants[c.PID] {
+			leaveOtherGatherings(env, c.PID, candidate.GID)
 			directOK := env.directCompatibleWith(g, c.PID)
 			g.participants[c.PID] = true
 			env.Network.Joins.Add(1)
@@ -1309,13 +1325,15 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 		env.syncNativeRelayHosts(g)
 		env.ensurePairRelays(gid, c.PID)
 	}
-	if !was && env.JoinMutePushes {
+	if env.JoinMutePushes {
 		// Muted: the seat is taken silently. Diagnostic only (see the
 		// flag): whether the pushes themselves break this title's join.
-	} else if !was && env.JoinRecapParticipate {
+	} else if env.JoinRecapParticipate {
 		// The working server's measured pair: announce the joiner to everyone,
 		// joiner included, then recap each existing participant to the
-		// joiner. Pushed before the RMC answer, as measured.
+		// joiner. Pushed before the RMC answer, as measured. Also re-send on
+		// explicit re-join (was == true) when a client retries after a failed
+		// NAT punch without EndParticipation, so Pia does not stall 10 s.
 		pids := participantPIDs(g)
 		count := uint64(len(pids))
 		for _, pid := range pids {
@@ -1373,7 +1391,7 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 			g.sess.ParticipationCount++
 		}
 		echo := *g.sess
-		if !was {
+		if g.sess.ParticipationCount > 0 {
 			echo.ParticipationCount = g.sess.ParticipationCount - 1
 		}
 		log.Printf("[%s] matchmake: joined gid=%d pid=%s count=%d", env.Name, gid, redact.Tag(c.PID), echo.ParticipationCount)
@@ -2254,7 +2272,14 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 		}
 	} else {
 		for _, pid := range pids {
-			for _, s := range env.Match.sessionsOf(pid) {
+			for _, g := range env.Match.byAge() {
+				if !g.participants[pid] {
+					continue
+				}
+				if env.Name == "super-smash-bros-ultimate" && g.auto {
+					continue
+				}
+				s := g.sess
 				key := pidGID{pid: pid, gid: s.GID}
 				if seenPair[key] {
 					continue

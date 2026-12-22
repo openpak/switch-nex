@@ -733,14 +733,13 @@ var titles = []title{
 		e.Match = protocols.NewMatchmakingStore()
 		e.Ranking = true
 		e.DataStore = protocols.DSEmptyList
-		// Not console-measured for this title: applied from the pattern that held
-		// on every Switch NEX title actually tested on 2026-09-25 (Risk of Rain,
-		// Risk of Rain Returns, Streets of Rage 4). Nothing here was ever measured
-		// working WITHOUT them -- this title has simply never been on a console.
-		// FinalizeParams stays off (it breaks ACNH).
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
+		// Isolate Quickplay (0x6D/0x28, gameMode=1) from Battle Arenas (0x6D/0x26)
+		// and serve Friends' Battle Arenas on 0x6D/0x33 (openpak/prds#720).
+		e.MatchModeAttribute = true
+		e.FindByParticipant = true
 	}},
 	{"speedrunners", 22360, "", func(e *protocols.Env) {
 		// SpeedRunners (0100C8B00C4AE000, game server 2C186B00).
@@ -1605,6 +1604,15 @@ func newService(t title, stationAddress string, recall *recall, ids *identity) *
 		},
 		OnDisconnect: func(c *prudplite.Connection) {
 			group := env.ForPlayer(c.PID)
+			// If a newer secure connection for this PID is already live, do not
+			// tear down its gatherings or NAT state when an older socket finishes
+			// winding down.
+			if c.PID != 0 {
+				if cur, ok := s.secure.ConnectionByPID(c.PID); ok && cur != c {
+					group.ReleaseConnectivity(c)
+					return
+				}
+			}
 			group.Disconnected(c.PID)
 			if group.DataStore == protocols.DSSMM2 {
 				group.EndSMM2Run(c)
