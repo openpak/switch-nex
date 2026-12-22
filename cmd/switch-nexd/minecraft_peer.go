@@ -95,7 +95,7 @@ func (s *service) minecraftPeer(ids *identity) http.HandlerFunc {
 			return
 		}
 		// The caller can select one of the bridge sockets, never a target address.
-		if q.Port < 3658 || q.Port > 3667 || q.CID == 0 {
+		if q.Port < 22970 || q.Port > 22979 || q.CID == 0 {
 			http.Error(w, "bad station", 400)
 			return
 		}

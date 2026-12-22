@@ -75,7 +75,7 @@ func TestMinecraftPeerLease(t *testing.T) {
 	ids.accounts.Store(h.pid, uint64(7))
 	ids.members.Store(h.pid, member{AccountID: "host"})
 	mux := svc.healthMux(&voiceIndex{ids: ids})
-	q := minecraftPeerRequest{Gathering: gid, Host: "host", Guest: "guest", Lease: strings.Repeat("ab", 16), CID: 88, Port: 3658}
+	q := minecraftPeerRequest{Gathering: gid, Host: "host", Guest: "guest", Lease: strings.Repeat("ab", 16), CID: 88, Port: 22970}
 	ask := func(method, key string, status int) {
 		t.Helper()
 		data, _ := json.Marshal(q)
@@ -98,7 +98,7 @@ func TestMinecraftPeerLease(t *testing.T) {
 	ask("PUT", "identity", 401)
 	q.Port = 1234
 	ask("PUT", "bridge", 400)
-	q.Port = 3658
+	q.Port = 22970
 	blocked.Store(true)
 	ask("PUT", "bridge", 409)
 	blocked.Store(false)
@@ -118,7 +118,7 @@ func TestMinecraftPeerLease(t *testing.T) {
 		}
 		if p.Protocol == protoNAT && p.MethodID == 2 {
 			station, err := rmc.NewReader(p.Body).String()
-			if err != nil || !strings.Contains(station, "address=203.0.113.5;port=3658;PID="+itoa(guestPID)+";") {
+			if err != nil || !strings.Contains(station, "address=203.0.113.5;port=22970;PID="+itoa(guestPID)+";") {
 				t.Fatal("wrong bridge station")
 			}
 			probed++

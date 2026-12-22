@@ -173,7 +173,7 @@ The private Minecraft listener also accepts PUT and DELETE at
 `/internal/minecraft/peer` with bearer `MINECRAFT_INTERNAL_KEY`. Restrict this
 credential to trusted bridge processes that have authenticated the guest.
 PUT takes JSON fields `gathering`, `host_account`, `guest_account`, `lease`
-(16 random bytes as hex), `cid` and `port` (UDP 3658–3667 on the IPv4
+(16 random bytes as hex), `cid` and `port` (UDP 22970–22979 on the IPv4
 address from `MINECRAFT_SERVICE_STATION`). The guest needs a linked Switch
 identity, reciprocal friendship and no blocks. Initial admission requires
 a solo host in a recognized open, unprotected 00110000 world with policy 95.
