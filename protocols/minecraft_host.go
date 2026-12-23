@@ -3,6 +3,9 @@ package protocols
 import (
 	"encoding/binary"
 	"fmt"
+	switchnex "github.com/openpak/switch-nex"
+	"github.com/openpak/switch-nex/prudplite"
+	"net/netip"
 	"time"
 
 	"github.com/openpak/switch-nex/rmc"
@@ -12,6 +15,7 @@ import (
 // allocation so a native room can never alias a Wii U gathering.
 type MinecraftListing struct {
 	MinecraftConnection
+	Probe     string `json:"probe,omitempty"`
 	Gathering uint32 `json:"gathering"`
 	AppField  string `json:"app_field"`
 	Joined    bool   `json:"joined"`
@@ -19,7 +23,8 @@ type MinecraftListing struct {
 
 type minecraftHost struct {
 	minecraftSeat
-	room *gathering
+	room  *gathering
+	probe string
 }
 
 // ReserveMinecraftHost requires a freshly verified friend pair. Keep these
@@ -93,7 +98,7 @@ func (e *Env) ReserveMinecraftHost(p MinecraftPeer) (MinecraftListing, bool) {
 	binary.LittleEndian.PutUint64(field[8:], p.Host)
 	binary.LittleEndian.PutUint32(field[20:], 1920)
 	binary.LittleEndian.PutUint32(field[24:], 15)
-	return MinecraftListing{MinecraftConnection: MinecraftConnection{Host: p.Host, Guest: p.Guest, SessionKey: append([]byte(nil), s.SessionKey...)}, Gathering: s.GID, AppField: fmt.Sprintf(`{"sys_description":"Playing Alone - Enjoying the view!","0":"%x"}`, field), Joined: h.room.participants[p.Guest]}, true
+	return MinecraftListing{Probe: h.probe, MinecraftConnection: MinecraftConnection{Host: p.Host, Guest: p.Guest, SessionKey: append([]byte(nil), s.SessionKey...)}, Gathering: s.GID, AppField: fmt.Sprintf(`{"sys_description":"Playing Alone - Enjoying the view!","0":"%x"}`, field), Joined: h.room.participants[p.Guest]}, true
 }
 
 func (e *Env) ReleaseMinecraftHost(source uint32, lease string) {
@@ -123,6 +128,7 @@ func (e *Env) lookupGathering(gid uint32, pid uint64) (*gathering, bool) {
 
 func (e *Env) leaveMinecraftHost(gid uint32, pid uint64) {
 	if h := e.Match.minecraftHosts[gid]; h != nil && h.peer.Guest == pid {
+		h.probe = ""
 		delete(h.room.participants, pid)
 		h.room.sess.ParticipationCount = 1
 		h.room.sess.ApplicationBuffer[346] = 1
@@ -134,4 +140,30 @@ func minecraftStationResponse(msg *rmc.RMCMessage, station string) []byte {
 	w.List(1)
 	w.String(station)
 	return success(msg, w.Bytes())
+}
+
+// A guest can ask the station to probe only its own registered public
+// endpoint. Never forward a caller-supplied target or private address.
+func (e *Env) minecraftProbe(c *prudplite.Connection, target uint64, self *switchnex.URL) {
+	if e.Name != "minecraft" || e.Match == nil {
+		return
+	}
+	for _, h := range e.Match.minecraftHosts {
+		if h.peer.Host != target || h.peer.Guest != c.PID || !h.room.participants[c.PID] {
+			continue
+		}
+		ip, err := netip.ParseAddr(c.Host)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return
+		}
+		for _, raw := range c.Stations() {
+			station := switchnex.Parse(raw)
+			port := station.GetInt("port")
+			if station.Get("address") != ip.String() || port < 1024 || port > 65535 || port != self.GetInt("port") {
+				continue
+			}
+			h.probe = netip.AddrPortFrom(ip, uint16(port)).String()
+			return
+		}
+	}
 }

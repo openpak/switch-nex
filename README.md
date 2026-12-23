@@ -205,3 +205,8 @@ seconds. DELETE with the source Wii U ID and lease to release. Native
 host login or 45 seconds without renewal removes the room. Run
 `go test ./protocols ./cmd/switch-nexd -run TestMinecraftHost` for
 paired admission, renewal, isolation and cleanup.
+
+For a paired guest's RequestProbeInitiationExt, renewal may return a
+private `probe` endpoint. It must match the guest's registered public
+IPv4 address, connection source and registered UDP port. The relay uses
+it to start the host half of traversal. Leaving clears the endpoint.

@@ -139,6 +139,7 @@ func pushInitiateProbe(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) {
 		}
 		peer, ok := env.push.connection(pid)
 		if !ok {
+			env.minecraftProbe(c, pid, self)
 			continue
 		}
 		pair := strconv.FormatUint(c.PID, 10) + ">" + strconv.FormatUint(pid, 10)

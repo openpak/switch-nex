@@ -58,6 +58,25 @@ func TestMinecraftHostPairedJoin(t *testing.T) {
 			t.Fatal("wrong session key")
 		}
 	}
+	probe := func(pid uint64, port string) {
+		c := conn(pid)
+		c.Host = "192.0.2.2"
+		c.SetStations([]string{"prudp:/address=192.0.2.2;port=31111"})
+		w := rmc.NewWriter()
+		w.List(1)
+		w.String(e.Match.minecraftHosts[a.Gathering].station)
+		w.String("prudp:/address=192.0.2.3;port=" + port)
+		Dispatch(e, c, request(ProtoNatTraversal, 3, w.Bytes()))
+	}
+	probe(202, "31111")
+	probe(p.Guest, "31112")
+	if b, _ := e.ReserveMinecraftHost(p); b.Probe != "" {
+		t.Fatal("unregistered probe")
+	}
+	probe(p.Guest, "31111")
+	if b, _ := e.ReserveMinecraftHost(p); b.Probe != "192.0.2.2:31111" {
+		t.Fatal("guest probe missing")
+	}
 	urls := call(p.Guest, ProtoMatchMaking, 0x29, 0)
 	if !bytes.Contains(urls, []byte(fmt.Sprintf("port=22971;PID=%d;CID=99;RVCID=65520;", p.Host))) {
 		t.Fatal("wrong station")
@@ -76,7 +95,7 @@ func TestMinecraftHostPairedJoin(t *testing.T) {
 	call(p.Guest, ProtoMatchMaking, 0x29, rmc.ResultPermissionDenied)
 	call(p.Guest, ProtoMatchmakeExt, 7, 0)
 	e.Disconnected(p.Guest)
-	if b, ok = e.ReserveMinecraftHost(p); !ok || b.Joined {
+	if b, ok = e.ReserveMinecraftHost(p); !ok || b.Joined || b.Probe != "" {
 		t.Fatal("stale guest")
 	}
 	e.MinecraftNativeConnected(p.Host)
