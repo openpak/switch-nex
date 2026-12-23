@@ -91,7 +91,59 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
+	if err := s.normalizeUserRegions(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return s, nil
+}
+
+// normalizeUserRegions is a one-time idempotent startup migration that moves
+// legacy RegionLanguageType (0..15) values previously stored in smm2.users.region
+// into smm2.users.language and replaces smm2.users.region with SMM2's 4-region
+// code (0=Asia, 1=Americas, 2=Europe, 3=Other) derived from country + language.
+func (s *Store) normalizeUserRegions(ctx context.Context) error {
+	const migrationID = "20261223_normalize_smm2_user_regions"
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `INSERT INTO smm2.schema_migrations (id) VALUES ($1) ON CONFLICT DO NOTHING`, migrationID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		rows, err := tx.Query(ctx, `SELECT pid, region, country FROM smm2.users`)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			pid     int64
+			lang    int16
+			country string
+		}
+		var todo []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.pid, &r.lang, &r.country); err != nil {
+				rows.Close()
+				return err
+			}
+			todo = append(todo, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, r := range todo {
+			reg := protocols.SMM2RegionFromProfile(r.country, uint8(r.lang))
+			if _, err := tx.Exec(ctx, `UPDATE smm2.users SET language=$2, region=$3 WHERE pid=$1`, r.pid, r.lang, int16(reg)); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // repairCorruptedCommentPrefs is a one-time idempotent startup migration that
@@ -172,14 +224,14 @@ func (s *Store) PutUser(ctx context.Context, pid uint64, u *protocols.SMM2UserRe
 	cl := []int32{int32(u.Clothes[0]), int32(u.Clothes[1]), int32(u.Clothes[2]), int32(u.Clothes[3])}
 	commOn := u.CommentsEnabled == nil || *u.CommentsEnabled
 	tagsOn := u.TagsEnabled == nil || *u.TagsEnabled
-	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.users (pid, name, clothes, mii, region, country, device, code, comments_enabled, tags_enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-ON CONFLICT (pid) DO UPDATE SET name=$2, clothes=$3, mii=$4, region=$5, country=$6,
-  device=CASE WHEN $7 = '' THEN smm2.users.device ELSE $7 END, code=$8,
-  comments_enabled=CASE WHEN $11 THEN $9 ELSE smm2.users.comments_enabled END,
-  tags_enabled=CASE WHEN $12 THEN $10 ELSE smm2.users.tags_enabled END,
+	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.users (pid, name, clothes, mii, region, language, country, device, code, comments_enabled, tags_enabled)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ON CONFLICT (pid) DO UPDATE SET name=$2, clothes=$3, mii=$4, region=$5, language=$6, country=$7,
+  device=CASE WHEN $8 = '' THEN smm2.users.device ELSE $8 END, code=$9,
+  comments_enabled=CASE WHEN $12 THEN $10 ELSE smm2.users.comments_enabled END,
+  tags_enabled=CASE WHEN $13 THEN $11 ELSE smm2.users.tags_enabled END,
   updated=now()`,
-		int64(pid), u.Name, cl, u.Mii, int16(u.Region), u.Country, u.Device, protocols.SMM2MakerCode(pid),
+		int64(pid), u.Name, cl, u.Mii, int16(u.Region), int16(u.Language), u.Country, u.Device, protocols.SMM2MakerCode(pid),
 		commOn, tagsOn, u.CommentsEnabled != nil, u.TagsEnabled != nil)
 	return err
 }
@@ -188,11 +240,11 @@ func (s *Store) GetUser(ctx context.Context, pid uint64) (*protocols.SMM2UserRec
 	var (
 		u              protocols.SMM2UserRecord
 		cl             []int32
-		rg             int16
+		rg, lg         int16
 		commOn, tagsOn bool
 	)
-	err := s.pool.QueryRow(ctx, `SELECT name, clothes, mii, region, country, device, comments_enabled, tags_enabled FROM smm2.users WHERE pid=$1`,
-		int64(pid)).Scan(&u.Name, &cl, &u.Mii, &rg, &u.Country, &u.Device, &commOn, &tagsOn)
+	err := s.pool.QueryRow(ctx, `SELECT name, clothes, mii, region, language, country, device, comments_enabled, tags_enabled FROM smm2.users WHERE pid=$1`,
+		int64(pid)).Scan(&u.Name, &cl, &u.Mii, &rg, &lg, &u.Country, &u.Device, &commOn, &tagsOn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -203,6 +255,7 @@ func (s *Store) GetUser(ctx context.Context, pid uint64) (*protocols.SMM2UserRec
 		u.Clothes[i] = uint16(cl[i])
 	}
 	u.Region = uint8(rg)
+	u.Language = uint8(lg)
 	u.CommentsEnabled = &commOn
 	u.TagsEnabled = &tagsOn
 	return &u, true, nil

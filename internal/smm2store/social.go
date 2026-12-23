@@ -275,48 +275,103 @@ func (s *Store) RankUsers(ctx context.Context, board string, difficulty uint8, r
 	var args []any
 	switch board {
 	case "maker_points":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE NOT (u.region = ANY($1))
-ORDER BY (COALESCE((SELECT sum(stars) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*100
-        + COALESCE((SELECT count(*) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*10) DESC, u.pid ASC
+		q = `WITH scored AS (
+  SELECT u.pid,
+    (COALESCE((SELECT sum(stars) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*100
+   + COALESCE((SELECT count(*) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*10
+   + COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, seq) fc WHERE fc.player=u.pid),0)*5
+   + COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, clear_ms, seq) wr WHERE wr.player=u.pid),0)*5) AS score
+  FROM smm2.users u
+  WHERE NOT (u.region = ANY($1))
+), ranked AS (
+  SELECT pid, RANK() OVER (ORDER BY score DESC) AS rnk
+  FROM scored
+  WHERE score > 0
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	case "weekly_maker_points":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE NOT (u.region = ANY($1))
-ORDER BY COALESCE((SELECT count(*) FROM smm2.votes v JOIN smm2.courses c ON c.data_id=v.course
-                   WHERE c.owner=u.pid AND c.status=1 AND v.liked AND v.created >= now() - interval '7 days'),0) DESC, u.pid ASC
+		q = `WITH scored AS (
+  SELECT u.pid,
+    COALESCE((SELECT count(*) FROM smm2.votes v JOIN smm2.courses c ON c.data_id=v.course
+              WHERE c.owner=u.pid AND c.status=1 AND v.liked AND v.created >= now() - interval '7 days'),0) AS score
+  FROM smm2.users u
+  WHERE NOT (u.region = ANY($1))
+), ranked AS (
+  SELECT pid, RANK() OVER (ORDER BY score DESC) AS rnk
+  FROM scored
+  WHERE score > 0
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	case "endless":
-		q = `SELECT e.pid FROM smm2.endless_highscores e
-JOIN smm2.users u ON u.pid=e.pid
-WHERE e.difficulty=$1 AND e.high_score>0 AND NOT (u.region = ANY($2))
-ORDER BY e.high_score DESC, e.updated ASC, e.pid ASC
+		q = `WITH ranked AS (
+  SELECT e.pid, RANK() OVER (ORDER BY e.high_score DESC) AS rnk, e.updated
+  FROM smm2.endless_highscores e
+  JOIN smm2.users u ON u.pid=e.pid
+  WHERE e.difficulty=$1 AND e.high_score>0 AND NOT (u.region = ANY($2))
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, updated ASC, pid ASC
 LIMIT $3 OFFSET $4`
 		args = []any{int16(difficulty), rej, lim + 1, off}
 	case "battle":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE u.versus_plays>0 AND NOT (u.region = ANY($1))
-ORDER BY u.battle_rating DESC, u.versus_wins DESC, u.pid ASC
+		q = `WITH ranked AS (
+  SELECT u.pid, RANK() OVER (ORDER BY u.battle_rating DESC) AS rnk, u.versus_wins
+  FROM smm2.users u
+  WHERE u.versus_plays>0 AND NOT (u.region = ANY($1))
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, versus_wins DESC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	case "clears":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE NOT (u.region = ANY($1))
-ORDER BY COALESCE((SELECT count(DISTINCT course) FROM smm2.results r WHERE r.player=u.pid AND r.clear_ms>0),0) DESC, u.pid ASC
+		q = `WITH scored AS (
+  SELECT u.pid,
+    COALESCE((SELECT count(DISTINCT course) FROM smm2.results r WHERE r.player=u.pid AND r.clear_ms>0),0) AS score
+  FROM smm2.users u
+  WHERE NOT (u.region = ANY($1))
+), ranked AS (
+  SELECT pid, RANK() OVER (ORDER BY score DESC) AS rnk
+  FROM scored
+  WHERE score > 0
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	case "first_clears":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE NOT (u.region = ANY($1))
-ORDER BY COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, seq) fc WHERE fc.player=u.pid),0) DESC, u.pid ASC
+		q = `WITH scored AS (
+  SELECT u.pid,
+    COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, seq) fc WHERE fc.player=u.pid),0) AS score
+  FROM smm2.users u
+  WHERE NOT (u.region = ANY($1))
+), ranked AS (
+  SELECT pid, RANK() OVER (ORDER BY score DESC) AS rnk
+  FROM scored
+  WHERE score > 0
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	case "world_records":
-		q = `SELECT u.pid FROM smm2.users u
-WHERE NOT (u.region = ANY($1))
-ORDER BY COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, clear_ms, seq) wr WHERE wr.player=u.pid),0) DESC, u.pid ASC
+		q = `WITH scored AS (
+  SELECT u.pid,
+    COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, clear_ms, seq) wr WHERE wr.player=u.pid),0) AS score
+  FROM smm2.users u
+  WHERE NOT (u.region = ANY($1))
+), ranked AS (
+  SELECT pid, RANK() OVER (ORDER BY score DESC) AS rnk
+  FROM scored
+  WHERE score > 0
+)
+SELECT pid, rnk FROM ranked
+ORDER BY rnk ASC, pid ASC
 LIMIT $2 OFFSET $3`
 		args = []any{rej, lim + 1, off}
 	default:
@@ -328,14 +383,15 @@ LIMIT $2 OFFSET $3`
 	}
 	defer rows.Close()
 	var out []protocols.SMM2UserRankEntry
-	rank := uint32(off + 1)
 	for rows.Next() {
-		var p int64
-		if err := rows.Scan(&p); err != nil {
+		var (
+			p   int64
+			rnk int64
+		)
+		if err := rows.Scan(&p, &rnk); err != nil {
 			return nil, true, err
 		}
-		out = append(out, protocols.SMM2UserRankEntry{PID: uint64(p), Rank: rank})
-		rank++
+		out = append(out, protocols.SMM2UserRankEntry{PID: uint64(p), Rank: uint32(rnk)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, true, err

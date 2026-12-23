@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"strings"
 	"sync"
 
 	switchnex "github.com/openpak/switch-nex"
@@ -50,11 +51,48 @@ type smm2User struct {
 	Name            string
 	Clothes         [4]uint16 // UnknownStruct1: pose, hat, shirt, pants
 	Mii             []byte
-	Region          uint8
+	Region          uint8 // SMM2 region id: 0=Asia, 1=Americas, 2=Europe, 3=Other
+	Language        uint8 // SMM2 RegionLanguageType (0..15) sent by RegisterUser/SyncUserProfile
 	Country         string
 	Device          string
 	CommentsEnabled *bool // nil defaults to true
 	TagsEnabled     *bool // nil defaults to true
+}
+
+// SMM2RegionFromProfile derives SMM2's 4-region leaderboard/search ID
+// (0=Asia, 1=Americas, 2=Europe, 3=Other) from an ISO 3166-1 alpha-2 country
+// code, falling back to SMM2's RegionLanguageType (0..15, v3.0.3 @ 0x281120)
+// when country is empty.
+func SMM2RegionFromProfile(country string, lang uint8) uint8 {
+	switch strings.ToUpper(strings.TrimSpace(country)) {
+	case "JP", "KR", "HK", "TW", "CN", "SG", "MY", "TH", "PH", "ID", "VN",
+		"IN", "MO", "KH", "LA", "MM", "BN", "MN", "KP", "BD", "LK", "NP", "PK", "KZ":
+		return 0 // Asia
+	case "US", "CA", "MX", "BR", "AR", "CL", "CO", "PE", "VE", "EC", "BO",
+		"PY", "UY", "CR", "PA", "GT", "HN", "SV", "NI", "DO", "PR", "CU",
+		"JM", "TT", "BS", "BB", "BZ", "GY", "SR", "HT", "AW", "CW", "AG",
+		"DM", "GD", "KN", "LC", "VC", "BM", "KY", "TC", "VG", "VI", "AI", "MS":
+		return 1 // Americas
+	case "GB", "IE", "FR", "DE", "ES", "IT", "NL", "BE", "LU", "PT", "AT",
+		"CH", "SE", "NO", "DK", "FI", "IS", "PL", "CZ", "SK", "HU", "RO",
+		"BG", "GR", "HR", "SI", "EE", "LV", "LT", "CY", "MT", "RU", "UA",
+		"BY", "RS", "BA", "ME", "MK", "AL", "MD", "GE", "AM", "AZ", "TR",
+		"AD", "MC", "SM", "VA", "LI", "GI", "FO", "JE", "GG", "IM", "XK":
+		return 2 // Europe
+	case "":
+		switch {
+		case lang == 0 || (lang >= 13 && lang <= 15):
+			return 0 // JPja, KRko, CNzh, TWzh -> Asia
+		case lang >= 1 && lang <= 4:
+			return 1 // USen, USfr, USes, USpt -> Americas
+		case lang >= 5 && lang <= 12:
+			return 2 // EUen..EUru -> Europe
+		default:
+			return 3 // Other
+		}
+	default:
+		return 3 // Other (AU, NZ, ZA, Middle East, Africa, etc.)
+	}
 }
 
 func (u *smm2User) commentsOn() bool {
@@ -114,7 +152,7 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 	switch msg.MethodID {
 	case 0x7B, 0x7C: // FollowUser and UnfollowUser carry the target PID only.
 		target, err := r.U64()
-		if err != nil || r.Remaining() != 0 || target == 0 || target>>63 != 0 || c.PID == 0 || target == c.PID {
+		if err != nil || r.Remaining() != 0 || target == 0 || c.PID == 0 || target == c.PID {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
 		follow := msg.MethodID == 0x7B
@@ -289,9 +327,9 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 			w.String(u.Name)
 			writeClothes(w, u.Clothes)
 			w.QBuffer(u.Mii)
-			w.U8(u.Region)
+			w.U8(u.Language)
 			w.String(u.Country)
-			w.U8(0)
+			w.U8(u.Region)
 			w.Bool(commOn)
 			w.Bool(tagsOn)
 			if resVer >= 1 {
@@ -346,12 +384,13 @@ func readSMM2SyncProfile(r *rmc.Reader) (smm2SyncProfile, error) {
 	if u.Mii, err = p.QBuffer(); err != nil {
 		return smm2SyncProfile{}, err
 	}
-	if u.Region, err = p.U8(); err != nil {
+	if u.Language, err = p.U8(); err != nil {
 		return smm2SyncProfile{}, err
 	}
 	if u.Country, err = p.String(); err != nil {
 		return smm2SyncProfile{}, err
 	}
+	u.Region = SMM2RegionFromProfile(u.Country, u.Language)
 	out := smm2SyncProfile{ver: ver, user: u}
 	if commOn, err := p.Bool(); err == nil {
 		if tagsOn, err := p.Bool(); err == nil {
@@ -395,12 +434,13 @@ func readSMM2Profile(r *rmc.Reader, _ bool) (*smm2User, error) {
 	if u.Mii, err = p.QBuffer(); err != nil {
 		return nil, err
 	}
-	if u.Region, err = p.U8(); err != nil {
+	if u.Language, err = p.U8(); err != nil {
 		return nil, err
 	}
 	if u.Country, err = p.String(); err != nil {
 		return nil, err
 	}
+	u.Region = SMM2RegionFromProfile(u.Country, u.Language)
 	if u.Device, err = p.String(); err != nil {
 		return nil, err
 	}
@@ -458,7 +498,11 @@ func writeSMM2UserInfoWithStats(w *rmc.Writer, pid uint64, u *smm2User, st SMM2U
 		writeClothes(w, u.Clothes)
 		w.QBuffer(u.Mii)
 		w.String(u.Country)
-		w.U8(u.Region)
+		region := u.Region
+		if region > 3 {
+			region = SMM2RegionFromProfile(u.Country, region)
+		}
+		w.U8(region)
 		w.U64(lastActive)
 		w.Bool(true) // unknown; the working server sent true
 		w.Bool(u.commentsOn())

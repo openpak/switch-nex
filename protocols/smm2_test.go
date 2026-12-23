@@ -350,3 +350,137 @@ func TestSMM2PrefersTheAccountName(t *testing.T) {
 		t.Fatalf("unknown maker: %+v", u)
 	}
 }
+
+func TestSMM2RegionFromProfileAndSync(t *testing.T) {
+	cases := []struct {
+		country string
+		lang    uint8
+		want    uint8
+	}{
+		{"JP", 0, 0},
+		{"KR", 13, 0},
+		{"US", 1, 1},
+		{"MX", 3, 1},
+		{"ES", 1, 2}, // emulator defaulting to en-US with Spain account country
+		{"ES", 7, 2},
+		{"GB", 5, 2},
+		{"AU", 5, 3},
+		{"NZ", 1, 3},
+		{"", 0, 0},
+		{"", 1, 1},
+		{"", 3, 1},
+		{"", 5, 2},
+		{"", 7, 2},
+		{"", 13, 0},
+	}
+	for _, tc := range cases {
+		if got := SMM2RegionFromProfile(tc.country, tc.lang); got != tc.want {
+			t.Errorf("SMM2RegionFromProfile(%q, %d) = %d, want %d", tc.country, tc.lang, got, tc.want)
+		}
+	}
+
+	// Register with emulator language=1 (USen) and country="ES" -> Region must be 2 (Europe), Language=1.
+	env := smm2Env()
+	reg := rmc.NewWriter()
+	reg.StructOf(0, func(w *rmc.Writer) {
+		w.String("EmuES")
+		w.StructOf(0, func(w *rmc.Writer) { w.U16(0); w.U16(0); w.U16(0); w.U16(0) })
+		w.QBuffer(nil)
+		w.U8(1) // USen RegionLanguageType
+		w.String("ES")
+		w.String("dev")
+	})
+	if _, _, code := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, 0x2F, reg.Bytes()))); code != 0 {
+		t.Fatalf("RegisterUser: %#x", code)
+	}
+	u, ok := env.getSMM2User(77)
+	if !ok || u.Language != 1 || u.Region != 2 {
+		t.Fatalf("stored user = %+v (ok=%v), want Language=1 Region=2", u, ok)
+	}
+
+	// SyncUserProfileResult must echo Language=1 before country and Region=2 after country.
+	sync := rmc.NewWriter()
+	sync.StructOf(1, func(w *rmc.Writer) {
+		w.String("EmuES")
+		w.StructOf(0, func(w *rmc.Writer) { w.U16(0); w.U16(0); w.U16(0); w.U16(0) })
+		w.QBuffer(nil)
+		w.U8(1)
+		w.String("ES")
+		w.Bool(true)
+		w.Bool(true)
+		w.String("dev")
+		w.U32(0)
+		w.Bool(true)
+	})
+	_, body, code := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, 0x31, sync.Bytes())))
+	if code != 0 {
+		t.Fatalf("SyncUserProfile: %#x", code)
+	}
+	_, res, err := rmc.NewReader(body).Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = res.U64()
+	_, _ = res.String()
+	_, _, _ = res.Struct()
+	_, _ = res.QBuffer()
+	gotLang, _ := res.U8()
+	gotCountry, _ := res.String()
+	gotRegion, _ := res.U8()
+	if gotLang != 1 || gotCountry != "ES" || gotRegion != 2 {
+		t.Fatalf("SyncUserProfileResult = (lang=%d country=%q region=%d), want (1, ES, 2)", gotLang, gotCountry, gotRegion)
+	}
+}
+
+func TestSMM2FollowUnfollowHighBitPID(t *testing.T) {
+	env := smm2Env()
+	const (
+		caller uint64 = 0x8000000000000042
+		target uint64 = 0xf123456789abcdef
+	)
+	env.putSMM2User(caller, &smm2User{Name: "Caller", Country: "ES", Region: 2})
+	env.putSMM2User(target, &smm2User{Name: "Target", Country: "ES", Region: 2})
+
+	encodePID := func(p uint64) []byte {
+		w := rmc.NewWriter()
+		w.U64(p)
+		return w.Bytes()
+	}
+
+	if ok, _, code := decodeResponse(Dispatch(env, conn(caller), request(ProtoDataStore, 0x7B, encodePID(target)))); !ok || code != 0 {
+		t.Fatalf("FollowUser(bit-63 target): ok=%v code=%#x, want success", ok, code)
+	}
+	if !env.smm2.follows[[2]uint64{caller, target}] {
+		t.Fatal("follow edge not recorded for bit-63 PIDs")
+	}
+	if ok, _, code := decodeResponse(Dispatch(env, conn(caller), request(ProtoDataStore, 0x7C, encodePID(target)))); !ok || code != 0 {
+		t.Fatalf("UnfollowUser(bit-63 target): ok=%v code=%#x, want success", ok, code)
+	}
+	if env.smm2.follows[[2]uint64{caller, target}] {
+		t.Fatal("unfollow did not remove edge for bit-63 PIDs")
+	}
+	// Self-follow and zero target remain invalid.
+	if ok, _, code := decodeResponse(Dispatch(env, conn(caller), request(ProtoDataStore, 0x7B, encodePID(caller)))); ok || code != rmc.ResultInvalidArgument {
+		t.Fatalf("self-follow: ok=%v code=%#x, want InvalidArgument", ok, code)
+	}
+	if ok, _, code := decodeResponse(Dispatch(env, conn(caller), request(ProtoDataStore, 0x7B, encodePID(0)))); ok || code != rmc.ResultInvalidArgument {
+		t.Fatalf("zero target follow: ok=%v code=%#x, want InvalidArgument", ok, code)
+	}
+}
+
+func TestSMM2AcceptToRejectRegions(t *testing.T) {
+	if got := smm2AcceptToRejectRegions(nil); len(got) != 0 {
+		t.Fatalf("nil accept -> %v, want empty", got)
+	}
+	if got := smm2AcceptToRejectRegions([]uint8{0, 1, 2, 3}); len(got) != 0 {
+		t.Fatalf("all accept [0,1,2,3] -> %v, want empty", got)
+	}
+	got := smm2AcceptToRejectRegions([]uint8{2})
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 3 {
+		t.Fatalf("europe accept [2] -> %v, want [0 1 3]", got)
+	}
+	got = smm2AcceptToRejectRegions([]uint8{0, 2})
+	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
+		t.Fatalf("asia+europe accept [0,2] -> %v, want [1 3]", got)
+	}
+}

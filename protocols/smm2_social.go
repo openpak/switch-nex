@@ -75,11 +75,34 @@ func readU8List(r *rmc.Reader) ([]uint8, error) {
 	return out, nil
 }
 
+// smm2AcceptToRejectRegions converts an accept_regions list (sent by SMM2 v3.0.3
+// methods 0x32, 0x33, 0x34, 0x39 @ 0x14d18b4..0x14d1b9c: [0,1,2,3] for All, [2] for Europe)
+// into the equivalent reject_regions complement over SMM2's four regions (0..3).
+// An empty list is treated as unfiltered (all regions).
+func smm2AcceptToRejectRegions(accept []uint8) []uint8 {
+	if len(accept) == 0 {
+		return nil
+	}
+	var allowed [4]bool
+	for _, r := range accept {
+		if r < 4 {
+			allowed[r] = true
+		}
+	}
+	var rej []uint8
+	for r := uint8(0); r < 4; r++ {
+		if !allowed[r] {
+			rej = append(rej, r)
+		}
+	}
+	return rej
+}
+
 func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Reader) ([]byte, bool) {
 	full, hasFull := env.SMM2.(SMM2FullBackend)
 	switch msg.MethodID {
 	case 0x32, 0x34: // 50 SearchUsersUserPoint, 52 SearchUsersBattleMode
-		// Param: u32 option, buffer/list<u8> reject_regions, ResultRange
+		// Param: u32 option, list<u8> accept_regions, ResultRange
 		_, p, err := r.Struct()
 		if err != nil || r.Remaining() != 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
@@ -87,7 +110,7 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 		if _, err := p.U32(); err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		rej, err := readU8List(p)
+		accept, err := readU8List(p)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
@@ -104,14 +127,14 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 		if !hasFull {
 			return success(msg, smm2WriteRankedUsers(ctx, env, nil, true)), true
 		}
-		entries, reachedEnd, err := full.RankUsers(ctx, board, 0, rej, int(min(off, 10000)), int(min(max(size, 1), 100)))
+		entries, reachedEnd, err := full.RankUsers(ctx, board, 0, smm2AcceptToRejectRegions(accept), int(min(off, 10000)), int(min(max(size, 1), 100)))
 		if err != nil {
 			return errorResp(msg, rmc.ResultSystemError), true
 		}
 		return success(msg, smm2WriteRankedUsers(ctx, env, entries, reachedEnd)), true
 
 	case 0x33, 0x39: // 51 SearchUsersEndlessMode, 57 SearchUsersClearRanking
-		// Param: u8 difficulty/subboard, u32 option, list<u8> reject_regions, ResultRange
+		// Param: u8 difficulty/subboard, u32 option, list<u8> accept_regions, ResultRange
 		_, p, err := r.Struct()
 		if err != nil || r.Remaining() != 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
@@ -123,7 +146,7 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 		if _, err := p.U32(); err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
-		rej, err := readU8List(p)
+		accept, err := readU8List(p)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
@@ -147,7 +170,7 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 		if !hasFull {
 			return success(msg, smm2WriteRankedUsers(ctx, env, nil, true)), true
 		}
-		entries, reachedEnd, err := full.RankUsers(ctx, board, sub, rej, int(min(off, 10000)), int(min(max(size, 1), 100)))
+		entries, reachedEnd, err := full.RankUsers(ctx, board, sub, smm2AcceptToRejectRegions(accept), int(min(off, 10000)), int(min(max(size, 1), 100)))
 		if err != nil {
 			return errorResp(msg, rmc.ResultSystemError), true
 		}

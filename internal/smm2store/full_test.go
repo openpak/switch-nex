@@ -576,17 +576,190 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	rcw.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1); w.String("test report"); w.U32(0) })
 	mustCall(playerB, 0x8B, rcw.Bytes())
 
-	// 13. Leaderboards (50 Maker Points, 51 Endless, 52 Battle, 57 Clears, 58 Weekly).
+	// 13. Leaderboards (50 Maker Points, 51 Endless, 52 Battle, 57 Clears, 58 Weekly)
+	// and high-bit 64-bit PID Follow/Unfollow + region normalization migration.
+	var (
+		emuES   uint64 = 0x9123456789abcdef // bit-63 PID, Spain country, USen emulator language=1
+		switchE uint64 = 0x8000000000002001 // bit-63 PID, Spain country, EUes Switch language=7
+	)
+	for _, m := range []struct {
+		pid     uint64
+		name    string
+		lang    uint8
+		country string
+	}{
+		{emuES, "nekochacho", 1, "ES"},
+		{switchE, "Urylen", 7, "ES"},
+	} {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(w *rmc.Writer) {
+			w.String(m.name)
+			w.StructOf(0, func(w *rmc.Writer) { w.U16(0); w.U16(0); w.U16(0); w.U16(0) })
+			w.QBuffer([]byte{1})
+			w.U8(m.lang)
+			w.String(m.country)
+			w.String("dev")
+		})
+		mustCall(m.pid, 0x2F, w.Bytes())
+	}
+	// Follow/Unfollow with bit-63 PIDs (both caller and target >= 2^63).
+	hbf := rmc.NewWriter()
+	hbf.U64(switchE)
+	mustCall(emuES, 0x7B, hbf.Bytes())
+	hbl := rmc.NewWriter()
+	hbl.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+	})
+	if n, _ := rmc.NewReader(mustCall(emuES, 0xA8, hbl.Bytes())).ListHeader(); n != 1 {
+		t.Fatalf("SearchUsersFolloweeV2 for bit-63 PIDs count=%d, want 1", n)
+	}
+	mustCall(emuES, 0x7C, hbf.Bytes())
+	if n, _ := rmc.NewReader(mustCall(emuES, 0xA8, hbl.Bytes())).ListHeader(); n != 0 {
+		t.Fatalf("SearchUsersFolloweeV2 after bit-63 unfollow count=%d, want 0", n)
+	}
+
+	// emuES clears both c1 and c2 (2 clears); switchE clears c1 (1 clear); playerB already cleared c1 (1 clear, US).
+	postClear := func(pid, cid uint64, ms uint32) {
+		t.Helper()
+		pw := rmc.NewWriter()
+		pw.StructOf(1, func(w *rmc.Writer) {
+			w.U64(cid)
+			w.U32(1)
+			w.U32(ms)
+			w.U8(1)
+			w.StructOf(0, func(pos *rmc.Writer) { pos.U64(0); pos.U16(0); pos.U16(0); pos.Bool(false) })
+			w.String("")
+			w.U32(0)
+			w.U8(0)
+			w.String("")
+		})
+		mustCall(pid, 0x60, pw.Bytes())
+	}
+	postClear(emuES, c1, 14000)
+	postClear(emuES, c2, 16000)
+	postClear(switchE, c1, 18000)
+
+	// Helper to decode (List<UserInfo>, List<u32> ranks, bool reachedEnd) from ranking methods.
+	parseRanking := func(body []byte) (pids []uint64, ranks []uint32) {
+		t.Helper()
+		rr := rmc.NewReader(body)
+		n, err := rr.ListHeader()
+		if err != nil {
+			t.Fatalf("ranking users list: %v", err)
+		}
+		for range n {
+			_, u, err := rr.Struct()
+			if err != nil {
+				t.Fatalf("ranking UserInfo: %v", err)
+			}
+			pid, _ := u.U64()
+			pids = append(pids, pid)
+		}
+		nr, err := rr.ListHeader()
+		if err != nil || nr != n {
+			t.Fatalf("ranking ranks list n=%d want %d err=%v", nr, n, err)
+		}
+		for range nr {
+			rk, _ := rr.U32()
+			ranks = append(ranks, rk)
+		}
+		return pids, ranks
+	}
+
+	// SMM2 v3.0.3 sends accept_regions=[0,1,2,3] for "All regions" on 0x39 (Clears).
+	// Expected: #1 emuES (2 clears), #2 playerB & switchE tied (1 clear each); 0-clear players excluded.
+	cwAll := rmc.NewWriter()
+	cwAll.StructOf(0, func(w *rmc.Writer) {
+		w.U8(0) // Clears
+		w.U32(0xFFFF)
+		w.List(4)
+		w.U8(0)
+		w.U8(1)
+		w.U8(2)
+		w.U8(3)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+	})
+	allPIDs, allRanks := parseRanking(mustCall(emuES, 0x39, cwAll.Bytes()))
+	if len(allPIDs) != 3 || allPIDs[0] != emuES || allRanks[0] != 1 || allRanks[1] != 2 || allRanks[2] != 2 {
+		t.Fatalf("Clears (All [0,1,2,3]) = pids=%v ranks=%v, want [#1=%d, #2 tied x2]", allPIDs, allRanks, emuES)
+	}
+
+	// SMM2 v3.0.3 sends accept_regions=[2] for "Europe" on 0x39 (Clears).
+	// Expected: #1 emuES (ES, lang=1 -> region=2), #2 switchE (ES, lang=7 -> region=2); US playerB excluded.
+	cwEU := rmc.NewWriter()
+	cwEU.StructOf(0, func(w *rmc.Writer) {
+		w.U8(0)
+		w.U32(0xFFFF)
+		w.List(1)
+		w.U8(2)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(20) })
+	})
+	euPIDs, euRanks := parseRanking(mustCall(emuES, 0x39, cwEU.Bytes()))
+	if len(euPIDs) != 2 || euPIDs[0] != emuES || euPIDs[1] != switchE || euRanks[0] != 1 || euRanks[1] != 2 {
+		t.Fatalf("Clears (Europe [2]) = pids=%v ranks=%v, want [#1=%d, #2=%d]", euPIDs, euRanks, emuES, switchE)
+	}
+
+	// 0x32 (Maker Points) & 0x34 (Battle) with SMM2 v3.0.3 accept_regions=[0,1,2,3].
 	for _, m := range []uint32{0x32, 0x34} {
 		lw := rmc.NewWriter()
 		lw.StructOf(0, func(w *rmc.Writer) {
 			w.U32(0xFFFF)
-			w.EmptyList()
+			w.List(4)
+			w.U8(0)
+			w.U8(1)
+			w.U8(2)
+			w.U8(3)
 			w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
 		})
-		if n, _ := rmc.NewReader(mustCall(playerB, m, lw.Bytes())).ListHeader(); n == 0 {
-			t.Fatalf("leaderboard %#x returned 0 users", m)
+		if pids, _ := parseRanking(mustCall(playerB, m, lw.Bytes())); len(pids) == 0 {
+			t.Fatalf("leaderboard %#x with accept [0,1,2,3] returned 0 users", m)
 		}
+	}
+
+	// 0x3A (Weekly Maker Points) sends reject_regions=[] for All and [0,1,3] for Europe.
+	twAll := rmc.NewWriter()
+	twAll.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
+		w.EmptyList()
+	})
+	if pids, _ := parseRanking(mustCall(playerB, 0x3A, twAll.Bytes())); len(pids) != 1 || pids[0] != makerA {
+		t.Fatalf("Weekly Maker Points (All reject=[]) = %v, want [%d]", pids, makerA)
+	}
+	twEU := rmc.NewWriter()
+	twEU.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
+		w.List(3)
+		w.U8(0)
+		w.U8(1)
+		w.U8(3)
+	})
+	if pids, _ := parseRanking(mustCall(playerB, 0x3A, twEU.Bytes())); len(pids) != 0 {
+		t.Fatalf("Weekly Maker Points (Europe reject=[0,1,3]) = %v, want [] (makerA is US)", pids)
+	}
+
+	// Verify one-time normalizeUserRegions startup migration converts legacy language codes in region.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM smm2.schema_migrations WHERE id='20261223_normalize_smm2_user_regions'`); err != nil {
+		t.Fatalf("clear region migration marker: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE smm2.users SET region=1, language=0 WHERE pid=$1`, int64(emuES)); err != nil {
+		t.Fatalf("simulate legacy region=1 for ES emulator: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE smm2.users SET region=7, language=0 WHERE pid=$1`, int64(switchE)); err != nil {
+		t.Fatalf("simulate legacy region=7 for ES switch: %v", err)
+	}
+	if err := s.normalizeUserRegions(ctx); err != nil {
+		t.Fatalf("normalizeUserRegions #1: %v", err)
+	}
+	uEmu, _, err := s.GetUser(ctx, emuES)
+	if err != nil || uEmu.Language != 1 || uEmu.Region != 2 {
+		t.Fatalf("after normalizeUserRegions emuES = %+v (err=%v), want Language=1 Region=2", uEmu, err)
+	}
+	uSw, _, err := s.GetUser(ctx, switchE)
+	if err != nil || uSw.Language != 7 || uSw.Region != 2 {
+		t.Fatalf("after normalizeUserRegions switchE = %+v (err=%v), want Language=7 Region=2", uSw, err)
 	}
 
 	// 14. Read API (/v1/courses tags + /v1/worlds).

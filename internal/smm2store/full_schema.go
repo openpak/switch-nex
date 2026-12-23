@@ -1,6 +1,7 @@
 package smm2store
 
 const fullSchema = `
+ALTER TABLE smm2.users ADD COLUMN IF NOT EXISTS language smallint NOT NULL DEFAULT 0;
 ALTER TABLE smm2.users ADD COLUMN IF NOT EXISTS comments_enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE smm2.users ADD COLUMN IF NOT EXISTS tags_enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE smm2.users ADD COLUMN IF NOT EXISTS is_official boolean NOT NULL DEFAULT false;
