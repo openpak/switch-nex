@@ -18,6 +18,7 @@ import (
 const (
 	nsR2Board  = "r2board"  // key "<category>/<pid>" -> nexUniqueID, misc u64, score u32
 	nsR2Common = "r2common" // key "<pid>" -> JSON
+	nsRkBoard  = "rkboard"  // key "<category>/<pid>" -> JSON rkEntry
 	nsRkCommon = "rkcommon" // key "<pid>" -> raw blob
 	nsFestVote = "festvote" // key "<festival>/<pid>" -> team u8
 	nsFestSum  = "festsum"  // key "<festival>" -> 3 x u64 team scores
@@ -112,6 +113,15 @@ func (e *Env) hydrate() {
 				}
 				e.r2common.put(pid, r2Common{userName: j.Name, mii: j.Mii, binaryData: j.Bin})
 				n++
+			}
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsRkBoard); err == nil {
+			for _, v := range m {
+				var en rkEntry
+				if json.Unmarshal(v, &en) == nil && en.PID != 0 {
+					e.ranking.loadScoreMem(en)
+					n++
+				}
 			}
 		}
 		if m, err := e.Scores.Blobs(ctx, e.Name, nsRkCommon); err == nil {
@@ -382,6 +392,11 @@ func (e *Env) keepR2NamedBoard(board string, en r2Entry) {
 func (e *Env) keepR2Common(pid uint64, c r2Common) {
 	b, _ := json.Marshal(r2CommonJSON{Name: c.userName, Mii: c.mii, Bin: c.binaryData})
 	e.putBlob(nsR2Common, fmt.Sprintf("%x", pid), b)
+}
+
+func (e *Env) keepRkBoard(en rkEntry) {
+	b, _ := json.Marshal(en)
+	e.putBlob(nsRkBoard, fmt.Sprintf("%d/%x", en.Category, en.PID), b)
 }
 
 func (e *Env) keepFestVote(id uint32, pid uint64, team uint8) {

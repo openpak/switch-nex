@@ -1,54 +1,64 @@
 # Lethal League Blaze
 
-Lethal League Blaze (`01003AB00983C000`, base v0) is registered in
-`cmd/switch-nexd` as `lethal-league-blaze` (port base 23170). It
-shares the existing transport, account resolution, matchmaking and
-NAT/notification handlers. No new proprietary backend is introduced.
-This is an initial profile for client testing, not gameplay-verified
-support.
+Lethal League Blaze (`01003AB00983C000`, current retail update `v196608`
+`01003AB00983C800`) is registered in `cmd/switch-nexd` as
+`lethal-league-blaze` (port base `23170`: auth TLS `23170`, secure TLS `23171`,
+healthz HTTP `23172`). It shares the existing transport, account resolution,
+matchmaking, and NAT/notification handlers. No custom HTTP/HTTPS backend is
+used.
+
+## Build comparison (base v0 vs update v196608)
+
+| Build | Title / Version | NEX SDK | Pia SDK | Pia Station Shape |
+| --- | --- | --- | --- | --- |
+| Base `v0` (`1.14`, obsolete) | `01003AB00983C000` | NEX `4.6.2` (`NEX-for-NX-4_6_2-S640-20180920`) + `NEX_MM` | Pia `5.14.0` + `PIA_UNITY-0.13.0` | Pre-5.19 (`LegacyPia`) |
+| Current `v196608` | `01003AB00983C800` | NEX `4.6.3` (`NintendoSDK-NEX-for_NX-4_6_3-S820-20190417-ja`) + `NEX_MM` | Pia `5.20.0` (`PiaNex-5_20_0-forNEX-4_6_3`, `Pia-5_20_0`) | Post-5.19 (`Pia519`) |
+
+Because the current retail update (`v196608`) ships Pia `5.20.0` (past the
+5.19 cutover), `cmd/switch-nexd` registers `lethal-league-blaze` with
+`protocols.Pia519()` (`type=0x0B` + `Pa`).
 
 ## Client facts and provenance
 
-The source is the owner's base dump
-(`/mnt/media/Emulation/roms/switch/Games/Lethal League Blaze
-[01003AB00983C000][v0].nsp`), extracted during the 88-game sweep. Raw
-inputs and extraction tools remain outside the repository in
-`~/REPOS/Openpak/local-notes`
-(`main.bin` decompressed NSO, `main.nso`,
-`global-metadata.dat`). Only sanitized constants and instruction
-observations are recorded here. Recon:
-`local-notes`.
+Verified from static binary analysis of the retail `v196608` AArch64 `main`
+ELF (0-based module virtual addresses) and Unity 2017.4.17f1 IL2CPP metadata
+(v24.1). Only sanitized constants and instruction observations are recorded
+here; the PRUDP access key is supplied at runtime via vault/environment and is
+never committed to source.
 
-| Title | Application ID | Game server ID | Public PRUDP access key | SDK |
+| Title | Application ID | Game server ID | Public PRUDP access key | SDK (`v196608`) |
 | --- | --- | --- | --- | --- |
-| Lethal League Blaze | `01003AB00983C000` | `21117E00` | `REDACTED_KEY` | NEX 4.6.2, Pia 5.14.0, PIA_UNITY 0.13.0 |
+| Lethal League Blaze | `01003AB00983C000` / `01003AB00983C800` | `0x21117E00` | `REDACTED_KEY` | NEX `4.6.3`, Pia `5.20.0`, `NEX_MM` |
 
-- Unity 2017.4.17f1 IL2CPP (metadata v24.1). No managed
-  `GAME_SERVER_*` constants exist (unlike SpeedRunners/Gang
-  Beasts); the pair is same-struct native construction in
-  `PiaSettings::GetInternetInitSettings` (native `0x10cfb80`):
-  the ID is built into `w21` at `0x10cfc28` (`mov w21, #0x7e00`)
-  / `0x10cfc2c` (`movk w21, #0x2111, lsl #16`) and stored at
-  `[x19+0x1c]` (`0x10cfc50`), while the key string object from
-  literal slot `0x33461F0` (pointer `0x35AFB70`, the managed
-  literal `"REDACTED_KEY"`) lands at `[x19+0x20]`. The
-  `0xC800`-tag/ID/key layout matches the SpeedRunners and Gang
-  Beasts config structs exactly.
-- The auth hostname formats `g%08x` at runtime
-  (`g%08x-%%.s.n.srv.nintendo.net` at rodata `0x299efe1`, loaded at
-  `0x217f2b0`; the ID is read from the NEX config at `[x19+0x164]`),
-  so the derived SNI is `g21117e00-lp1.s.n.srv.nintendo.net` —
-  not yet observed on the wire.
-- Negative search: no 8-hex NUL-delimited literal in native
-  `.rodata`, no 8-char managed literal besides the key, no RomFS
-  config copy — the slot-pointer→literal match is the key's only
-  static witness besides its shape and struct slot.
-- Addresses are virtual addresses in the decompressed base `main`
-  (text base 0).
-- Markers: `SDK MW+Nintendo+NEX-4_6_2-`,
-  `SDK MW+Nintendo+Pia-5_14_0`, `MatchmakeExtension`,
-  `NexNetwork`, `NgsFacade`, `nn::pia::nex::NexMatch*Job` RTTI
-  (Create/Destroy/Browse/Random/Join/Leave), `FixMath.NET`
-  rollback netcode, LDN. Host strings are the generic
-  `n/p/s.n.srv.nintendo.net` (plus `nncs1/2`) only; no baked
-  `g<id>-lp1` hostname.
+- Same-struct native construction in `PiaSettings::GetInternetInitSettings`
+  (`0x10cfb80`): game server ID `0x21117E00` is materialized into `w21` at
+  `0x10cfc28` (`mov w21, #0x7e00`) / `0x10cfc2c` (`movk w21, #0x2111, lsl #16`)
+  and stored at `[x19+0x1c]` (`0x10cfc50`), while the access key string object
+  from literal slot `0x33461f0` (`-> 0x35afb70`) lands at `[x19+0x20]`.
+- Auth host formats `g%08x-%%.s.n.srv.nintendo.net` (`0x299efe1`, formatted at
+  `0x217f2b4`, resolved via `nn::nsd::ResolveEx` at `0x217f2d8`, wrapped as
+  `https://%s/`), yielding `g21117e00-lp1.s.n.srv.nintendo.net`.
+- Transport: PRUDPLite v1 over WebSocket/TLS (`Sec-WebSocket-Protocol: NEX`,
+  `StationScheme = "prudps"`, `stream=10;sid=1;type=2`).
+- Auth shape: `JobSigloLogin` -> `acc:u0` NSA ID token -> `TicketGranting`
+  (`0x0A`) method `0x06` (`ValidateAndRequestTicketWithParam`); method `0x02`
+  (`LoginEx`) is not linked in `v196608`.
+- Active protocols (verified from `ProtocolClient` RTTI and `WriteMethodID`
+  call sites):
+  - `NATTraversal` (`0x03`): `0x03`–`0x06` + callbacks `0x8001`–`0x8007`
+  - `TicketGranting` (`0x0A`): `0x03`, `0x06`
+  - `SecureConnection` (`0x0B`): `0x01`, `0x02`, `0x04`, `0x07`, `0x08`
+  - `Notification` (`0x0E`) and `NintendoNotification` (`0x64`)
+  - `MatchMaking` (`0x15`): `0x02`, `0x29`, `0x2A`, `0x2C`
+  - `MatchMakingExt` (`0x32`): `0x01` (`EndParticipation`)
+  - `MatchmakeExtension` (`0x6D`): sessions (`0x01`, `0x02`, `0x08`, `0x0B`,
+    `0x0C`, `0x22`, `0x24`, `0x25`, `0x26`, `0x27`, `0x28`, `0x29`, `0x2C`,
+    `0x30`, `0x31`, `0x32`, `0x33`, `0x34`) and PiaNex community helpers
+    (`0x11`–`0x16`, `0x36`). `FindByParticipant` stays off until confirmed on a
+    two-console friend join (`PlatformSwitch::KFindFriendHosts`).
+- Verified absent (zero `ProtocolClient` RTTI symbols): DataStore (`0x73`),
+  Ranking (`0x70`), Ranking2 (`0x7A`), MatchmakeReferee (`0x78`), Utility
+  (`0x6E`), Messaging (`0x17`), Presence (`0x79`), and custom game HTTP APIs.
+- Remaining verification: live routed `v196608` boot confirming `Pia519()`
+  registration, CONNECT signature verification with runtime-injected key, and
+  two-console P2P/friend-join flow.

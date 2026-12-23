@@ -895,6 +895,10 @@ func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, c
 		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (mode)", env.Name, candidate.GID, redact.Tag(c.PID))
 		return false
 	}
+	if env.Name == "speedrunners" && !allAttribsMatch(g.sess, criteria) {
+		log.Printf("[%s] matchmake: gid=%d skipped for pid=%s (attributes)", env.Name, candidate.GID, redact.Tag(c.PID))
+		return false
+	}
 	if env.Name == "risk-of-rain-returns" {
 		if RoRRIsFriendsLobby(candidate) || RoRRIsPrivateLobby(candidate) {
 			return false
@@ -1110,6 +1114,36 @@ func modeAttrMatch(room *Session, criteria []*searchCriteria) bool {
 			continue
 		}
 		if numberMatch(c.Attribs[0], uint64(room.Attributes[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+// allAttribsMatch reports whether a stored room satisfies at least one search
+// criterion across GameMode and every non-empty attribute slot (exact values
+// or "min,max" ranges). Used by titles like SpeedRunners whose 6-attribute
+// matchmaking filters protocol version, rank window, local player count, and
+// gameMode simultaneously.
+func allAttribsMatch(room *Session, criteria []*searchCriteria) bool {
+	if len(criteria) == 0 {
+		return true
+	}
+	for _, c := range criteria {
+		if c.GameMode != "" && !numberMatch(c.GameMode, uint64(room.GameMode)) {
+			continue
+		}
+		ok := true
+		for i, expr := range c.Attribs {
+			if expr == "" {
+				continue
+			}
+			if i >= len(room.Attributes) || !numberMatch(expr, uint64(room.Attributes[i])) {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			return true
 		}
 	}

@@ -1,10 +1,11 @@
-// Ranking (0x70) — the common-data profile store and the competition surface.
+// Ranking (0x70) — the common-data profile store, generic Ranking v1 boards,
+// and the competition surface.
 //
-//	0x01 UploadScore              -> bool true; the score is acknowledged, not stored
+//	0x01 UploadScore              -> bool true; stored per category/player (+ scorestore)
 //	0x04 UploadCommonData        -> empty; the profile blob is kept per player
-//	0x09 GetRanking              -> empty RankingResult
-//	0x0C GetRankingByPIDList     -> empty RankingResult
-//	0x0D GetRankingByUniqueIDList-> empty RankingResult
+//	0x09 GetRanking              -> RankingResult (MK8D backend or generic board)
+//	0x0C GetRankingByPIDList     -> RankingResult
+//	0x0D GetRankingByUniqueIDList-> RankingResult
 //	0x10 GetCompetitionRanking   -> empty board
 //	0x11 SubmitScore             -> bool true for MK8D; ONE zero byte otherwise
 //	0x12 GetCompetitionInfo      -> empty competition list
@@ -29,7 +30,9 @@ package protocols
 import (
 	"fmt"
 	"log"
+	"sort"
 	"sync"
+	"time"
 
 	emit "github.com/openpak/rewards-emit"
 
@@ -61,9 +64,22 @@ const commonDataMaxEntries = 512
 // commonDataMaxLen bounds one stored profile.
 const commonDataMaxLen = 4096
 
+type rkEntry struct {
+	PID        uint64    `json:"pid"`
+	UniqueID   uint64    `json:"uid,omitempty"`
+	Category   uint32    `json:"cat"`
+	Score      uint32    `json:"score"`
+	OrderBy    uint8     `json:"order"`
+	UpdateMode uint8     `json:"update_mode,omitempty"`
+	Groups     []byte    `json:"groups,omitempty"`
+	Param      uint64    `json:"param,omitempty"`
+	Updated    time.Time `json:"updated"`
+}
+
 type rankingStore struct {
 	mu     sync.Mutex
 	common map[uint64][]byte
+	boards map[uint32]map[uint64]rkEntry
 }
 
 func (rs *rankingStore) putMem(pid uint64, blob []byte) {
@@ -84,6 +100,199 @@ func (rs *rankingStore) get(pid uint64) []byte {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	return rs.common[pid]
+}
+
+func (rs *rankingStore) loadScoreMem(en rkEntry) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.boards == nil {
+		rs.boards = map[uint32]map[uint64]rkEntry{}
+	}
+	if rs.boards[en.Category] == nil {
+		rs.boards[en.Category] = map[uint64]rkEntry{}
+	}
+	en.Groups = append([]byte(nil), en.Groups...)
+	rs.boards[en.Category][en.PID] = en
+}
+
+func (rs *rankingStore) putScoreMem(en rkEntry) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.boards == nil {
+		rs.boards = map[uint32]map[uint64]rkEntry{}
+	}
+	if rs.boards[en.Category] == nil {
+		rs.boards[en.Category] = map[uint64]rkEntry{}
+	}
+	if old, ok := rs.boards[en.Category][en.PID]; ok && en.UpdateMode == 0 {
+		if en.OrderBy == 0 && en.Score >= old.Score {
+			return false
+		}
+		if en.OrderBy == 1 && en.Score <= old.Score {
+			return false
+		}
+	}
+	en.Groups = append([]byte(nil), en.Groups...)
+	rs.boards[en.Category][en.PID] = en
+	return true
+}
+
+func (rs *rankingStore) putScore(env *Env, pid, uid uint64, sd RankingScore) {
+	if sd.OrderBy > 1 || sd.UpdateMode > 1 {
+		return
+	}
+	now := time.Now().UTC()
+	if env.now != nil {
+		now = env.now().UTC()
+	}
+	en := rkEntry{
+		PID:        pid,
+		UniqueID:   uid,
+		Category:   sd.Category,
+		Score:      sd.Score,
+		OrderBy:    sd.OrderBy,
+		UpdateMode: sd.UpdateMode,
+		Groups:     append([]byte(nil), sd.Groups...),
+		Param:      sd.Param,
+		Updated:    now,
+	}
+	if rs.putScoreMem(en) {
+		env.keepRkBoard(en)
+	}
+}
+
+func (rs *rankingStore) query(env *Env, caller uint64, q RankQuery) ([]RankRow, int) {
+	rs.mu.Lock()
+	cat := rs.boards[q.Category]
+	if len(cat) == 0 {
+		rs.mu.Unlock()
+		return nil, 0
+	}
+	entries := make([]rkEntry, 0, len(cat))
+	for _, en := range cat {
+		if q.GroupIndex != 0xFF && !(len(en.Groups) > int(q.GroupIndex) && en.Groups[q.GroupIndex] == q.GroupNum) {
+			continue
+		}
+		entries = append(entries, en)
+	}
+	rs.mu.Unlock()
+	if len(entries) == 0 {
+		return nil, 0
+	}
+	asc := entries[0].OrderBy == 0
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.Score != b.Score {
+			if asc {
+				return a.Score < b.Score
+			}
+			return a.Score > b.Score
+		}
+		if !a.Updated.Equal(b.Updated) {
+			return a.Updated.Before(b.Updated)
+		}
+		return a.PID < b.PID
+	})
+	if q.Mode == RankModeFriendRange || q.Mode == RankModeFriendNear {
+		friendSet := map[uint64]bool{caller: true}
+		if q.Self != 0 {
+			friendSet[q.Self] = true
+		}
+		for _, f := range env.FriendPIDs(caller) {
+			friendSet[f] = true
+		}
+		filtered := entries[:0]
+		for _, en := range entries {
+			if friendSet[en.PID] {
+				filtered = append(filtered, en)
+			}
+		}
+		entries = filtered
+		if len(entries) == 0 {
+			return nil, 0
+		}
+	}
+	total := len(entries)
+	ranked := make([]RankRow, total)
+	for i, en := range entries {
+		order := uint32(i + 1)
+		if q.Calc == 0 && i > 0 && entries[i].Score == entries[i-1].Score {
+			order = ranked[i-1].Order
+		}
+		ranked[i] = RankRow{
+			PID:      en.PID,
+			UniqueID: en.UniqueID,
+			Order:    order,
+			Category: en.Category,
+			Score:    en.Score,
+			Groups:   append([]byte(nil), en.Groups...),
+			Param:    en.Param,
+			Updated:  en.Updated,
+		}
+	}
+	length := int(q.Length)
+	if length == 0 || length > 255 {
+		length = 20
+	}
+	var selected []RankRow
+	switch {
+	case q.PIDs != nil:
+		want := map[uint64]bool{}
+		for _, p := range q.PIDs {
+			want[p] = true
+		}
+		for _, row := range ranked {
+			if want[row.PID] {
+				selected = append(selected, row)
+				if len(selected) >= length {
+					break
+				}
+			}
+		}
+	case q.UniqueIDs != nil:
+		want := map[uint64]bool{}
+		for _, u := range q.UniqueIDs {
+			want[u] = true
+		}
+		for _, row := range ranked {
+			if want[row.UniqueID] {
+				selected = append(selected, row)
+				if len(selected) >= length {
+					break
+				}
+			}
+		}
+	case q.Mode == RankModeSelf:
+		for _, row := range ranked {
+			if row.PID == q.Self {
+				selected = []RankRow{row}
+				break
+			}
+		}
+	case q.Mode == RankModeAround || q.Mode == RankModeFriendNear:
+		for i, row := range ranked {
+			if row.PID == q.Self {
+				start := max(0, i-length/2)
+				if len(ranked) > length && start > len(ranked)-length {
+					start = len(ranked) - length
+				}
+				end := min(len(ranked), start+length)
+				selected = ranked[start:end]
+				break
+			}
+		}
+	default:
+		off := min(int(q.Offset), RankingMaxOffset)
+		if off < len(ranked) {
+			limit := min(length, RankingMaxOffset-off)
+			end := min(len(ranked), off+limit)
+			selected = ranked[off:end]
+		}
+	}
+	for i := range selected {
+		selected[i].CommonData = rs.get(selected[i].PID)
+	}
+	return selected, total
 }
 
 func rankingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
@@ -170,18 +379,20 @@ func logUploadScore(env *Env, c *prudplite.Connection, body []byte) {
 		env.Name, redact.Tag(c.PID), sd.Category, sd.Score, sd.OrderBy, sd.UpdateMode, sd.Groups, sd.Param)
 }
 
-// storeUploadScore keeps the score when the title has a store.
+// storeUploadScore keeps the score in the title's backend (MK8D) or generic
+// Ranking v1 board + scorestore.
 func storeUploadScore(env *Env, c *prudplite.Connection, body []byte) {
 	r := rmc.NewReader(body)
 	sd, err := readRankingScoreData(r)
 	if err != nil {
 		return
 	}
+	uid, _ := r.U64()
 	if env.courses() == nil {
 		keepScore(env, c.PID, sd)
+		env.ranking.putScore(env, c.PID, uid, sd)
 		return
 	}
-	uid, _ := r.U64()
 	ctx, cancel := ctxDB()
 	defer cancel()
 	if _, err := env.courses().UploadScore(ctx, c.PID, uid, sd); err != nil {

@@ -297,67 +297,54 @@ var titles = []title{
 		}
 	}},
 	{"rivals-of-aether", 23160, "", func(e *protocols.Env) {
-		// Rivals of Aether (0100D2700DE7C000, game server
-		// 2A28FB00 = 706199552). GameMaker Studio 2 runner, NEX
-		// 4.6.4 with MM/R2/VS modules; no Pia banner in the
-		// binary. The pair shares one GameMaker literal pool in
-		// the update (v655360) main: the key "" sits at
-		// file offset 0x417ce95 between the NEX login format
-		// strings ("Error! NEX log in failed because the user
-		// is offline", "Error during NEX login", "NEX login
-		// successful", "NEX online token is ..."), and the
-		// double 706199552.0 (f64 bytes 000000807d14c541)
-		// follows at 0x417cee8, 83 bytes later — the complete
-		// literal set of the GML NEX-login function. Both
-		// literals occur exactly once in the 76.8 MB main; the
-		// ID fits the third-party shape (low byte 0x00, high
-		// byte in the measured 0x21-0x2F range) and the key
-		// fits the 8-hex-char access-key convention. Same-pool
-		// evidence, one step below same-call construction.
+		// Rivals of Aether (0100D2700DE7C000, update v655360, game server
+		// 0x2A28FB00 = 707328768). GameMaker Studio 2 YYC runner (7.7.1.438),
+		// NEX 4.6.4 with MM/R2/VS modules (no Pia banner). Direct same-call
+		// provenance: gml_Script_switch_attempt_nex_login (0x225f7e0) passes
+		// 707328768.0 (0x2A28FB00, f64 bytes 000000807d14c541 at 0x417cde8)
+		// and the access key string (0x417cd95) to switch_gameserver_login_user
+		// (0x39bea50) -> NgsFacade::Login (0x3a9b2f0, timeout 60000 ms).
 		// Static provenance: docs/rivals-of-aether.md.
-		// Runtime/DNS confirmation still needs the first
-		// routed boot (derived SNI g2a28fb00-lp1).
+		// Runtime/DNS confirmation still needs the first routed boot
+		// (derived SNI g2a28fb00-lp1.s.n.srv.nintendo.net).
 		//
-		// The binary links MatchmakeExtension (+DDL),
-		// MatchmakeReferee (round arbitration),
-		// MatchmakeSession/RendezVous session passwords,
-		// Ranking/Ranking2 and Secure PRUDP (both prudp:/
-		// and prudps: schemes); only the matchmaking set
-		// plus the referee flag is registered until the
-		// first boot's NotImplemented log shows what the
-		// game actually calls. No Pia version measured, so
-		// the pre-5.19 legacy shape is the measured-era
-		// choice, as for the NEX 4.6.x peers.
+		// Verified active protocols: NATTraversal (0x03),
+		// Matchmaking/MatchmakeProtocol2 (0x15/0x32), MatchmakeExtension
+		// (0x6D: 0x26/0x27/0x28/0x34), Ranking2 (0x7A: 0x01/0x03/0x05).
+		// MatchmakeReferee and Ranking v1 are not instantiated or called.
 		e.StationScheme = "prudps"
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
-		e.MatchmakeReferee = true
+		e.Ranking2 = true
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
 	}},
 	{"lethal-league-blaze", 23170, "", func(e *protocols.Env) {
-		// Lethal League Blaze (01003AB00983C000, game server
-		// 21117E00). Unity 2017.4.17f1 IL2CPP (metadata v24.1),
-		// NEX 4.6.2 with Pia 5.14.0 and PIA_UNITY 0.13.0; the pair
-		// is same-struct construction in PiaSettings
-		// ::GetInternetInitSettings (native 0x10cfb80): the ID is
-		// built into w21 at 0x10cfc28 (mov #0x7e00) / 0x10cfc2c
-		// (movk #0x2111, lsl #16) and stored at [x19+0x1c]
-		// (0x10cfc50), while the key string object from literal
-		// slot 0x33461F0 (pointer 0x35AFB70 = managed literal
-		// "") lands at [x19+0x20]. Static provenance:
-		// docs/lethal-league-blaze.md. Runtime/DNS confirmation
-		// still needs the first routed boot.
+		// Lethal League Blaze (01003AB00983C000, update v196608
+		// 01003AB00983C800, game server 0x21117E00). Unity 2017.4.17f1
+		// IL2CPP (metadata v24.1), NEX 4.6.3 (NEX_MM-4_6_3) + Pia 5.20.0
+		// (PiaNex-5_20_0-forNEX-4_6_3) on current v196608; obsolete base v0
+		// (1.14) shipped NEX 4.6.2 + Pia 5.14.0. Same-struct construction in
+		// PiaSettings::GetInternetInitSettings (0x10cfb80): ID materialized
+		// into w21 at 0x10cfc28/0x10cfc2c and stored at [x19+0x1c] (0x10cfc50),
+		// access key string from literal slot 0x33461f0 (-> 0x35afb70) stored
+		// at [x19+0x20]. Supply access key at runtime via env/config.
+		// Static provenance: docs/lethal-league-blaze.md.
 		//
-		// The binary links MatchmakeExtension, NATTraversal and
-		// NintendoAuth DDL with SecureConnection (no DataStore or
-		// Ranking); only the matchmaking set is registered until
-		// the first boot's NotImplemented log shows what the game
-		// actually calls. Pia 5.14.0 predates the 5.19 cutover, so
-		// the pre-5.19 legacy shape is the measured-era choice.
+		// Verified active protocols: NATTraversal (0x03), TicketGranting
+		// (0x0A: 0x03, 0x06; LoginEx 0x02 not linked), SecureConnection
+		// (0x0B), Notification (0x0E), MatchMaking (0x15), MatchMakingExt
+		// (0x32), NintendoNotification (0x64), MatchmakeExtension (0x6D).
+		// No DataStore, Ranking, Ranking2, or MatchmakeReferee (verified
+		// absent from ProtocolClient RTTI).
+		// Update v196608 ships Pia 5.20.0 (past the 5.19 cutover); verify
+		// on first routed boot if any console runs unpatched v0.
+		// KFindFriendHosts / MME 0x33 FindMatchmakeSessionByParticipant is
+		// compiled in; enable FindByParticipant once confirmed on a
+		// two-console friend join.
 		e.StationScheme = "prudps"
-		e.Pia = protocols.LegacyPia()
+		e.Pia = protocols.Pia519()
 		e.Match = protocols.NewMatchmakingStore()
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
@@ -742,29 +729,33 @@ var titles = []title{
 		e.FindByParticipant = true
 	}},
 	{"speedrunners", 22360, "", func(e *protocols.Env) {
-		// SpeedRunners (0100C8B00C4AE000, game server 2C186B00).
-		// Unity 2018.3.10f1 IL2CPP, NEX 4.6.3 with PiaNex 5.18.0;
-		// the ID/key pair is named managed constants in
-		// Assets.Switch.SwitchOnline (GAME_SERVER_ID = 739797760,
-		// GAME_SERVER_KEY = ""), consumed adjacently in
+		// SpeedRunners (0100C8B00C4AE000, game server 0x2C186B00 =
+		// 739797760). Unity 2018.3.10f1 IL2CPP (metadata v24.1),
+		// NEX 4.6.3 with PiaNex 5.18.0; the ID/key pair is named
+		// managed constants in Assets.Switch.SwitchOnline
+		// (GAME_SERVER_ID = 739797760, GAME_SERVER_KEY), consumed in
 		// InitFrameworkTask::Execute (ID built into w23 at
-		// 0x34db7c/0x34db80, stored at [x21+0x1c]; key string
-		// object at 0x3081E38 stored at [x21+0x20]) — same-call
-		// construction evidence, stronger than adjacent-config.
+		// 0x34db7c/0x34db80, stored at [x21+0x1c]; key string object
+		// at 0x3081E38 stored at [x21+0x20]) — same-call construction.
 		// Static provenance: docs/speedrunners.md. Runtime/DNS
 		// confirmation still needs the first routed boot (the game
 		// gates online behind a linked Nintendo Account; Harbor
 		// reaches that gate).
 		//
-		// The binary links DS/MM/R2/RK/SS/UT with Auth/Secure/NAT-T,
-		// Subscriber, Utility and Notification; only the matchmaking
-		// set is registered until the first boot's NotImplemented
-		// log shows what the game actually calls. Pia 5.18.0
-		// predates the 5.19 cutover, so the pre-5.19 legacy shape
-		// is the measured-era choice.
+		// Verified active protocols: NATTraversal (0x03),
+		// Authentication (0x0A), SecureConnection (0x0B), Notification
+		// (0x0E), MatchMaking (0x15), MatchMakingExt (0x32),
+		// NintendoNotificationEvent (0x64), 6-attribute
+		// MatchmakeExtension (0x6D), and Ranking v1 (0x70: 0x01
+		// UploadScore, 0x04 UploadCommonData, 0x09 GetRanking).
+		// Utility, DataStore, Subscriber and Ranking2 are linked in
+		// NexPlugin with zero callers. Pia 5.18.0 predates the 5.19
+		// cutover, so the pre-5.19 legacy shape is the measured-era
+		// choice.
 		e.StationScheme = "prudps"
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
+		e.Ranking = true
 		e.FinalizeCreateSession = true
 		e.JoinEchoSession = true
 		e.JoinRecapParticipate = true
@@ -814,31 +805,31 @@ var titles = []title{
 		e.DataStore = protocols.DSEmptyList
 	}},
 	{"gang-beasts", 22390, "", func(e *protocols.Env) {
-		// Gang Beasts (0100D58012E12000, game server 2F56A000).
-		// Unity 2020.3.5f1 IL2CPP (metadata v29), NEX 4.6.5 with
-		// PiaNex 5.36.0-forNEX-4_6_5; the pair is named managed
-		// constants in CS.CorePlatform.Nintendo.Client.Part
-		// .NintendoLobby (NEX_SERVER_ID = 794206208, NEX_ACCESS_KEY
-		// = ""). The ID is consumed natively in
-		// NintendoLobby::InitialisePiaSettings as one 64-bit store
-		// (0x2c4fc60/64/68 building 0x2F56A000_0000C800, stored
-		// at [x26+0x14], so the ID lands at +0x18 next to the
-		// 0xC800 tag); the key string object goes to the same
-		// config at +0x20. Same-struct construction evidence.
+		// Gang Beasts (0100D58012E12000, update 0100D58012E12800,
+		// game server 0x2F56A000 = 794206208).
+		// Base v0: Unity 2020.3.5f1 IL2CPP (metadata v27), NEX 4.6.5
+		// with PiaNex 5.36.0-forNEX-4_6_5; retains NintendoLobby (NEX)
+		// plus Coatsink matchmaker (no UGS).
+		// Update v1.28.1 (v786432): Unity 2021.3.33f1 IL2CPP (metadata
+		// v29), NEX 4.6.7 with PiaNex 5.45.0; online lobbies/matchmaking
+		// migrated to Unity Gaming Services (NintendoUnityLobby) and NEX
+		// is dormant for online play (NintendoLobby used for ldn:u LAN
+		// only). Both builds carry NEX_SERVER_ID = 794206208 and
+		// NEX_ACCESS_KEY in NintendoLobby (consumed natively in
+		// InitialisePiaSettings at v1.28.1 0x2c4f9c0 storing
+		// 0x2F56A000_0000C800 at [x26+0x14]).
 		// Static provenance: docs/gang-beasts.md. Runtime/DNS
-		// confirmation still needs the first routed boot; the
+		// confirmation still needs a routed base-v0 boot; the
 		// key-to-login link is provisional until a CONNECT verifies
 		// it. LDN: LOCAL_COMMUNICATION_ID 72292340087201792,
 		// wireless cryptokey "Boneloaf_GangBeasts_WirelessCryptoKey".
 		//
-		// The binary links MatchMaking+Ext/MatchmakeExtension,
+		// Linked NEX protocols: MatchMaking+Ext/MatchmakeExtension,
 		// NATTraversal+Relay, Notification, SecureConnection,
 		// TicketGranting, AccountManagement and HealthService (no
-		// Ranking, DataStore, Subscriber, Utility, Shop or
-		// Messaging); only the matchmaking set is registered until
-		// the first boot's NotImplemented log shows what the game
-		// actually calls. Pia 5.36.0 is past the 5.19 cutover, so
-		// the modern type=0x0B shape is the measured-era choice.
+		// Ranking, DataStore, Subscriber, Utility, Shop or Messaging).
+		// Pia 5.36.0+ is past the 5.19 cutover, so the modern type=0x0B
+		// shape is the measured-era choice.
 		e.StationScheme = "prudps"
 		e.Pia = protocols.Pia519()
 		e.Match = protocols.NewMatchmakingStore()

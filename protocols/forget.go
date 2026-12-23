@@ -27,6 +27,9 @@ func (e *Env) ForgetPIDs(pids []uint64) {
 	e.ranking.mu.Lock()
 	for _, p := range pids {
 		delete(e.ranking.common, p)
+		for _, b := range e.ranking.boards {
+			delete(b, p)
+		}
 	}
 	e.ranking.mu.Unlock()
 

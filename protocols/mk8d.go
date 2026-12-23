@@ -36,9 +36,11 @@ type RankingScore struct {
 
 // Ranking modes (Ranking wiki, "Ranking Mode").
 const (
-	RankModeGlobal = 0 // top of the board, only the first 1000 can be downloaded
-	RankModeAround = 1 // global ranks around the caller's own entry
-	RankModeSelf   = 4 // the caller's own entry only
+	RankModeGlobal      = 0 // top of the board, only the first 1000 can be downloaded
+	RankModeAround      = 1 // global ranks around the caller's own entry
+	RankModeFriendRange = 2 // friends (and caller) ordered by score
+	RankModeFriendNear  = 3 // friends (and caller) around the caller's own entry
+	RankModeSelf        = 4 // the caller's own entry only
 )
 
 // RankingMaxOffset is the "only the top 1000 entries can be downloaded" ceiling.
@@ -414,13 +416,16 @@ func (e *Env) courses() CourseBoard {
 
 func rankingBoard(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	empty := writeRankingResult(nil, 0)
-	if env.courses() == nil {
-		return success(msg, empty)
-	}
 	q, err := parseRankingRequest(msg.MethodID, msg.Body, c.PID)
 	if err != nil {
-		logHex(env, c.PID, "ranking read unparsed method="+uitoa(uint64(msg.MethodID)), msg.Body)
+		if env.courses() != nil {
+			logHex(env, c.PID, "ranking read unparsed method="+uitoa(uint64(msg.MethodID)), msg.Body)
+		}
 		return success(msg, empty)
+	}
+	if env.courses() == nil {
+		rows, total := env.ranking.query(env, c.PID, q)
+		return success(msg, writeRankingResult(rows, total))
 	}
 	ctx, cancel := ctxDB()
 	defer cancel()
