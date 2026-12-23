@@ -65,8 +65,8 @@ func (e *Env) ReserveMinecraftHost(p MinecraftPeer) (MinecraftListing, bool) {
 		copy(b[2:18], "Wii U Host")
 		copy(b[39:55], "Wii U Host")
 		// Source flags 3e 88 from the saved Peaceful superflat trial.
-		// Switch writes the low two settings bytes in little-endian order.
-		b[336], b[337], b[338] = 0x88, 0x3e, 48
+		// Use the native Switch saved Peaceful superflat profile (8c 3e 30).
+		b[336], b[337], b[338] = 0x8c, 0x3e, 48
 		b[345], b[346], b[347], b[348] = 1, 1, 1, 240
 		s := &Session{GID: m.allocGID(), OwnerPID: p.Host, HostPID: p.Host, MinParticipants: 1, MaxParticipants: 8, OpenParticipation: true, ParticipationPolicy: 95, ApplicationBuffer: b}
 		finalizeCreatedSession(e, s)

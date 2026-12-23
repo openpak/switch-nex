@@ -192,7 +192,7 @@ accounts. Run `go test ./cmd/switch-nexd -run TestMinecraftPeerLease` to
 exercise recovery and denial with a local identity service.
 
 For the reverse trial with a saved Peaceful superflat world (Wii U
-settings bytes 3e 88), PUT the same fields to
+settings bytes 3e 88, native Switch saved settings 8c 3e 30), PUT the same fields to
 `/internal/minecraft/host`. The bridge must verify the Wii U world and
 both account links first. Here `gathering` in the request is the Wii U ID.
 The private response includes a distinct Switch `gathering`, both Switch

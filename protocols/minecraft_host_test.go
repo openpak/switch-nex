@@ -48,7 +48,7 @@ func TestMinecraftHostPairedJoin(t *testing.T) {
 		t.Fatal("world detail")
 	}
 	room, err := readSessionFromHolder(rmc.NewReader(detail[1:]))
-	if err != nil || len(room.ApplicationBuffer) != 356 || !bytes.Equal(room.ApplicationBuffer[336:339], []byte{0x88, 0x3e, 0x30}) {
+	if err != nil || len(room.ApplicationBuffer) != 356 || !bytes.Equal(room.ApplicationBuffer[336:339], []byte{0x8c, 0x3e, 0x30}) {
 		t.Fatal("superflat settings")
 	}
 	call(p.Guest, ProtoMatchMaking, 0x29, rmc.ResultPermissionDenied)
