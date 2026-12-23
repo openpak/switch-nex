@@ -76,7 +76,7 @@ func (e *Env) privateLobby(g *gathering, open bool) bool {
 	// PICO PARK's public browse selects empty codewords, including
 	// sessions created via the game's own Create Room menu.
 	publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
-	return !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
+	return g.pair != nil || !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
 }
 
 // StaffGatheringView contains sensitive room details for internal inspection only.

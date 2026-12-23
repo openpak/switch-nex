@@ -54,6 +54,9 @@ func (e *Env) AdmitMinecraftPeer(p MinecraftPeer) (MinecraftConnection, error) {
 	if !ok || !g.participants[p.Host] || g.sess.HostPID != p.Host || g.sess.OwnerPID != p.Host || g.version != "00110000" || g.minecraftRestricted() || len(g.sess.SessionKey) != 32 {
 		return zero, refused
 	}
+	if g.pair != nil && (p.Host != g.pair.host || p.Guest != g.pair.guest) {
+		return zero, refused
+	}
 	s := g.sess
 	b := s.ApplicationBuffer
 	if s.MaxParticipants != 8 || s.ParticipationPolicy != 95 || len(b) != 356 || b[0] != 0x80 || b[1] != 7 || (b[336] != 0x89 && b[336] != 0x8d) || b[347] != 1 {

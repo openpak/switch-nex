@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,12 +21,23 @@ type minecraftRoundTrip func(*http.Request) (*http.Response, error)
 func (f minecraftRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestMinecraftPeerLease(t *testing.T) {
+	t.Run("standard", func(t *testing.T) { testMinecraftPeerLease(t, false) })
+	t.Run("isolated", func(t *testing.T) { testMinecraftPeerLease(t, true) })
+}
+
+func testMinecraftPeerLease(t *testing.T, isolated bool) {
 	t.Setenv("MINECRAFT_SERVICE_STATION", "203.0.113.5:22960")
 	t.Setenv("MINECRAFT_INTERNAL_KEY", "bridge")
 	a, b, svc := start(t, "minecraft")
 	h := secureSession(t, a, b, titleAccessKey(t, "minecraft"), "host")
 	household{lan: "192.168.3.2", mapped: 50912}.register(t, h)
 	svc.env.SetAppVersion(h.pid, "00110000")
+	const guestPID = uint64(0xabcd000012345678)
+	if isolated {
+		if err := configureMinecraftPair(svc.env, fmt.Sprintf("%016x:%016x", h.pid, guestPID), true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Gathering header, id, owner, host and two u16 sizes precede the policy.
 	holder := sessionHolderBytes(8, 0, 0)
 	holder[len("MatchmakeSession")+3+8+5+4+8+8+4] = 95
@@ -41,7 +53,12 @@ func TestMinecraftPeerLease(t *testing.T) {
 	if h.call(ProtoMatchmakeExt, 11, update.Bytes()).IsError {
 		t.Fatal("update")
 	}
-	const guestPID = uint64(0xabcd000012345678)
+
+	if isolated {
+		if _, err := svc.env.AdmitMinecraftPeer(protocols.MinecraftPeer{GID: gid, Host: h.pid, Guest: guestPID + 1, Lease: "other", CID: 89, Address: netip.MustParseAddrPort("203.0.113.5:22970")}); err == nil {
+			t.Fatal("unpaired bridge guest admitted")
+		}
+	}
 	var blocked atomic.Bool
 	var lookupCount, failHost atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,4 +282,25 @@ func TestMinecraftHostLease(t *testing.T) {
 		t.Fatal("reused gathering")
 	}
 	ask("DELETE", "bridge", 204)
+}
+
+func TestMinecraftPairConfiguration(t *testing.T) {
+	e := protocols.NewEnv("minecraft", "127.0.0.1", 22310)
+	e.Match = protocols.NewMatchmakingStore()
+	const host = "0000000000000001"
+	const good = host + ":0000000000000002"
+	for _, input := range []string{"", host, host + ":" + host, host + ":0000000000000000", host + ":000000000000000x", host + ":2", good + ":3"} {
+		if configureMinecraftPair(e, input, true) == nil {
+			t.Fatal("accepted invalid pair")
+		}
+	}
+	if configureMinecraftPair(e, good, false) == nil {
+		t.Fatal("accepted unverified identities")
+	}
+	if err := configureMinecraftPair(e, good, true); err != nil {
+		t.Fatal(err)
+	}
+	if configureMinecraftPair(e, good, true) == nil {
+		t.Fatal("replaced existing configuration")
+	}
 }

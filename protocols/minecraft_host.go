@@ -124,7 +124,7 @@ func (e *Env) lookupGathering(gid uint32, pid uint64) (*gathering, bool) {
 		}
 		return h.room, true
 	}
-	return e.Match.get(gid)
+	return e.Match.nativeRoom(gid, pid)
 }
 
 func (e *Env) leaveMinecraftHost(gid uint32, pid uint64) {

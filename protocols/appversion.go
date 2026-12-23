@@ -60,7 +60,7 @@ func (e *Env) versionFits(g *gathering, pid uint64) bool {
 func (e *Env) sameVersionOpen(pid uint64) []*Session {
 	var out []*Session
 	for _, g := range e.Match.all() {
-		if !g.sess.OpenParticipation {
+		if !g.nativeVisible(pid) || !g.sess.OpenParticipation {
 			continue
 		}
 		if !e.versionFits(g, pid) {

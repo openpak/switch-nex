@@ -124,7 +124,7 @@ func createRoomCode(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []by
 }
 
 // resolveRoomCode turns a code back into a gathering id.
-func resolveRoomCode(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
+func resolveRoomCode(env *Env, viewer uint64, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 	// The code arrives as a bare string or inside a structure header, depending
 	// on the title. A bare string of codeLength reads as u16 length = codeLength+1;
 	// anything else is the header, skipped.
@@ -140,8 +140,12 @@ func resolveRoomCode(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
-	if _, live := env.Match.get(gid); !live {
+	g, live := env.Match.get(gid)
+	if !live {
 		env.codes.forget(gid)
+		return errorResp(msg, rmc.ResultSessionVoid)
+	}
+	if !g.nativeVisible(viewer) {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
 	w := rmc.NewWriter()

@@ -3,7 +3,10 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/openpak/switch-nex/protocols"
 )
@@ -30,4 +33,16 @@ func (s *service) minecraftGatherings(ids *identity) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)
 	}
+}
+
+// The option is absent by default. An explicitly empty or malformed pair
+// must not silently open the test host to native joins.
+func configureMinecraftPair(env *protocols.Env, raw string, authenticated bool) error {
+	host, guest, ok := strings.Cut(raw, ":")
+	if !authenticated || !ok || !validMinecraftID(host) || !validMinecraftID(guest) {
+		return errors.New("MINECRAFT_BRIDGE_PAIR requires enforced identities, tickets and two distinct 16-digit hexadecimal Switch IDs")
+	}
+	h, _ := strconv.ParseUint(host, 16, 64)
+	g, _ := strconv.ParseUint(guest, 16, 64)
+	return env.SetMinecraftPair(h, g)
 }

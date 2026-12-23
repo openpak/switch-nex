@@ -29,6 +29,7 @@ import (
 
 // gathering is a stored session plus its participants.
 type gathering struct {
+	pair         *minecraftPair
 	wiiuStation  string
 	minecraft    *minecraftSeat
 	sess         *Session
@@ -47,6 +48,7 @@ type gathering struct {
 // MatchmakingStore holds a title's live sessions. In memory on purpose:
 // lobbies die with the console and rebuild on the next connect.
 type MatchmakingStore struct {
+	pair           *minecraftPair
 	minecraftHosts map[uint32]*minecraftHost // guarded by Env.mu
 	mu             sync.Mutex
 	next           uint32
@@ -73,11 +75,20 @@ func (m *MatchmakingStore) allocGID() uint32 {
 }
 
 func (m *MatchmakingStore) create(sess *Session) uint32 {
+	return m.createFor(sess, sess.HostPID)
+}
+
+func (m *MatchmakingStore) createFor(sess *Session, creator uint64) uint32 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.next++
 	sess.GID = m.next
-	m.byGID[sess.GID] = &gathering{sess: sess, participants: map[uint64]bool{}, created: time.Now()}
+	var pair *minecraftPair
+	if m.pair != nil && creator == m.pair.host {
+		pair = m.pair
+		sess.OwnerPID, sess.HostPID = creator, creator
+	}
+	m.byGID[sess.GID] = &gathering{pair: pair, sess: sess, participants: map[uint64]bool{}, created: time.Now()}
 	return sess.GID
 }
 
@@ -139,9 +150,13 @@ func (m *MatchmakingStore) byAge() []*gathering {
 }
 
 func (m *MatchmakingStore) sessionsOf(pid uint64) []*Session {
+	return m.sessionsFor(pid, pid)
+}
+
+func (m *MatchmakingStore) sessionsFor(pid, viewer uint64) []*Session {
 	var out []*Session
 	for _, g := range m.all() {
-		if g.participants[pid] {
+		if g.nativeVisible(viewer) && g.participants[pid] {
 			out = append(out, g.sess)
 		}
 	}
@@ -157,7 +172,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	switch msg.MethodID {
 	case 0x01, 0x02: // CloseParticipation / OpenParticipation(gid)
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				env.Match.setOpen(g, msg.MethodID == 0x02)
 			}
 		}
@@ -217,7 +232,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 
 	case 0x08, 0x0C: // ModifyCurrentGameAttribute / UpdateMatchmakeSessionAttribute(gid, u8, u32)
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				if idx, err := r.U8(); err == nil {
 					if v, err := r.U32(); err == nil {
 						for len(g.sess.Attributes) <= int(idx) {
@@ -241,7 +256,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 
 	case 0x0B: // UpdateApplicationBuffer(gid, buffer)
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				if buf, err := r.Buffer(); err == nil {
 					g.sess.ApplicationBuffer = buf
 				}
@@ -254,7 +269,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil || sess.GID == 0 {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		if g, ok := env.Match.get(sess.GID); ok {
+		if g, ok := env.Match.nativeRoom(sess.GID, c.PID); ok {
 			keep := env.Match.isOpen(g)
 			sess.GID = g.sess.GID
 			g.sess = sess
@@ -267,7 +282,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		return success(msg, playingSessionList(env, pids))
+		return success(msg, playingSessionList(env, c.PID, pids))
 
 	case 0x11: // CreatePersistentGathering -> u32 gid
 		w := rmc.NewWriter()
@@ -284,7 +299,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return joinByGID(env, c, msg, r)
 
 	case 0x1F: // GetSimplePlayingSession() -> list<(PID, gid, gameMode, attr0)>
-		return success(msg, simplePlayingSessionList(env, []uint64{c.PID}))
+		return success(msg, simplePlayingSessionList(env, c.PID, []uint64{c.PID}))
 
 	case 0x42: // MK8D GetTeamParticipants (undocumented schema); others: TournamentCreate
 		if env.mk8dReady() {
@@ -302,7 +317,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 
 	case 0x22: // UpdateProgressScore(gid, u8)
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				if score, err := r.U8(); err == nil {
 					g.sess.ProgressScore = score
 				}
@@ -315,7 +330,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.Match.nativeRoom(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -342,7 +357,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.Match.nativeRoom(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -382,7 +397,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.Match.nativeRoom(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -396,7 +411,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		return success(msg, g.sess.bytes())
 
 	case 0x2C: // UpdateMatchmakeSessionPart(gid, flags, partial fields)
-		return updateSessionPart(env, msg, r)
+		return updateSessionPart(env, c, msg, r)
 
 	case 0x2D, 0x2E, 0x2F: // RequestMatchmaking / WithdrawMatchmaking / WithdrawMatchmakingAll
 		return success(msg, nil)
@@ -442,7 +457,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		}
 		var owned []*Session
 		for _, g := range env.Match.all() {
-			if g.sess.OwnerPID == ownerPID {
+			if g.nativeVisible(c.PID) && g.sess.OwnerPID == ownerPID {
 				if g.participants[c.PID] {
 					owned = append(owned, g.sess)
 				} else {
@@ -511,7 +526,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 			}
 			pids = kept
 		}
-		return success(msg, simplePlayingSessionList(env, pids))
+		return success(msg, simplePlayingSessionList(env, c.PID, pids))
 
 	case 0x41:
 		if env.mk8dReady() {
@@ -541,10 +556,10 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if env.mk8dReady() {
 			return deleteTournament(env, c, msg, r)
 		}
-		return resolveRoomCode(env, msg, r) // Smash arena code resolve
+		return resolveRoomCode(env, c.PID, msg, r) // Smash arena code resolve
 
 	case 0x45: // private-room code resolve -> u32 gid
-		return resolveRoomCode(env, msg, r)
+		return resolveRoomCode(env, c.PID, msg, r)
 
 	case 0x3A: // one number, two meanings — see probeOrTournaments
 		return probeOrTournaments(env, msg)
@@ -607,9 +622,9 @@ func createSessionAs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, ses
 		sess.ParticipationCount = 1
 		sess.StartedTime = switchnex.NowDateTime()
 	}
-	gid := env.Match.create(sess)
+	gid := env.Match.createFor(sess, c.PID)
 	env.Network.Rooms.Add(1)
-	if g, ok := env.Match.get(gid); ok {
+	if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 		g.participants[c.PID] = true
 		g.version = env.AppVersion(c.PID)
 		g.auto = auto
@@ -855,6 +870,9 @@ func autoMatchmakeWithDispatchLock(env *Env, c *prudplite.Connection, msg *rmc.R
 // fitsRoom checks admission policy before examining NAT compatibility.
 // Callers hold the matchmaking lock.
 func (env *Env) fitsRoom(g *gathering, c *prudplite.Connection, sess *Session, criteria []*searchCriteria) bool {
+	if !g.nativeVisible(c.PID) {
+		return false
+	}
 	candidate := g.sess
 	if candidate.MaxParticipants > 0 && candidate.ParticipationCount >= uint32(candidate.MaxParticipants) {
 		return false
@@ -1450,7 +1468,7 @@ func migrateOwnership(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r 
 	if err != nil {
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
-	g, ok := env.Match.get(gid)
+	g, ok := env.Match.nativeRoom(gid, c.PID)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
@@ -1588,7 +1606,7 @@ func firstOtherParticipant(g *gathering, except uint64, candidates []uint64) uin
 // 0x8 progressScore, 0x20/0x40 matchmakeParam, 0x80 startedTime,
 // 0x100 userPassword, 0x200 gameMode, 0x400 description, 0x800 min,
 // 0x1000 max, 0x2000 matchmakeSystemType, 0x4000 codeword.
-func updateSessionPart(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
+func updateSessionPart(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 	bad := func() []byte { return errorResp(msg, rmc.ResultInvalidArgument) }
 	if _, _, err := r.StructHeader(); err != nil {
 		return bad()
@@ -1667,7 +1685,7 @@ func updateSessionPart(env *Env, msg *rmc.RMCMessage, r *rmc.Reader) []byte {
 	if err != nil {
 		return bad()
 	}
-	g, ok := env.Match.get(gid)
+	g, ok := env.Match.nativeRoom(gid, c.PID)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
@@ -1764,9 +1782,9 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
 		sess.OpenParticipation = true
-		gid := env.Match.create(sess)
+		gid := env.Match.createFor(sess, c.PID)
 		env.Network.Rooms.Add(1)
-		if g, ok := env.Match.get(gid); ok {
+		if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 			g.participants[c.PID] = true
 			g.version = env.AppVersion(c.PID)
 			env.registerNativeRelay(g)
@@ -1779,7 +1797,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 
 	case 0x02: // UnregisterGathering(gid) -> bool
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				if g.sess.OwnerPID != c.PID {
 					log.Printf("[%s] matchmake: unregister gid=%d refused for non-owner pid=%s", env.Name, gid, redact.Tag(c.PID))
 					return errorResp(msg, rmc.ResultPermissionDenied)
@@ -1799,7 +1817,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if n, err := r.ListHeader(); err == nil {
 			for i := uint32(0); i < n; i++ {
 				if gid, err := r.U32(); err == nil {
-					if g, ok := env.Match.get(gid); ok && g.sess.OwnerPID == c.PID {
+					if g, ok := env.Match.nativeRoom(gid, c.PID); ok && g.sess.OwnerPID == c.PID {
 						env.notifyGathering(gid, c.PID, notificationEvent{
 							SourcePID: c.PID,
 							Type:      NotifyGatheringUnregistered,
@@ -1822,6 +1840,9 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 				env.leaveMinecraftHost(gid, c.PID)
 			}
 			if g, ok := env.Match.get(gid); ok {
+				if !g.nativeVisible(c.PID) {
+					return errorResp(msg, rmc.ResultSessionVoid)
+				}
 				if msg.MethodID == 0x0B {
 					if !g.participants[c.PID] {
 						if !env.canSeat(g, c) {
@@ -1951,7 +1972,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 
 	case 0x21: // DeleteGathering(gid) -> bool
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				if g.sess.OwnerPID != c.PID {
 					log.Printf("[%s] matchmake: delete gid=%d refused for non-owner pid=%s", env.Name, gid, redact.Tag(c.PID))
 					return errorResp(msg, rmc.ResultPermissionDenied)
@@ -1979,7 +2000,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 	case 0x28, 0x2A: // UpdateSessionHostV1 / UpdateSessionHost(gid, …)
 		// The caller is claiming the host role for itself.
 		if gid, err := r.U32(); err == nil {
-			if g, ok := env.Match.get(gid); ok && g.participants[c.PID] {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok && g.participants[c.PID] {
 				if g.sess.HostPID != c.PID {
 					env.detachMinecraft(g, g.sess.HostPID)
 				}
@@ -2028,7 +2049,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 			return errorResp(msg, rmc.ResultServiceUnavailable)
 		}
 		raw := stationURLListWithHostWait(env, peer)
-		g, ok = env.Match.get(gid)
+		g, ok = env.Match.nativeRoom(gid, c.PID)
 		if !ok || !g.participants[c.PID] {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -2057,7 +2078,7 @@ func matchMakingExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 	case 0x01: // EndParticipation(gid, string) -> bool
 		if gid, err := r.U32(); err == nil {
 			env.leaveMinecraftHost(gid, c.PID)
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.Match.nativeRoom(gid, c.PID); ok {
 				leaveGathering(env, gid, g, c.PID)
 			}
 		}
@@ -2301,7 +2322,7 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 	} else {
 		for _, pid := range pids {
 			for _, g := range env.Match.byAge() {
-				if !g.participants[pid] {
+				if !g.nativeVisible(c.PID) || !g.participants[pid] {
 					continue
 				}
 				if env.Name == "super-smash-bros-ultimate" && g.auto {
@@ -2332,7 +2353,7 @@ func participantResultList(env *Env, c *prudplite.Connection, pids []uint64) []b
 }
 
 // playingSessionList: GetPlayingSession -> list<struct { PID, session }>.
-func playingSessionList(env *Env, pids []uint64) []byte {
+func playingSessionList(env *Env, viewer uint64, pids []uint64) []byte {
 	if len(pids) == 0 {
 		pids = []uint64{0}
 	}
@@ -2342,7 +2363,7 @@ func playingSessionList(env *Env, pids []uint64) []byte {
 	}
 	seen := map[uint32]bool{}
 	for _, pid := range pids {
-		for _, s := range env.Match.sessionsOf(pid) {
+		for _, s := range env.Match.sessionsFor(pid, viewer) {
 			if !seen[s.GID] {
 				seen[s.GID] = true
 				out = append(out, struct {
@@ -2364,14 +2385,14 @@ func playingSessionList(env *Env, pids []uint64) []byte {
 }
 
 // simplePlayingSessionList: list<struct { PID, gid, gameMode, attribute0 }>.
-func simplePlayingSessionList(env *Env, pids []uint64) []byte {
+func simplePlayingSessionList(env *Env, viewer uint64, pids []uint64) []byte {
 	type sps struct {
 		pid uint64
 		s   *Session
 	}
 	var out []sps
 	for _, pid := range pids {
-		for _, s := range env.Match.sessionsOf(pid) {
+		for _, s := range env.Match.sessionsFor(pid, viewer) {
 			out = append(out, sps{pid, s})
 		}
 	}
@@ -2560,7 +2581,7 @@ func getParticipantsURLsExt(env *Env, c *prudplite.Connection, msg *rmc.RMCMessa
 	w := rmc.NewWriter()
 	w.List(len(gids))
 	for _, gid := range gids {
-		g, _ := env.Match.get(gid)
+		g, _ := env.Match.nativeRoom(gid, c.PID)
 		// Keep the existing extended direct list (including self). Only
 		// seated callers receive their own pair-specific candidates.
 		stations, err := gatheringStationURLs(env, g, 0)

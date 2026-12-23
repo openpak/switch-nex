@@ -169,6 +169,25 @@ account. Each row has `gathering`, `host_account`, `players`, `max_participants`
 listener private. Treat the buffer as untrusted console data. This snapshot
 does not authorize joins or advertise worlds to Wii U.
 
+For an isolated Switch host, configure `MINECRAFT_BRIDGE_PAIR` on the
+Minecraft service before it starts. Use the Switch host's 16-digit hex
+NSA ID, a colon, then the Wii U guest's linked Switch NSA ID in the
+same format. Use the actual linked IDs, without a 0x prefix. This
+option requires identity enforcement and ticket verification. An empty
+value, a malformed pair or identical IDs stops startup. Leave the
+variable unset for ordinary hosting.
+
+The restriction attaches at world creation. Only the hosting Switch
+can look up or participate in that room through native matchmaking.
+The configured guest must use the bridge and pass the usual account,
+friendship and block checks on admission and renewal. The rule survives
+a guest leaving, a lease expiring and host session updates. Other hosts
+keep normal matchmaking. The private gatherings response includes
+`bridge_only: true` for isolated rooms. Friend presence may still show
+that the host is playing. This setting does not restrict Wii U native
+hosting. Run `go test ./protocols ./cmd/switch-nexd -run TestMinecraft`
+for both paths.
+
 The private Minecraft listener also accepts PUT and DELETE at
 `/internal/minecraft/peer` with bearer `MINECRAFT_INTERNAL_KEY`. Restrict this
 credential to trusted bridge processes that have authenticated the guest.

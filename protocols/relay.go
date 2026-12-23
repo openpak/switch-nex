@@ -337,6 +337,9 @@ func (e *Env) linkLive(l *pairRelay) bool {
 }
 func (e *Env) canSeat(g *gathering, c *prudplite.Connection) bool {
 	pid := c.PID
+	if !g.nativeVisible(pid) {
+		return false
+	}
 	if e.Eagle || e.directCompatibleWith(g, pid) {
 		return true
 	}

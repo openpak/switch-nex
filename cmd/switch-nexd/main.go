@@ -1396,6 +1396,13 @@ func main() {
 		}
 		svc := newService(t, *stationAddress, recall, ids)
 		svc.env.Connectivity = connectivityClient
+		if t.name == "minecraft" {
+			if raw, ok := os.LookupEnv("MINECRAFT_BRIDGE_PAIR"); ok {
+				if err := configureMinecraftPair(svc.env, raw, *requireIdentity && !*allowTicketless); err != nil {
+					log.Fatal(err)
+				}
+			}
+		}
 		if err := configureNativeProbe(svc.env, os.Getenv("SWITCH_NEX_NATIVE_PROBE")); err != nil {
 			log.Fatal(err)
 		}
