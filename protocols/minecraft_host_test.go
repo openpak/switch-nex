@@ -47,6 +47,10 @@ func TestMinecraftHostPairedJoin(t *testing.T) {
 	if bytes.Contains(detail, a.SessionKey) || !bytes.Contains(detail, []byte("Wii U Host")) {
 		t.Fatal("world detail")
 	}
+	room, err := readSessionFromHolder(rmc.NewReader(detail[1:]))
+	if err != nil || len(room.ApplicationBuffer) != 356 || !bytes.Equal(room.ApplicationBuffer[336:339], []byte{0x88, 0x3e, 0x30}) {
+		t.Fatal("superflat settings")
+	}
 	call(p.Guest, ProtoMatchMaking, 0x29, rmc.ResultPermissionDenied)
 	for i := 0; i < 2; i++ {
 		key, err := rmc.NewReader(call(p.Guest, ProtoMatchmakeExt, 7, 0)).Buffer()
