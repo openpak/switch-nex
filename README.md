@@ -190,3 +190,17 @@ denied or incomplete identity, a block or a missing reciprocal friendship
 ends the check. A retry never extends a lease without verifying both
 accounts. Run `go test ./cmd/switch-nexd -run TestMinecraftPeerLease` to
 exercise recovery and denial with a local identity service.
+
+For the reverse superflat trial, PUT the same fields to
+`/internal/minecraft/host`. The bridge must verify the Wii U world and
+both account links first. Here `gathering` in the request is the Wii U ID.
+The private response includes a distinct Switch `gathering`, both Switch
+PIDs, `session_key`, the serialized `app_field` for the caller's test
+presence and a `joined` flag. Keep the entire response private. This
+endpoint never writes presence. Only the paired guest on 00110000 can
+look up the room and join. Station URLs require membership. The service
+checks reciprocal friendship and blocks on each PUT. Renew every 15
+seconds. DELETE with the source Wii U ID and lease to release. Native
+host login or 45 seconds without renewal removes the room. Run
+`go test ./protocols ./cmd/switch-nexd -run TestMinecraftHost` for
+paired admission, renewal, isolation and cleanup.

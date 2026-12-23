@@ -199,3 +199,70 @@ func TestMinecraftPeerLease(t *testing.T) {
 		t.Fatal("guest inherited host")
 	}
 }
+
+func TestMinecraftHostLease(t *testing.T) {
+	t.Setenv("MINECRAFT_SERVICE_STATION", "192.0.2.1:22960")
+	t.Setenv("MINECRAFT_INTERNAL_KEY", "bridge")
+	_, _, svc := start(t, "minecraft")
+	var denied atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := player{PID: 7, BaasUserID: "abcde00000000001", AccountID: "a", Blocks: []string{}}
+		guest := player{PID: 8, BaasUserID: "abcde00000000002", AccountID: "b", Blocks: []string{}}
+		host.Friends = []player{guest}
+		guest.Friends = []player{host}
+		if denied.Load() {
+			guest.Blocks = []string{host.BaasUserID}
+		}
+		var query player
+		if r.Method == "POST" {
+			_ = json.NewDecoder(r.Body).Decode(&query)
+		}
+		switch {
+		case query.PID == 7 || r.URL.Query().Get("account_id") == "a":
+			json.NewEncoder(w).Encode(host)
+		case query.BaasUserID == guest.BaasUserID || r.URL.Query().Get("account_id") == "b":
+			json.NewEncoder(w).Encode(guest)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer api.Close()
+	mux := svc.healthMux(&voiceIndex{ids: newIdentity(api.URL, "identity")})
+	q := minecraftPeerRequest{Host: "a", Guest: "b", Gathering: 100, CID: 9, Lease: strings.Repeat("12", 16), Port: 22970}
+	ask := func(method, key string, want int) uint32 {
+		t.Helper()
+		data, _ := json.Marshal(q)
+		r := httptest.NewRequest(method, "/internal/minecraft/host", bytes.NewReader(data))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status %d want %d", w.Code, want)
+		}
+		var listing protocols.MinecraftListing
+		if want == 200 {
+			if json.Unmarshal(w.Body.Bytes(), &listing) != nil || listing.Host != 0xabcde00000000001 || listing.Guest != 0xabcde00000000002 || listing.Gathering == 0 || len(listing.SessionKey) != 32 {
+				t.Fatal("listing")
+			}
+		} else if strings.Contains(w.Body.String(), "session_key") {
+			t.Fatal("session material")
+		}
+		return listing.Gathering
+	}
+	ask("PUT", "wrong", 401)
+	q.Port = 80
+	ask("PUT", "bridge", 400)
+	q.Port = 22970
+	first := ask("PUT", "bridge", 200)
+	if ask("PUT", "bridge", 200) != first {
+		t.Fatal("renewal changed gathering")
+	}
+	denied.Store(true)
+	ask("PUT", "bridge", 409)
+	ask("DELETE", "bridge", 204)
+	denied.Store(false)
+	if ask("PUT", "bridge", 200) == first {
+		t.Fatal("reused gathering")
+	}
+	ask("DELETE", "bridge", 204)
+}

@@ -1700,7 +1700,10 @@ func (s *service) healthMux(voice *voiceIndex) *http.ServeMux {
 	if voice != nil {
 		if s.env.Name == "minecraft" {
 			mux.HandleFunc("GET /internal/minecraft/gatherings", s.minecraftGatherings(voice.ids))
-			peer := s.minecraftPeer(voice.ids)
+			host := s.minecraftPeer(voice.ids, true)
+			mux.HandleFunc("PUT /internal/minecraft/host", host)
+			mux.HandleFunc("DELETE /internal/minecraft/host", host)
+			peer := s.minecraftPeer(voice.ids, false)
 			mux.HandleFunc("PUT /internal/minecraft/peer", peer)
 			mux.HandleFunc("DELETE /internal/minecraft/peer", peer)
 		}

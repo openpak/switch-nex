@@ -45,6 +45,11 @@ func (e *Env) AdmitMinecraftPeer(p MinecraftPeer) (MinecraftConnection, error) {
 	if e.Name != "minecraft" || e.Match == nil || p.Guest == 0 || p.Host == 0 || p.Host == p.Guest || p.CID == 0 || p.Lease == "" || !p.Address.IsValid() || p.Address.Port() == 0 {
 		return zero, refused
 	}
+	for _, h := range e.Match.minecraftHosts {
+		if h.peer.Host == p.Guest || h.peer.Guest == p.Guest {
+			return zero, refused
+		}
+	}
 	g, ok := e.Match.get(p.GID)
 	if !ok || !g.participants[p.Host] || g.sess.HostPID != p.Host || g.sess.OwnerPID != p.Host || g.version != "00110000" || g.minecraftRestricted() || len(g.sess.SessionKey) != 32 {
 		return zero, refused
@@ -142,6 +147,12 @@ func (e *Env) MinecraftNativeConnected(pid uint64) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	for gid, h := range e.Match.minecraftHosts {
+		if h.peer.Host == pid {
+			h.timer.Stop()
+			delete(e.Match.minecraftHosts, gid)
+		}
+	}
 	for _, g := range e.Match.all() {
 		if seat := g.minecraft; seat != nil && seat.peer.Guest == pid {
 			leaveGathering(e, g.sess.GID, g, pid)

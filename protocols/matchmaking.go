@@ -29,6 +29,7 @@ import (
 
 // gathering is a stored session plus its participants.
 type gathering struct {
+	wiiuStation  string
 	minecraft    *minecraftSeat
 	sess         *Session
 	participants map[uint64]bool
@@ -46,9 +47,10 @@ type gathering struct {
 // MatchmakingStore holds a title's live sessions. In memory on purpose:
 // lobbies die with the console and rebuild on the next connect.
 type MatchmakingStore struct {
-	mu    sync.Mutex
-	next  uint32
-	byGID map[uint32]*gathering
+	minecraftHosts map[uint32]*minecraftHost // guarded by Env.mu
+	mu             sync.Mutex
+	next           uint32
+	byGID          map[uint32]*gathering
 	// mm makes an auto-match search atomic: find a room or create one, never
 	// both at once for two searchers (autoMatchmake).
 	mm sync.Mutex
@@ -410,7 +412,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 			if err != nil {
 				return errorResp(msg, rmc.ResultInvalidArgument)
 			}
-			if g, ok := env.Match.get(gid); ok {
+			if g, ok := env.lookupGathering(gid, c.PID); ok {
 				found = append(found, scrubbed(g.sess))
 			}
 		}
@@ -421,7 +423,7 @@ func matchmakeExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.lookupGathering(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
@@ -1188,6 +1190,9 @@ func (e *Env) Disconnected(pid uint64) {
 	if e.Match == nil {
 		return
 	}
+	for gid := range e.Match.minecraftHosts {
+		e.leaveMinecraftHost(gid, pid)
+	}
 	for _, g := range e.Match.all() {
 		if !g.participants[pid] {
 			continue
@@ -1267,7 +1272,7 @@ func readJoinParamPasswords(pr *rmc.Reader) (userPw, sysPw string) {
 }
 
 func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage, gid uint32, checkPasswords bool, userPw, sysPw string) []byte {
-	g, ok := env.Match.get(gid)
+	g, ok := env.lookupGathering(gid, c.PID)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
@@ -1310,22 +1315,26 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (version %s, theirs %s)", env.Name, gid, redact.Tag(c.PID), g.version, env.AppVersion(c.PID))
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
-		if !env.canSeat(g, c) {
+		if g.wiiuStation == "" && !env.canSeat(g, c) {
 			log.Printf("[%s] matchmake: join gid=%d refused for pid=%s (incompatible NAT %s)", env.Name, gid, redact.Tag(c.PID), env.nat.get(c.PID))
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
 	}
 	leaveOtherGatherings(env, c.PID, gid)
 	was := g.participants[c.PID]
-	directOK := was || env.directCompatibleWith(g, c.PID)
+	directOK := was || g.wiiuStation != "" || env.directCompatibleWith(g, c.PID)
 	g.participants[c.PID] = true
 	if !was {
 		env.Network.Joins.Add(1)
 		if !directOK {
 			env.Network.RelayAdmitted.Add(1)
 		}
-		env.syncNativeRelayHosts(g)
-		env.ensurePairRelays(gid, c.PID)
+		if g.wiiuStation != "" {
+			g.sess.ApplicationBuffer[346] = 2
+		} else {
+			env.syncNativeRelayHosts(g)
+			env.ensurePairRelays(gid, c.PID)
+		}
 	}
 	if env.JoinMutePushes {
 		// Muted: the seat is taken silently. Diagnostic only (see the
@@ -1420,6 +1429,11 @@ func joinSessionByGIDWithPasswords(env *Env, c *prudplite.Connection, msg *rmc.R
 // old room stays browsable although nobody is in it (PICO PARK 2026-10-12,
 // gid 870838 surviving under a ghost owner while its players sat in 870839).
 func leaveOtherGatherings(env *Env, pid uint64, keep uint32) {
+	for gid := range env.Match.minecraftHosts {
+		if gid != keep {
+			env.leaveMinecraftHost(gid, pid)
+		}
+	}
 	for _, other := range env.Match.all() {
 		if other.sess.GID != keep && other.participants[pid] {
 			leaveGathering(env, other.sess.GID, other, pid)
@@ -1804,6 +1818,9 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 
 	case 0x0B, 0x0C: // Participate / CancelParticipation(gid, list<string>) -> bool
 		if gid, err := r.U32(); err == nil {
+			if msg.MethodID == 0x0C {
+				env.leaveMinecraftHost(gid, c.PID)
+			}
 			if g, ok := env.Match.get(gid); ok {
 				if msg.MethodID == 0x0B {
 					if !g.participants[c.PID] {
@@ -1840,7 +1857,7 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.lookupGathering(gid, c.PID)
 		if !ok {
 			return success(msg, func() []byte {
 				w := rmc.NewWriter()
@@ -1886,12 +1903,12 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.lookupGathering(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
 		sess := g.sess
-		if env.SanitizeDetailFind {
+		if g.wiiuStation != "" || env.SanitizeDetailFind {
 			sess = scrubbed(sess)
 		}
 		body := sess.bytes()
@@ -1987,12 +2004,15 @@ func matchMakingHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) 
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.lookupGathering(gid, c.PID)
 		if !ok {
 			return errorResp(msg, rmc.ResultSessionVoid)
 		}
 		if !g.participants[c.PID] {
 			return errorResp(msg, rmc.ResultPermissionDenied)
+		}
+		if g.wiiuStation != "" {
+			return minecraftStationResponse(msg, g.wiiuStation)
 		}
 		if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c) {
 			log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetSessionURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
@@ -2036,6 +2056,7 @@ func matchMakingExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 	switch msg.MethodID {
 	case 0x01: // EndParticipation(gid, string) -> bool
 		if gid, err := r.U32(); err == nil {
+			env.leaveMinecraftHost(gid, c.PID)
 			if g, ok := env.Match.get(gid); ok {
 				leaveGathering(env, gid, g, c.PID)
 			}
@@ -2047,7 +2068,7 @@ func matchMakingExtHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessag
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument)
 		}
-		g, ok := env.Match.get(gid)
+		g, ok := env.lookupGathering(gid, c.PID)
 		if !ok {
 			return success(msg, func() []byte {
 				w := rmc.NewWriter()
@@ -2451,12 +2472,15 @@ func getParticipantsURLs(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage)
 	if err != nil || r.Remaining() != 0 {
 		return errorResp(msg, rmc.ResultInvalidArgument)
 	}
-	g, ok := env.Match.get(gid)
+	g, ok := env.lookupGathering(gid, c.PID)
 	if !ok {
 		return errorResp(msg, rmc.ResultSessionVoid)
 	}
 	if !g.participants[c.PID] {
 		return errorResp(msg, rmc.ResultPermissionDenied)
+	}
+	if g.wiiuStation != "" {
+		return minecraftStationResponse(msg, g.wiiuStation)
 	}
 	if g.sess.HostPID != c.PID && g.sess.OwnerPID != c.PID && !env.canSeat(g, c) {
 		log.Printf("[%s] matchmake: evicting pid=%s from gid=%d before GetParticipantsURLs (incompatible NAT %s)", env.Name, redact.Tag(c.PID), gid, env.nat.get(c.PID))
