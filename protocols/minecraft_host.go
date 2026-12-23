@@ -3,11 +3,11 @@ package protocols
 import (
 	"encoding/binary"
 	"fmt"
-	switchnex "github.com/openpak/switch-nex"
-	"github.com/openpak/switch-nex/prudplite"
 	"net/netip"
 	"time"
 
+	switchnex "github.com/openpak/switch-nex"
+	"github.com/openpak/switch-nex/prudplite"
 	"github.com/openpak/switch-nex/rmc"
 )
 
@@ -152,18 +152,35 @@ func (e *Env) minecraftProbe(c *prudplite.Connection, target uint64, self *switc
 		if h.peer.Host != target || h.peer.Guest != c.PID || !h.room.participants[c.PID] {
 			continue
 		}
+		// A console host asks the guest to probe its own station too.
+		// Send only the configured relay, never a URL from this request.
+		params := rmc.NewWriter()
+		params.String(h.station)
+		if err := c.SendRMC(rmc.EncodeRequest(ProtoNatTraversal, 2, e.push.nextCallID(), params.Bytes())); err != nil {
+			e.Network.ProbeErrors.Add(1)
+		} else {
+			e.Network.Probes.Add(1)
+		}
 		ip, err := netip.ParseAddr(c.Host)
-		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		ip = ip.Unmap()
+		port := self.GetInt("port")
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || port < 1024 || port > 65535 {
 			return
 		}
+		// The NAT socket can be ephemeral. Accept a different port only
+		// when the probe and the registered station both name the secure
+		// connection's public address. Never take the destination IP from self.
 		for _, raw := range c.Stations() {
 			station := switchnex.Parse(raw)
-			port := station.GetInt("port")
-			if station.Get("address") != ip.String() || port < 1024 || port > 65535 || port != self.GetInt("port") {
+			if station.Get("address") != ip.String() {
+				continue
+			}
+			if station.GetInt("port") != port && self.Get("address") != ip.String() {
 				continue
 			}
 			h.probe = netip.AddrPortFrom(ip, uint16(port)).String()
 			return
 		}
+		return
 	}
 }

@@ -208,5 +208,6 @@ paired admission, renewal, isolation and cleanup.
 
 For a paired guest's RequestProbeInitiationExt, renewal may return a
 private `probe` endpoint. It must match the guest's registered public
-IPv4 address, connection source and registered UDP port. The relay uses
-it to start the host half of traversal. Leaving clears the endpoint.
+IPv4 address and connection source. A separate UDP probe port is
+accepted when the request also names that address. The guest receives
+the configured host station for the other half of traversal. Leaving clears the endpoint.
