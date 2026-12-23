@@ -23,8 +23,9 @@ type MinecraftListing struct {
 
 type minecraftHost struct {
 	minecraftSeat
-	room  *gathering
-	probe string
+	room      *gathering
+	probe     string
+	probeSent bool
 }
 
 // ReserveMinecraftHost requires a freshly verified friend pair. Keep these
@@ -129,6 +130,7 @@ func (e *Env) lookupGathering(gid uint32, pid uint64) (*gathering, bool) {
 func (e *Env) leaveMinecraftHost(gid uint32, pid uint64) {
 	if h := e.Match.minecraftHosts[gid]; h != nil && h.peer.Guest == pid {
 		h.probe = ""
+		h.probeSent = false
 		delete(h.room.participants, pid)
 		h.room.sess.ParticipationCount = 1
 		h.room.sess.ApplicationBuffer[346] = 1
@@ -154,12 +156,17 @@ func (e *Env) minecraftProbe(c *prudplite.Connection, target uint64, self *switc
 		}
 		// A console host asks the guest to probe its own station too.
 		// Send only the configured relay, never a URL from this request.
-		params := rmc.NewWriter()
-		params.String(h.station)
-		if err := c.SendRMC(rmc.EncodeRequest(ProtoNatTraversal, 2, e.push.nextCallID(), params.Bytes())); err != nil {
-			e.Network.ProbeErrors.Add(1)
-		} else {
-			e.Network.Probes.Add(1)
+		// A Switch answers InitiateProbe with another request. Acknowledge
+		// retries without creating a loop of reciprocal pushes.
+		if !h.probeSent {
+			h.probeSent = true
+			params := rmc.NewWriter()
+			params.String(h.station)
+			if err := c.SendRMC(rmc.EncodeRequest(ProtoNatTraversal, 2, e.push.nextCallID(), params.Bytes())); err != nil {
+				e.Network.ProbeErrors.Add(1)
+			} else {
+				e.Network.Probes.Add(1)
+			}
 		}
 		ip, err := netip.ParseAddr(c.Host)
 		ip = ip.Unmap()

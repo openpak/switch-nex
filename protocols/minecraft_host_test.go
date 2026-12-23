@@ -82,6 +82,9 @@ func TestMinecraftHostPairedJoin(t *testing.T) {
 	if b, _ := e.ReserveMinecraftHost(p); b.Probe != "192.0.2.2:31333" {
 		t.Fatal("ephemeral guest probe missing")
 	}
+	if e.Network.Probes.Load()+e.Network.ProbeErrors.Load() != 1 {
+		t.Fatal("repeated reciprocal probe push")
+	}
 	urls := call(p.Guest, ProtoMatchMaking, 0x29, 0)
 	if !bytes.Contains(urls, []byte(fmt.Sprintf("port=22971;PID=%d;CID=99;RVCID=65520;", p.Host))) {
 		t.Fatal("wrong station")

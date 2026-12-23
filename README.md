@@ -211,3 +211,6 @@ private `probe` endpoint. It must match the guest's registered public
 IPv4 address and connection source. A separate UDP probe port is
 accepted when the request also names that address. The guest receives
 the configured host station for the other half of traversal. Leaving clears the endpoint.
+
+The guest gets one reciprocal InitiateProbe per admission. Repeat requests
+can refresh the return endpoint without triggering another push.
