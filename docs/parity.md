@@ -55,7 +55,7 @@ Per-title matchmaking rules measured on the measured server implementation and i
 
 | Title (base) | Measured-implementation protocol set | Our state |
 |---|---|---|
-| Mario Party Superstars (22110) | SC 0x0B, MM 0x15, MMX 0x6D, MME 0x32, NAT 0x03, UT 0x6E (+`MPS_INTEGER_SETTINGS`), DS 0x73 (empty-list stub), Ranking 0x70; `prudps`, legacy Pia | **implemented** incl. settings tables + detail-find sanitisation |
+| Mario Party Superstars (22110) | SC 0x0B, MM 0x15, MMX 0x6D (`FinalizeCreateSession`, `JoinEchoSession`, `JoinRecapParticipate`, `MatchModeAttribute`, `FindByParticipant`, `SanitizeDetailFind`), MME 0x32, NAT 0x03, UT 0x6E (+`MPS_INTEGER_SETTINGS`), DS 0x73 (empty-list stub), Ranking 0x70; `prudps`, legacy Pia | **implemented** incl. settings tables, detail-find sanitisation, and explicit friend/Room ID/invite joins |
 | Mario Golf: Super Rush (22130) | MM, MMX, MME, NAT, UT, Ranking; `prudps`, legacy Pia | **implemented** |
 | ARMS (22140) | MM (`MatchModeAttribute`, `FindByParticipant`, `0x36`), MMX, MME, NAT, UT (`GetIntegerSettings(0)`/`(2)`), DS 0x73 (Party Crash ratings `0x10`/`0x11`/`0x2B`/`0x2C`); `prudps`, legacy Pia | **implemented** (full binary-verified v5.5.1 surface, incl. Party Crash & mode Rewards) |
 | Mario Kart 8 Deluxe (22150) | MM, MMX, MME, NAT, UT, Ranking 0x70; Pia 5.19 | **implemented** (live; plus `cmd/mk8d`), incl. room codes and tournaments |

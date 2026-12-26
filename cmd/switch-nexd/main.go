@@ -470,6 +470,28 @@ var titles = []title{
 		e.Pia = protocols.LegacyPia()
 		e.Match = protocols.NewMatchmakingStore()
 		e.SanitizeDetailFind = true // FindByGatheringIDDetail strips SessionKey/UserPassword
+		// Binary-verified on v0 main.nso (01006FE013472000):
+		// - CreateMatchmakeSessionWithParam (0x6D/0x26, 0xc22118 -> 0xc26750) and
+		//   JoinMatchmakeSessionWithParam (0x6D/0x27, 0xc22300 -> 0xc26858) use the
+		//   exact same MatchmakeSession response deserializer as AutoMatchmake
+		//   (0x6D/0x28, 0xc21f30 -> 0xc26960). Answering 0x6D/0x27 with a bare
+		//   Bool(true) fails NEX deserialization with Core::InvalidArgument
+		//   (2306-0116) on friend-room, Room ID, and invite joins (openpak/prds#780).
+		// - NexMatchJoinSessionJob::WaitNotification (0xc01ae0) waits up to 10 s
+		//   for NotifyParticipate (3001) on the joiner after 0x6D/0x27 succeeds;
+		//   JoinRecapParticipate pushes 3001 to the joiner and recaps existing
+		//   participants (matching AutoMatchmake).
+		// - FinalizeCreateSession mints the 32-byte SessionKey and stamps
+		//   StartedTime on 0x6D/0x26 while leaving Attributes/MatchmakeParam
+		//   untouched (FinalizeParams stays false).
+		// - MatchModeAttribute keeps Worldwide random searches (GameMode=1) from
+		//   matching into open Friend/Private rooms (GameMode=0x6xxx).
+		// - FindByParticipant serves 0x6D/0x33 friend-room discovery.
+		e.FinalizeCreateSession = true
+		e.JoinEchoSession = true
+		e.JoinRecapParticipate = true
+		e.MatchModeAttribute = true
+		e.FindByParticipant = true
 		// The game's own six built-in values unless the deploy overrides them.
 		e.IntegerSettings = protocols.MPSIntegerSettings
 		if os.Getenv("MPS_INTEGER_SETTINGS") != "" {
