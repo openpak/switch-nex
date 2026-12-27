@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -619,6 +620,7 @@ func TestSmashOnlineDataStore(t *testing.T) {
 		title  string
 		method uint32
 	}{
+		{title, 0x32},
 		{title, 0x62},
 		{"monopoly", 0x61}, {"monopoly", 0x5F}, {"monopoly", 0x5E},
 		{"monopoly", 0x54}, {"monopoly", 0x53}, {"monopoly", 0x52},
@@ -628,6 +630,53 @@ func TestSmashOnlineDataStore(t *testing.T) {
 		if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, tc.method, nil))); code != rmc.ResultNotImplemented {
 			t.Fatalf("%s method %#x: unexpected fallback %#x", tc.title, tc.method, code)
 		}
+	}
+}
+
+func TestSmashQuickplayDiagnosticLogs(t *testing.T) {
+	const title = "super-smash-bros-ultimate"
+	store, _ := newWireCoreDS(t, title, mapID{7: "acct-7"})
+	e := testEnv()
+	e.Name, e.DataStore, e.CoreDataStore = title, DSEmptyList, store
+
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prevOut)
+
+	// 0x73/0x52: valid 30B Struct{u8, u32, u32, u32, u64, u32} -> empty success + numeric fields logged.
+	w52 := rmc.NewWriter()
+	w52.StructOf(0, func(w *rmc.Writer) {
+		w.U8(1)
+		w.U32(1460)
+		w.U32(123)
+		w.U32(1460)
+		w.U64(0)
+		w.U32(1)
+	})
+	if len(w52.Bytes()) != 30 {
+		t.Fatalf("0x52 test payload len=%d, want 30", len(w52.Bytes()))
+	}
+	if body := dsCall(t, e, 7, 0x52, w52.Bytes()); len(body) != 0 {
+		t.Fatalf("0x52 returned %x, want empty", body)
+	}
+	if got := buf.String(); !strings.Contains(got, "smash: 0x73/0x52") ||
+		!strings.Contains(got, "f0=1 f1=1460 f2=123 f3=1460 f4_nz=false f5=1 rem=0") {
+		t.Fatalf("unexpected 0x52 log: %q", got)
+	}
+
+	// 0x73/0x32: outer NEX struct framing logged, still returns NotImplemented.
+	buf.Reset()
+	w32 := rmc.NewWriter()
+	w32.StructOf(1, func(w *rmc.Writer) {
+		w.Raw(make([]byte, 1285))
+	})
+	if _, _, code := decodeResponse(Dispatch(e, conn(7), request(ProtoDataStore, 0x32, w32.Bytes()))); code != rmc.ResultNotImplemented {
+		t.Fatalf("0x32 code=%#x, want NotImplemented", code)
+	}
+	if got := buf.String(); !strings.Contains(got, "smash: 0x73/0x32") ||
+		!strings.Contains(got, "len=1290 struct_v=1 struct_len=1285 trailing=0") {
+		t.Fatalf("unexpected 0x32 log: %q", got)
 	}
 }
 

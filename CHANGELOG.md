@@ -10,6 +10,9 @@
 
 ## Unreleased
 
+- **Super Smash Bros. Ultimate Quickplay diagnostic logging (`protocols/datastore.go`, `protocols/datastore_core_test.go`, `openpak/prds#789`):**
+  - Log the parsed numeric rating fields (`u8, u32, u32, u32, f4_nz, u32`) of SSBU `DataStore` (`0x73`) method `0x52` (30B Quickplay match-start/match-end report) and the outer NEX struct framing dimensions of method `0x32` (1290B/1442B post-match report, keeping `Core::NotImplemented` until its response shape is verified), with redacted caller PIDs and no raw payload bytes or strings.
+
 - **Mario Party Superstars `2306-0116` fix on friend, Room ID, and invite joins (`cmd/switch-nexd/main.go`, `cmd/switch-nexd/mario_party_test.go`, `openpak/prds#780`):**
   - Enable `JoinEchoSession = true`, `JoinRecapParticipate = true`, `FinalizeCreateSession = true`, `MatchModeAttribute = true`, and `FindByParticipant = true` on `mario-party-superstars`. Binary analysis of v0 `main.nso` (`01006FE013472000`) confirms `JoinMatchmakeSessionWithParam` (`0x6D/0x27`, `0xc22300` → `0xc26858`) uses the exact same `MatchmakeSession` response deserializer as `CreateMatchmakeSessionWithParam` (`0x6D/0x26`, `0xc26750`) and `AutoMatchmakeWithParamPostpone` (`0x6D/0x28`, `0xc26960`), and then waits up to 10 s in `NexMatchJoinSessionJob::WaitNotification` (`0xc01ae0`) for `NotifyParticipate` (`3001`) on the joiner. Previously, `0x6D/0x27` answered a bare `Bool(true)`, causing `Core::InvalidArgument` (`2306-0116`) whenever joining a friend room, Room ID, or invite. `FinalizeCreateSession` mints the 32-byte `SessionKey` and stamps `StartedTime` on `0x6D/0x26` (leaving `FinalizeParams` off), `MatchModeAttribute` isolates Worldwide random searches (`GameMode=1`) from open Friend/Private rooms (`GameMode=0x6xxx`), and `FindByParticipant` serves `0x6D/0x33` friend-room lookups.
 

@@ -19,7 +19,10 @@
 package protocols
 
 import (
+	"log"
+
 	"github.com/openpak/switch-nex/prudplite"
+	"github.com/openpak/switch-nex/redact"
 	"github.com/openpak/switch-nex/rmc"
 )
 
@@ -122,14 +125,25 @@ func dataStoreHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []
 // and Quickplay methods keep their measured stub replies here.
 func smashDataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]byte, bool) {
 	switch msg.MethodID {
+	case 0x32:
+		// 0x32 (50): post-match report observed at Quickplay finish (1290B in
+		// 1v1, 1442B in 4-player). Log only outer NEX struct framing (no raw
+		// payload bytes or strings) and keep NotImplemented until the response
+		// extractor is confirmed (openpak/prds#789).
+		logSmashPostMatchFraming(env, c, msg.Body)
+		return nil, false
 	case 0x3C, 0x3D, 0x50:
 		// 0x3C (60): empty list; 0x3D (61): u32 0; 0x50 (80): Spectator/Shared
 		// Content empty list. All encode as four zero bytes.
 		return emptyList(msg), true
 	case 0x3E, 0x42, 0x4A, 0x4B, 0x60:
 		return smashSharedContent(env, c, msg)
-	case 0x52, 0x53, 0x5E, 0x61:
-		// 0x52 (82): Quickplay match-start report (empty reply).
+	case 0x52:
+		// 0x52 (82): Quickplay match-start / match-end rating report
+		// (Struct{u8, u32, u32, u32, u64, u32} -> empty reply).
+		logSmashRatingReport(env, c, msg.Body)
+		return success(msg, nil), true
+	case 0x53, 0x5E, 0x61:
 		// 0x53 (83): console region/language report at login (empty reply).
 		// 0x5E (94): Quickplay eligibility pre-check (Struct{bool, bool} -> empty reply).
 		// 0x61 (97): login play statistics report (empty reply).
@@ -154,6 +168,51 @@ func smashDataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]b
 		return success(msg, w.Bytes()), true
 	}
 	return nil, false
+}
+
+// logSmashRatingReport logs the numeric fields of SSBU DataStore 0x73/0x52
+// (Struct{u8, u32, u32, u32, u64, u32}, 30B) with redacted PID and no raw
+// bytes or identifiers so live Quickplay rating deltas can be inspected.
+func logSmashRatingReport(env *Env, c *prudplite.Connection, body []byte) {
+	var pid uint64
+	if c != nil {
+		pid = c.PID
+	}
+	r := rmc.NewReader(body)
+	ver, sub, err := r.Struct()
+	if err != nil {
+		log.Printf("[%s] smash: 0x73/0x52 pid=%s len=%d unparsed", env.Name, redact.Tag(pid), len(body))
+		return
+	}
+	f0, err0 := sub.U8()
+	f1, err1 := sub.U32()
+	f2, err2 := sub.U32()
+	f3, err3 := sub.U32()
+	f4, err4 := sub.U64()
+	f5, err5 := sub.U32()
+	if err0 != nil || err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
+		log.Printf("[%s] smash: 0x73/0x52 pid=%s len=%d v=%d sub_rem=%d unparsed", env.Name, redact.Tag(pid), len(body), ver, sub.Remaining())
+		return
+	}
+	log.Printf("[%s] smash: 0x73/0x52 pid=%s v=%d f0=%d f1=%d f2=%d f3=%d f4_nz=%t f5=%d rem=%d",
+		env.Name, redact.Tag(pid), ver, f0, f1, f2, f3, f4 != 0, f5, sub.Remaining()+r.Remaining())
+}
+
+// logSmashPostMatchFraming logs only outer NEX struct header dimensions for
+// SSBU DataStore 0x73/0x32 without logging any payload bytes or strings.
+func logSmashPostMatchFraming(env *Env, c *prudplite.Connection, body []byte) {
+	var pid uint64
+	if c != nil {
+		pid = c.PID
+	}
+	r := rmc.NewReader(body)
+	ver, sub, err := r.Struct()
+	if err != nil {
+		log.Printf("[%s] smash: 0x73/0x32 pid=%s len=%d struct=none", env.Name, redact.Tag(pid), len(body))
+		return
+	}
+	log.Printf("[%s] smash: 0x73/0x32 pid=%s len=%d struct_v=%d struct_len=%d trailing=%d",
+		env.Name, redact.Tag(pid), len(body), ver, sub.Remaining(), r.Remaining())
 }
 
 // dataStoreTitleMethods serves the per-title DataStore extensions.
