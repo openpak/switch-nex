@@ -10,6 +10,9 @@
 
 ## Unreleased
 
+- **Super Mario Maker 2 Maker Points formula fix (`internal/smm2store/social.go`, `internal/smm2store/full_test.go`, `openpak/prds#796`):**
+  - Derive `MakerPoints` strictly from Likes received on published courses (`likes * 100`, matching `WeeklyMakerPoints = weeklyLikes * 100`) in both `GetUserStats` and `RankUsers("maker_points")`, removing the `uploads*10 + first_clears*5 + world_records*5` terms. Previously, players who had never uploaded a course could accumulate Maker Points (and Maker Points medals) from First Clears and World Records on other makers' courses while remaining absent from the Weekly Course Makers leaderboard (`0x3A`), and unliked course uploads also awarded Maker Points.
+
 - **Super Smash Bros. Ultimate Quickplay diagnostic logging (`protocols/datastore.go`, `protocols/datastore_core_test.go`, `openpak/prds#789`):**
   - Log the parsed numeric rating fields (`u8, u32, u32, u32, f4_nz, u32`) of SSBU `DataStore` (`0x73`) method `0x52` (30B Quickplay match-start/match-end report) and the outer NEX struct framing dimensions of method `0x32` (1290B/1442B post-match report, keeping `Core::NotImplemented` until its response shape is verified), with redacted caller PIDs and no raw payload bytes or strings.
 

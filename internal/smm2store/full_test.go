@@ -700,21 +700,57 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("Clears (Europe [2]) = pids=%v ranks=%v, want [#1=%d, #2=%d]", euPIDs, euRanks, emuES, switchE)
 	}
 
-	// 0x32 (Maker Points) & 0x34 (Battle) with SMM2 v3.0.3 accept_regions=[0,1,2,3].
-	for _, m := range []uint32{0x32, 0x34} {
-		lw := rmc.NewWriter()
-		lw.StructOf(0, func(w *rmc.Writer) {
-			w.U32(0xFFFF)
-			w.List(4)
-			w.U8(0)
-			w.U8(1)
-			w.U8(2)
-			w.U8(3)
-			w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
-		})
-		if pids, _ := parseRanking(mustCall(playerB, m, lw.Bytes())); len(pids) == 0 {
-			t.Fatalf("leaderboard %#x with accept [0,1,2,3] returned 0 users", m)
+	// 0x32 (Maker Points) with SMM2 v3.0.3 accept_regions=[0,1,2,3]:
+	// Maker Points come strictly from Likes on published courses (likes * 100).
+	// playerB (First Clear on c1) and emuES (First Clear on c2 + WRs on c1/c2) have 0 uploaded
+	// courses and must have 0 Maker Points, no Maker Points badge (type 0), and stay off 0x32 & 0x3A.
+	stAll, err := s.GetUserStats(ctx, []uint64{makerA, playerB, emuES, switchE})
+	if err != nil {
+		t.Fatalf("GetUserStats: %v", err)
+	}
+	if stAll[makerA].LikesReceived != 2 || stAll[makerA].MakerPoints != 200 || stAll[makerA].WeeklyMakerPoints != 200 {
+		t.Fatalf("makerA stats = (likes=%d, mp=%d, wmp=%d), want (2, 200, 200) for 2 likes across 2 courses",
+			stAll[makerA].LikesReceived, stAll[makerA].MakerPoints, stAll[makerA].WeeklyMakerPoints)
+	}
+	for _, nonMaker := range []uint64{playerB, emuES, switchE} {
+		st := stAll[nonMaker]
+		if st.MakerPoints != 0 || st.WeeklyMakerPoints != 0 {
+			t.Fatalf("non-maker %d earned Maker Points (mp=%d, wmp=%d, fc=%d, wr=%d), want (0, 0)",
+				nonMaker, st.MakerPoints, st.WeeklyMakerPoints, st.FirstClears, st.WorldRecords)
 		}
+		for _, b := range st.Badges {
+			if b.Type == 0 {
+				t.Fatalf("non-maker %d unexpectedly received Maker Points badge %+v", nonMaker, b)
+			}
+		}
+	}
+	mpAll := rmc.NewWriter()
+	mpAll.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.List(4)
+		w.U8(0)
+		w.U8(1)
+		w.U8(2)
+		w.U8(3)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
+	})
+	if pids, ranks := parseRanking(mustCall(playerB, 0x32, mpAll.Bytes())); len(pids) != 1 || pids[0] != makerA || ranks[0] != 1 {
+		t.Fatalf("Maker Points (0x32 All [0,1,2,3]) = pids=%v ranks=%v, want [#1=%d]", pids, ranks, makerA)
+	}
+
+	// 0x34 (Battle) with SMM2 v3.0.3 accept_regions=[0,1,2,3].
+	bwAll := rmc.NewWriter()
+	bwAll.StructOf(0, func(w *rmc.Writer) {
+		w.U32(0xFFFF)
+		w.List(4)
+		w.U8(0)
+		w.U8(1)
+		w.U8(2)
+		w.U8(3)
+		w.StructOf(0, func(r *rmc.Writer) { r.U32(0); r.U32(10) })
+	})
+	if pids, _ := parseRanking(mustCall(playerB, 0x34, bwAll.Bytes())); len(pids) == 0 {
+		t.Fatalf("leaderboard 0x34 with accept [0,1,2,3] returned 0 users")
 	}
 
 	// 0x3A (Weekly Maker Points) sends reject_regions=[] for All and [0,1,3] for Europe.
@@ -867,7 +903,23 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		}
 	}
 
-	// 16. Verify ErasePIDs cleans up Bob cleanly without breaking Alice's published courses!
+	// 16. Verify unliked course uploads award 0 Maker Points and do not rank on 0x32 or 0x3A.
+	_ = uploadCourse(emuES, "Unliked Course", 0, 0, 1, 0)
+	stUnliked, err := s.GetUserStats(ctx, []uint64{emuES})
+	if err != nil {
+		t.Fatalf("GetUserStats(emuES after upload): %v", err)
+	}
+	if stUnliked[emuES].UploadedCourses != 1 || stUnliked[emuES].MakerPoints != 0 || stUnliked[emuES].WeeklyMakerPoints != 0 {
+		t.Fatalf("unliked upload stats = %+v, want UploadedCourses=1 MakerPoints=0 WeeklyMakerPoints=0", stUnliked[emuES])
+	}
+	if pids, _ := parseRanking(mustCall(emuES, 0x32, mpAll.Bytes())); len(pids) != 1 || pids[0] != makerA {
+		t.Fatalf("0x32 after unliked upload = %v, want [%d]", pids, makerA)
+	}
+	if pids, _ := parseRanking(mustCall(emuES, 0x3A, twAll.Bytes())); len(pids) != 1 || pids[0] != makerA {
+		t.Fatalf("0x3A after unliked upload = %v, want [%d]", pids, makerA)
+	}
+
+	// 17. Verify ErasePIDs cleans up Bob cleanly without breaking Alice's published courses!
 	if _, err := s.ErasePIDs(ctx, []uint64{playerB}, nil); err != nil {
 		t.Fatalf("ErasePIDs: %v", err)
 	}

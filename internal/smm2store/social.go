@@ -72,8 +72,10 @@ WHERE u.pid = ANY($1)`, arr)
 		); err != nil {
 			return nil, err
 		}
-		// Compute Maker Points: likes*100 + uploads*10 + first clears*5 + world records*5.
-		mp := uint32(likes*100 + uploaded*10 + fc*5 + wr*5)
+		// Maker Points come strictly from Likes received on published courses
+		// (never from playing other makers' courses via First Clears / World Records,
+		// and never from unliked uploads).
+		mp := uint32(likes * 100)
 		wmp := uint32(weeklyLikes * 100)
 		var badges []protocols.SMM2Badge
 		if mp >= 5000 {
@@ -277,10 +279,7 @@ func (s *Store) RankUsers(ctx context.Context, board string, difficulty uint8, r
 	case "maker_points":
 		q = `WITH scored AS (
   SELECT u.pid,
-    (COALESCE((SELECT sum(stars) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*100
-   + COALESCE((SELECT count(*) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1),0)*10
-   + COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, seq) fc WHERE fc.player=u.pid),0)*5
-   + COALESCE((SELECT count(*) FROM (SELECT DISTINCT ON (course) player FROM smm2.results WHERE clear_ms>0 ORDER BY course, clear_ms, seq) wr WHERE wr.player=u.pid),0)*5) AS score
+    COALESCE((SELECT sum(stars) FROM smm2.courses c WHERE c.owner=u.pid AND c.status=1), 0) * 100 AS score
   FROM smm2.users u
   WHERE NOT (u.region = ANY($1))
 ), ranked AS (
@@ -296,7 +295,7 @@ LIMIT $2 OFFSET $3`
 		q = `WITH scored AS (
   SELECT u.pid,
     COALESCE((SELECT count(*) FROM smm2.votes v JOIN smm2.courses c ON c.data_id=v.course
-              WHERE c.owner=u.pid AND c.status=1 AND v.liked AND v.created >= now() - interval '7 days'),0) AS score
+              WHERE c.owner=u.pid AND c.status=1 AND v.liked AND v.created >= now() - interval '7 days'), 0) * 100 AS score
   FROM smm2.users u
   WHERE NOT (u.region = ANY($1))
 ), ranked AS (
