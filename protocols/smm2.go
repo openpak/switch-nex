@@ -609,10 +609,8 @@ var smm2EmptyAnswers = func() map[uint32][]byte {
 		0x6C: empty(func(w *rmc.Writer) { // GetEndlessModeStatus
 			w.StructOf(0, func(w *rmc.Writer) { w.EmptyList(); w.EmptyList() })
 		}),
-		0x73: empty(func(w *rmc.Writer) { // GetEndlessModePlayInfo
-			// A bare count fails before difficulty selection. Frame the
-			// empty per-difficulty collections like GetEndlessModeStatus.
-			w.StructOf(0, func(p *rmc.Writer) { p.EmptyList(); p.EmptyList() })
+		0x73: empty(func(w *rmc.Writer) { // GetEndlessModePlayInfo (verified 3.0.3 @ 0x5ec430)
+			w.StructOf(0, func(p *rmc.Writer) { p.EmptyList() })
 		}),
 		0x75: empty(func(w *rmc.Writer) { w.Bool(false); rating(w); rating(w) }), // GetBattleModeRating
 		0x99: list,                                                               // GetEventCourseStamp

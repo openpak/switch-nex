@@ -139,21 +139,21 @@ func (s *Store) UpdateUserPrefs(ctx context.Context, pid uint64, commentsEnabled
 	return err
 }
 
-// GetMiiClothes returns all unlocked Mii outfit entries for pid.
+// GetMiiClothes returns all persisted Mii outfit entries for pid.
 func (s *Store) GetMiiClothes(ctx context.Context, pid uint64) ([]protocols.SMM2MiiClothes, error) {
-	rows, err := s.pool.Query(ctx, `SELECT item_id, category, is_new FROM smm2.clothes WHERE pid=$1 ORDER BY category, item_id`, int64(pid))
+	rows, err := s.pool.Query(ctx, `SELECT category, item_id, is_new FROM smm2.clothes WHERE pid=$1 ORDER BY category, item_id`, int64(pid))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []protocols.SMM2MiiClothes
 	for rows.Next() {
-		var it, cat int32
+		var cat, it int32
 		var isNew bool
-		if err := rows.Scan(&it, &cat, &isNew); err != nil {
+		if err := rows.Scan(&cat, &it, &isNew); err != nil {
 			return nil, err
 		}
-		out = append(out, protocols.SMM2MiiClothes{ItemID: uint16(it), Category: uint16(cat), IsNew: isNew})
+		out = append(out, protocols.SMM2MiiClothes{Category: uint16(cat), ItemID: uint16(it), IsNew: isNew})
 	}
 	return out, rows.Err()
 }
@@ -466,14 +466,29 @@ SELECT $1, u.pid, $3, $4, $5, $6 FROM smm2.users u WHERE u.pid=$2 ON CONFLICT DO
 	return err
 }
 
-// HasUnreadNotifications reports whether pid has unread notifications, news, or active event courses.
+// HasUnreadNotifications reports whether pid has unacknowledged notifications, news, or active event courses.
 func (s *Store) HasUnreadNotifications(ctx context.Context, pid uint64) (hasNotif, hasNews, hasEvent bool, err error) {
 	err = s.pool.QueryRow(ctx, `SELECT
-  EXISTS(SELECT 1 FROM smm2.notifications WHERE recipient=$1 AND NOT is_read AND kind<>5),
+  EXISTS(
+    SELECT 1 FROM smm2.notifications n
+    JOIN smm2.users u ON u.pid=n.recipient
+    WHERE n.recipient=$1 AND NOT n.is_read AND n.kind<>5 AND n.created > u.last_notif_read
+      AND (n.course=0 OR EXISTS(SELECT 1 FROM smm2.courses c WHERE c.data_id=n.course AND c.status=1))
+  ),
   false,
   EXISTS(SELECT 1 FROM smm2.event_courses e, smm2.users u WHERE u.pid=$1 AND e.active AND e.end_time > now() AND e.start_time > u.last_event_read)`,
 		int64(pid)).Scan(&hasNotif, &hasNews, &hasEvent)
 	return hasNotif, hasNews, hasEvent, err
+}
+
+// AckNewNotifications advances last_notif_read so GetNewNotification (0x7D) clears
+// after ReadNewNotification (0x7E) without flipping individual notification is_read badges.
+func (s *Store) AckNewNotifications(ctx context.Context, pid uint64, _ uint32) error {
+	_, err := s.pool.Exec(ctx, `UPDATE smm2.users SET last_notif_read = GREATEST(
+  now(),
+  COALESCE((SELECT max(created) FROM smm2.notifications WHERE recipient=$1 AND kind<>5), to_timestamp(0))
+) WHERE pid=$1`, int64(pid))
+	return err
 }
 
 // ListNotifications returns the newest Course World notifications for pid.
@@ -499,16 +514,25 @@ FROM smm2.notifications WHERE recipient=$1 AND kind<>5 ORDER BY created DESC LIM
 	return out, rows.Err()
 }
 
-// MarkNotificationsRead marks either specific IDs or all notifications for pid as read.
+// MarkNotificationsRead marks either specific tab watermarks (ids plus older items in the same tab)
+// or all notifications for pid as read.
 func (s *Store) MarkNotificationsRead(ctx context.Context, pid uint64, ids []string) error {
 	if len(ids) == 0 {
 		_, err := s.pool.Exec(ctx, `UPDATE smm2.notifications SET is_read=true WHERE recipient=$1 AND NOT is_read`, int64(pid))
 		if err == nil {
-			_, _ = s.pool.Exec(ctx, `UPDATE smm2.users SET last_notif_read=now() WHERE pid=$1`, int64(pid))
+			_, _ = s.pool.Exec(ctx, `UPDATE smm2.users SET last_notif_read=GREATEST(last_notif_read, now()) WHERE pid=$1`, int64(pid))
 		}
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE smm2.notifications SET is_read=true WHERE recipient=$1 AND id = ANY($2)`, int64(pid), ids)
+	_, err := s.pool.Exec(ctx, `UPDATE smm2.notifications n SET is_read=true
+WHERE n.recipient=$1 AND NOT n.is_read AND n.kind<>5 AND (
+  n.id = ANY($2)
+  OR (n.course<>0 AND n.created <= COALESCE((SELECT max(created) FROM smm2.notifications WHERE recipient=$1 AND course<>0 AND id = ANY($2)), to_timestamp(0)))
+  OR (n.course=0 AND n.created <= COALESCE((SELECT max(created) FROM smm2.notifications WHERE recipient=$1 AND course=0 AND id = ANY($2)), to_timestamp(0)))
+)`, int64(pid), ids)
+	if err == nil {
+		_, _ = s.pool.Exec(ctx, `UPDATE smm2.users SET last_notif_read=GREATEST(last_notif_read, now()) WHERE pid=$1`, int64(pid))
+	}
 	return err
 }
 

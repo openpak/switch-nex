@@ -484,3 +484,77 @@ func TestSMM2AcceptToRejectRegions(t *testing.T) {
 		t.Fatalf("asia+europe accept [0,2] -> %v, want [1 3]", got)
 	}
 }
+
+func TestSMM2EndlessPlayInfoWireFormat(t *testing.T) {
+	env, mem, _ := courseEnv()
+	mem.courses[101] = &SMM2Course{DataID: 101, Owner: 1, Status: SMM2Complete, Style: 2, Theme: 8, BodySize: 10}
+	mem.courses[102] = &SMM2Course{DataID: 102, Owner: 1, Status: SMM2Deleted, Style: 0, Theme: 0, BodySize: 10}
+
+	var st SMM2EndlessStatus
+	st.Runs[0] = SMM2EndlessRun{Difficulty: 0, State: 1, Score: 0, ActiveCourse: 101}
+	st.Runs[1] = SMM2EndlessRun{Difficulty: 1, State: 1, Score: 3, ActiveCourse: 102} // deleted course omitted
+	st.Runs[2] = SMM2EndlessRun{Difficulty: 2, State: 0, Score: 9, ActiveCourse: 101} // idle run omitted
+
+	body, err := smm2EndlessPlayInfo(t.Context(), env, st)
+	if err != nil {
+		t.Fatalf("smm2EndlessPlayInfo: %v", err)
+	}
+	ver, outer, err := rmc.NewReader(body).Struct()
+	if err != nil || ver != 0 {
+		t.Fatalf("outer struct v%d err=%v", ver, err)
+	}
+	n, err := outer.ListHeader()
+	if err != nil || n != 1 {
+		t.Fatalf("map len=%d err=%v, want 1", n, err)
+	}
+	diff, err := outer.U8()
+	if err != nil || diff != 0 {
+		t.Fatalf("diff=%d err=%v, want 0", diff, err)
+	}
+	listLen, err := outer.ListHeader()
+	if err != nil || listLen != 1 {
+		t.Fatalf("list len=%d err=%v, want 1", listLen, err)
+	}
+	elVer, el, err := outer.Struct()
+	if err != nil || elVer != 0 || el.Remaining() != 15 {
+		t.Fatalf("elem struct v%d rem=%d err=%v, want v0 15 bytes", elVer, el.Remaining(), err)
+	}
+	cid, _ := el.U64()
+	status, _ := el.U8()
+	idx, _ := el.U32()
+	style, _ := el.U8()
+	theme, _ := el.U8()
+	if cid != 101 || status != 0 || idx != 1 || style != 2 || theme != 8 || el.Remaining() != 0 || outer.Remaining() != 0 {
+		t.Fatalf("elem=(cid=%d status=%d idx=%d style=%d theme=%d) rem=(%d,%d)", cid, status, idx, style, theme, el.Remaining(), outer.Remaining())
+	}
+}
+
+func TestSMM2MiiClothesCatalogWireOrder(t *testing.T) {
+	env, _, _ := courseEnv()
+	ok, body, code := decodeResponse(Dispatch(env, conn(77), request(ProtoDataStore, 0x3F, nil)))
+	if !ok || code != 0 {
+		t.Fatalf("GetMiiClothes: ok=%v code=%#x", ok, code)
+	}
+	r := rmc.NewReader(body)
+	n, err := r.ListHeader()
+	if err != nil || n != 400 {
+		t.Fatalf("GetMiiClothes count=%d err=%v, want 400", n, err)
+	}
+	for cat := uint16(0); cat < 4; cat++ {
+		for num := uint16(0); num < 100; num++ {
+			v, el, err := r.Struct()
+			if err != nil || v != 0 {
+				t.Fatalf("entry (%d,%d) struct: v%d err=%v", cat, num, v, err)
+			}
+			gotCat, _ := el.U16()
+			gotNum, _ := el.U16()
+			gotNew, _ := el.Bool()
+			if gotCat != cat || gotNum != num || gotNew || el.Remaining() != 0 {
+				t.Fatalf("entry (%d,%d) = (%d,%d,%v) rem=%d", cat, num, gotCat, gotNum, gotNew, el.Remaining())
+			}
+		}
+	}
+	if r.Remaining() != 0 {
+		t.Fatalf("GetMiiClothes trailing bytes=%d", r.Remaining())
+	}
+}

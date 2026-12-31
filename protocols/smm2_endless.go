@@ -85,31 +85,64 @@ func smm2StatusDurable(st SMM2EndlessStatus) []byte {
 	return w.Bytes()
 }
 
-func smm2EndlessPlayInfo(st SMM2EndlessStatus) []byte {
-	// Verified from SMM2 3.0.3 @ 0x5ec430 -> 0x5ec580 -> 0x607bd0 -> 0x5ec1b0:
-	// Struct(v0) { Map<u8 difficulty, List<Struct(v0){ u64 courseID, u8 status, u32 score, u8 difficulty }>> }
+func smm2EndlessPlayInfo(ctx context.Context, env *Env, st SMM2EndlessStatus) ([]byte, error) {
+	// Verified from SMM2 3.0.3 @ 0x5ec430 -> 0x5ec580 -> 0x607bd0 -> 0x5ec1b0 (UI @ 0x1a26850):
+	// Struct(v0) { Map<u8 difficulty, List<Struct(v0){ u64 courseID, u8 status, u32 courseIndex, u8 style, u8 theme }>> }
+	// status: 0=active, 1=cleared, 2=skipped; courseIndex is 1-based ((courseIndex - 1) % 32 on the map).
 	active := make([]uint8, 0, 4)
+	ids := make([]uint64, 0, 4)
 	for d := range 4 {
 		if st.Runs[d].State == 1 && st.Runs[d].ActiveCourse != 0 {
 			active = append(active, uint8(d))
+			ids = append(ids, st.Runs[d].ActiveCourse)
 		}
+	}
+	var courses map[uint64]SMM2Course
+	if len(ids) > 0 && env.SMM2 != nil {
+		var err error
+		courses, err = env.SMM2.GetCourses(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	type playEntry struct {
+		difficulty  uint8
+		courseID    uint64
+		courseIndex uint32
+		style       uint8
+		theme       uint8
+	}
+	entries := make([]playEntry, 0, len(active))
+	for _, d := range active {
+		run := st.Runs[d]
+		cr, ok := courses[run.ActiveCourse]
+		if !ok || cr.Status != SMM2Complete {
+			continue
+		}
+		entries = append(entries, playEntry{
+			difficulty:  d,
+			courseID:    run.ActiveCourse,
+			courseIndex: run.Score + 1,
+			style:       cr.Style,
+			theme:       cr.Theme,
+		})
 	}
 	w := rmc.NewWriter()
 	w.StructOf(0, func(p *rmc.Writer) {
-		p.List(len(active))
-		for _, d := range active {
-			run := st.Runs[d]
-			p.U8(d)
+		p.List(len(entries))
+		for _, e := range entries {
+			p.U8(e.difficulty)
 			p.List(1)
 			p.StructOf(0, func(el *rmc.Writer) {
-				el.U64(run.ActiveCourse)
+				el.U64(e.courseID)
 				el.U8(0)
-				el.U32(run.Score)
-				el.U8(d)
+				el.U32(e.courseIndex)
+				el.U8(e.style)
+				el.U8(e.theme)
 			})
 		}
 	})
-	return w.Bytes()
+	return w.Bytes(), nil
 }
 
 // EndSMM2Run releases connection-local state when the secure connection closes.
@@ -151,10 +184,14 @@ func smm2Endless(ctx context.Context, env *Env, c *prudplite.Connection, msg *rm
 			if err != nil {
 				return errorResp(msg, rmc.ResultSystemError)
 			}
-			return success(msg, smm2EndlessPlayInfo(st))
+			body, err := smm2EndlessPlayInfo(ctx, env, st)
+			if err != nil {
+				return errorResp(msg, rmc.ResultSystemError)
+			}
+			return success(msg, body)
 		}
 		w := rmc.NewWriter()
-		w.StructOf(0, func(p *rmc.Writer) { p.EmptyList(); p.EmptyList() })
+		w.StructOf(0, func(p *rmc.Writer) { p.EmptyList() })
 		return success(msg, w.Bytes())
 	}
 
@@ -208,7 +245,10 @@ func smm2Endless(ctx context.Context, env *Env, c *prudplite.Connection, msg *rm
 				return errorResp(msg, rmc.ResultSystemError)
 			}
 			course, ok := courses[id]
-			if !ok || course.Status != SMM2Complete || course.BodySize == 0 || course.Difficulty != d || course.Owner == c.PID {
+			// Do not reject on course.Difficulty != d: a course's auto-recalculated
+			// difficulty can shift between SearchCoursesEndlessMode/SuspendEndless
+			// and StartEndlessModeCourse.
+			if !ok || course.Status != SMM2Complete || course.BodySize == 0 || course.Owner == c.PID {
 				return errorResp(msg, rmc.ResultDataStoreNotFound)
 			}
 		}

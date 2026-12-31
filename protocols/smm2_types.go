@@ -52,9 +52,10 @@ type SMM2Badge struct {
 }
 
 // SMM2MiiClothes is one unlocked Mii outfit entry (methods 62/63).
+// Wire order verified in SMM2 v3.0.3 @ 0x14d8360 / 0x172e1b0: (category, itemNumber, isNew).
 type SMM2MiiClothes struct {
-	ItemID   uint16
-	Category uint16
+	Category uint16 // 0..3 (Headwear, Tops/Full-body, Bottoms, Category 3)
+	ItemID   uint16 // 0..99 (number in MiiClothesDataList.byml)
 	IsNew    bool
 }
 
@@ -309,6 +310,7 @@ type SMM2FullBackend interface {
 	// Notifications & reports
 	AddNotification(ctx context.Context, n SMM2Notification) error
 	HasUnreadNotifications(ctx context.Context, pid uint64) (hasNotif, hasNews, hasEvent bool, err error)
+	AckNewNotifications(ctx context.Context, pid uint64, mask uint32) error
 	ListNotifications(ctx context.Context, pid uint64, limit int) ([]SMM2Notification, error)
 	MarkNotificationsRead(ctx context.Context, pid uint64, ids []string) error
 	ListNgCourseNotifications(ctx context.Context, pid uint64) ([]SMM2Notification, error)

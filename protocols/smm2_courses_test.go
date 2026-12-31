@@ -611,7 +611,7 @@ func TestSMM2HubNotificationsAndLogin(t *testing.T) {
 			t.Fatalf("method %#x: ok=%v body=%x code=%#x", method, ok, body, got)
 		}
 	}
-	call(0x73, nil, "00080000000000000000000000", 0)
+	call(0x73, nil, "000400000000000000", 0)
 	store.users[77] = &smm2User{Name: "A"}
 	store.users[88] = &smm2User{Name: "B"}
 	target := []byte{88, 0, 0, 0, 0, 0, 0, 0}
@@ -721,7 +721,11 @@ func TestSMM2EndlessSelection(t *testing.T) {
 		w := rmc.NewWriter()
 		w.StructOf(0, func(p *rmc.Writer) { p.U8(0); p.U64(id) })
 		ok, _, code := decodeResponse(Dispatch(e, conn(88), request(ProtoDataStore, 110, w.Bytes())))
-		if ok != (id == 1) || (!ok && code != rmc.ResultDataStoreNotFound) {
+		// Courses 1 and 5 are published by another maker with non-empty bodies;
+		// course 5 has Difficulty=1, tolerated on StartEndlessModeCourse so
+		// clear-rate difficulty drift mid-run does not reject an active course.
+		wantOK := id == 1 || id == 5
+		if ok != wantOK || (!ok && code != rmc.ResultDataStoreNotFound) {
 			t.Fatalf("start course %d: %v %#x", id, ok, code)
 		}
 	}

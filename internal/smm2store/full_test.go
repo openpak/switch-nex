@@ -215,36 +215,142 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	rwVote.StructOf(0, func(w *rmc.Writer) { w.U64(c1); w.U8(1); w.U8(0); w.U8(0) })
 	mustCall(playerB, 0x68, rwVote.Bytes())
 
-	// Verify Alice has unread notifications (0x7D -> Struct(v0){true, false, false}) and GetNotification (0x7F) returns them!
+	// Verify Alice has unread notifications (0x7D -> Struct(v0){true, false, false}),
+	// ReadNewNotification (0x7E) clears 0x7D without flipping individual is_read badges,
+	// GetNotification (0x7F) returns course notifications in Item1 (0x5efcc0) with resolved
+	// course & maker names, and ReadNotification (0x80) clears Item1 is_read badges.
 	nout := mustCall(makerA, 0x7D, nil)
 	_, np, _ := rmc.NewReader(nout).Struct()
 	hasNotif, _ := np.Bool()
 	if !hasNotif {
 		t.Fatal("Alice expected unread notification after FC/WR/Like")
 	}
-	gnw := rmc.NewWriter()
-	gnw.StructOf(0, func(w *rmc.Writer) { w.Bool(false) })
-	gnout := mustCall(makerA, 0x7F, gnw.Bytes())
-	_, gnp, _ := rmc.NewReader(gnout).Struct()
-	_, _ = gnp.ListHeader()
-	_, _ = gnp.ListHeader()
-	if n3, _ := gnp.ListHeader(); n3 < 3 {
-		t.Fatalf("GetNotification item3 count=%d, want >= 3 (FC, WR, Like)", n3)
-	}
-	// Mark all notifications read via ReadNewNotification (0x7E).
+	// Client calls ReadNewNotification (0x7E) BEFORE showing the popup.
 	rnw := rmc.NewWriter()
-	rnw.StructOf(0, func(w *rmc.Writer) { w.U32(0) })
+	rnw.StructOf(0, func(w *rmc.Writer) { w.U32(5) })
 	mustCall(makerA, 0x7E, rnw.Bytes())
 	nout2 := mustCall(makerA, 0x7D, nil)
 	_, np2, _ := rmc.NewReader(nout2).Struct()
 	if still, _ := np2.Bool(); still {
-		t.Fatal("notifications still unread after ReadNewNotification")
+		t.Fatal("0x7D still true after ReadNewNotification")
+	}
+	// Clicking "View" calls GetNotification (0x7F).
+	gnw := rmc.NewWriter()
+	gnw.StructOf(0, func(w *rmc.Writer) { w.Bool(false) })
+	gnout := mustCall(makerA, 0x7F, gnw.Bytes())
+	_, gnp, err := rmc.NewReader(gnout).Struct()
+	if err != nil {
+		t.Fatalf("GetNotification outer struct: %v", err)
+	}
+	n1, err := gnp.ListHeader()
+	if err != nil || n1 < 3 {
+		t.Fatalf("GetNotification item1 count=%d err=%v, want >= 3 (FC, WR, Like)", n1, err)
+	}
+	var newestItem1ID string
+	var sawLike, sawRecord bool
+	for i := range n1 {
+		_, it, err := gnp.Struct()
+		if err != nil {
+			t.Fatalf("item1[%d] struct: %v", i, err)
+		}
+		id, _ := it.String()
+		kind, _ := it.U8()
+		isRead, _ := it.Bool()
+		cid, _ := it.U64()
+		cname, _ := it.String()
+		_, _ = it.U64()
+		_, _ = it.String()
+		_, _ = it.U32()
+		pid2, _ := it.U64()
+		name2, _ := it.String()
+		cnt2, _ := it.U32()
+		_, _ = it.U64()
+		_, _ = it.String()
+		_, _ = it.U32()
+		pid4, _ := it.U64()
+		name4, _ := it.String()
+		cnt4, _ := it.U32()
+		_, _ = it.U64() // created
+		if it.Remaining() != 0 {
+			t.Fatalf("item1[%d] trailing bytes=%d", i, it.Remaining())
+		}
+		if i == 0 {
+			newestItem1ID = id
+		}
+		if isRead {
+			t.Fatalf("item1[%d] already read after 0x7E; want unread badge until 0x80", i)
+		}
+		if cid != c1 || cname != "Sky Dash" {
+			t.Fatalf("item1[%d] course=(%d,%q), want (%d,%q)", i, cid, cname, c1, "Sky Dash")
+		}
+		if kind == 1 && pid2 == playerB && name2 == "Bob" && cnt2 == 1 {
+			sawLike = true
+		}
+		if kind == 5 && pid4 == playerB && name4 == "Bob" && cnt4 == 1 {
+			sawRecord = true
+		}
+	}
+	if !sawLike || !sawRecord {
+		t.Fatalf("item1 missing expected entries: sawLike=%v sawRecord=%v", sawLike, sawRecord)
+	}
+	if n2, err := gnp.ListHeader(); err != nil || n2 != 0 {
+		t.Fatalf("item2 count=%d err=%v, want 0", n2, err)
+	}
+	if n3, err := gnp.ListHeader(); err != nil || n3 != 0 || gnp.Remaining() != 0 {
+		t.Fatalf("item3 count=%d err=%v rem=%d, want 0", n3, err, gnp.Remaining())
+	}
+	// Opening Course Info tab calls ReadNotification (0x80) with the newest Item1 ID.
+	rdw := rmc.NewWriter()
+	rdw.StructOf(0, func(w *rmc.Writer) { w.String(newestItem1ID); w.String(""); w.String(""); w.String("") })
+	mustCall(makerA, 0x80, rdw.Bytes())
+	// Verify all Item1 entries are now marked isRead=true.
+	gnoutAfter := mustCall(makerA, 0x7F, gnw.Bytes())
+	_, gnpAfter, _ := rmc.NewReader(gnoutAfter).Struct()
+	n1After, _ := gnpAfter.ListHeader()
+	for i := range n1After {
+		_, it, _ := gnpAfter.Struct()
+		_, _ = it.String()
+		_, _ = it.U8()
+		if isRead, _ := it.Bool(); !isRead {
+			t.Fatalf("item1[%d] still unread after ReadNotification(0x80)", i)
+		}
 	}
 
 	// 6. Follow + Followee list (56/168) + SearchCoursesFolloweePostedBy (82) + Friends (167).
+	// Follow generates a News (Item3) notification for Alice with the exact 0x5f0f00 wire layout.
 	fw := rmc.NewWriter()
 	fw.U64(makerA)
 	mustCall(playerB, 0x7B, fw.Bytes())
+
+	gnoutFollow := mustCall(makerA, 0x7F, gnw.Bytes())
+	_, gnpF, err := rmc.NewReader(gnoutFollow).Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1F, _ := gnpF.ListHeader()
+	for range n1F {
+		_, _, _ = gnpF.Struct()
+	}
+	_, _ = gnpF.ListHeader() // item2
+	n3F, err := gnpF.ListHeader()
+	if err != nil || n3F != 1 {
+		t.Fatalf("GetNotification item3 after follow count=%d err=%v, want 1", n3F, err)
+	}
+	_, it3, err := gnpF.Struct()
+	if err != nil {
+		t.Fatalf("item3 struct: %v", err)
+	}
+	it3ID, _ := it3.String()
+	it3Kind, _ := it3.U8()
+	it3Read, _ := it3.Bool()
+	it3Ref, _ := it3.U64()
+	it3Unk, _ := it3.U32()
+	it3Msg, _ := it3.String()
+	it3Sub, _ := it3.U8()
+	_, _ = it3.U64() // created
+	if it3ID == "" || it3Kind != 0 || it3Read || it3Ref != playerB || it3Unk != 0 || it3Msg != "Bob followed you!" || it3Sub != 0 || it3.Remaining() != 0 || gnpF.Remaining() != 0 {
+		t.Fatalf("item3 = (id=%q kind=%d read=%v ref=%d unk=%d msg=%q sub=%d rem=%d/%d)", it3ID, it3Kind, it3Read, it3Ref, it3Unk, it3Msg, it3Sub, it3.Remaining(), gnpF.Remaining())
+	}
 
 	f2w := rmc.NewWriter()
 	f2w.StructOf(0, func(w *rmc.Writer) {
@@ -271,17 +377,39 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("GetUsersFriend count=%d, want 2 (Alice & Cara)", n)
 	}
 
-	// 7. Mii Clothes (62/63).
+	// 7. Mii Clothes (62/63): wire order is (category, itemNumber, isNew) and GetMiiClothes returns all 400 catalog slots.
 	mcw := rmc.NewWriter()
 	mcw.List(1)
-	mcw.StructOf(0, func(w *rmc.Writer) { w.U16(42); w.U16(1); w.Bool(true) })
+	mcw.StructOf(0, func(w *rmc.Writer) { w.U16(1); w.U16(42); w.Bool(true) })
 	mustCall(playerB, 0x3E, mcw.Bytes())
 	mcout := mustCall(playerB, 0x3F, nil)
-	if n, _ := rmc.NewReader(mcout).ListHeader(); n != 1 {
-		t.Fatalf("GetMiiClothes count=%d, want 1", n)
+	mcr := rmc.NewReader(mcout)
+	if n, err := mcr.ListHeader(); err != nil || n != 400 {
+		t.Fatalf("GetMiiClothes count=%d err=%v, want 400", n, err)
+	}
+	sawFlagged := false
+	for range 400 {
+		_, el, err := mcr.Struct()
+		if err != nil {
+			t.Fatalf("GetMiiClothes entry: %v", err)
+		}
+		cat, _ := el.U16()
+		num, _ := el.U16()
+		isNew, _ := el.Bool()
+		if cat == 1 && num == 42 {
+			if !isNew {
+				t.Fatal("GetMiiClothes (cat=1, num=42) expected isNew=true after UpdateMiiClothes")
+			}
+			sawFlagged = true
+		} else if isNew {
+			t.Fatalf("GetMiiClothes unexpected isNew=true on (cat=%d, num=%d)", cat, num)
+		}
+	}
+	if !sawFlagged || mcr.Remaining() != 0 {
+		t.Fatalf("GetMiiClothes sawFlagged=%v rem=%d", sawFlagged, mcr.Remaining())
 	}
 
-	// 8. Persistent Ranked Endless Challenge (108-116) with suspend/resume and global rank!
+	// 8. Persistent Ranked Endless Challenge (108-116) with suspend/resume, PlayInfo 15-byte layout, and global rank!
 	ewInit := rmc.NewWriter()
 	ewInit.StructOf(0, func(w *rmc.Writer) { w.U8(0) })
 	mustCall(playerB, 109, ewInit.Bytes())
@@ -291,11 +419,41 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	ewClear := rmc.NewWriter()
 	ewClear.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c1); w.U8(2); w.U8(0); w.U32(0); w.U16(0) })
 	mustCall(playerB, 111, ewClear.Bytes())
-	// Suspend run (113) and verify GetEndlessModeStatus (108) preserves state=1, lives=7, score=1!
+	// Start c2 (Style=3, Theme=2) then suspend (113) and verify GetEndlessModePlayInfo (115) returns
+	// the exact 15-byte element (courseID=c2, status=0, courseIndex=2, style=3, theme=2).
+	ewStart2 := rmc.NewWriter()
+	ewStart2.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c2) })
+	mustCall(playerB, 110, ewStart2.Bytes())
 	mustCall(playerB, 113, ewInit.Bytes())
 	st, err := s.GetEndlessStatus(ctx, playerB)
-	if err != nil || st.Runs[0].State != 1 || st.Runs[0].Lives != 7 || st.Runs[0].Score != 1 || st.HighScores[0] != 1 {
+	if err != nil || st.Runs[0].State != 1 || st.Runs[0].Lives != 7 || st.Runs[0].Score != 1 || st.Runs[0].ActiveCourse != c2 || st.HighScores[0] != 1 {
 		t.Fatalf("endless persisted status = %+v, err=%v", st, err)
+	}
+	piOut := mustCall(playerB, 115, nil)
+	_, piOuter, err := rmc.NewReader(piOut).Struct()
+	if err != nil {
+		t.Fatalf("GetEndlessModePlayInfo outer: %v", err)
+	}
+	if n, err := piOuter.ListHeader(); err != nil || n != 1 {
+		t.Fatalf("GetEndlessModePlayInfo map len=%d err=%v, want 1", n, err)
+	}
+	if dKey, _ := piOuter.U8(); dKey != 0 {
+		t.Fatalf("GetEndlessModePlayInfo diff=%d, want 0", dKey)
+	}
+	if n, _ := piOuter.ListHeader(); n != 1 {
+		t.Fatalf("GetEndlessModePlayInfo list len=%d, want 1", n)
+	}
+	_, piEl, err := piOuter.Struct()
+	if err != nil || piEl.Remaining() != 15 {
+		t.Fatalf("GetEndlessModePlayInfo elem rem=%d err=%v, want 15", piEl.Remaining(), err)
+	}
+	piCID, _ := piEl.U64()
+	piStatus, _ := piEl.U8()
+	piIdx, _ := piEl.U32()
+	piStyle, _ := piEl.U8()
+	piTheme, _ := piEl.U8()
+	if piCID != c2 || piStatus != 0 || piIdx != 2 || piStyle != 3 || piTheme != 2 || piEl.Remaining() != 0 || piOuter.Remaining() != 0 {
+		t.Fatalf("GetEndlessModePlayInfo elem=(%d,%d,%d,%d,%d) rem=(%d,%d)", piCID, piStatus, piIdx, piStyle, piTheme, piEl.Remaining(), piOuter.Remaining())
 	}
 	// Verify GetEndlessModeRank (116) returns rank 1!
 	rankOut := mustCall(playerB, 116, []byte{0})
