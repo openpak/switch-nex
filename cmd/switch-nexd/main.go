@@ -1324,7 +1324,12 @@ func main() {
 		log.Print("shared connectivity enabled for Switch NEX endpoint leases")
 	}
 
-	cert, err := loadTLSCertWithCA(*certFile, *keyFile)
+	nxURL := orEnv(*identityURL, "NX_INTERNAL_URL")
+	nxKey := orEnv(*identityKey, "NX_INTERNAL_KEY")
+	if nxKey == "" {
+		nxKey = strings.TrimSpace(os.Getenv("NX_BAAS_INTERNAL_KEY"))
+	}
+	cert, err := loadTLSCertWithCA(*certFile, *keyFile, nxURL, nxKey)
 	if err != nil {
 		log.Fatalf("cert: %v", err)
 	}
