@@ -219,10 +219,8 @@ func logSmashPostMatchFraming(env *Env, c *prudplite.Connection, body []byte) {
 func dataStoreTitleMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 	switch {
 	case env.DataStore == DSBalloonErrors && msg.MethodID >= 0x2F && msg.MethodID <= 0x35:
-		// SMO balloon world: AddToBufferQueue(s), GetBufferQueue(s),
-		// ClearBufferQueues, SearchBalloon, FetchMyInfos. NotImplemented until
-		// a capture pins the wire layout (old repo stance, kept).
-		return notImplemented(env, msg)
+		// SMO Luigi's Balloon World DataStore methods 0x2F-0x35 (smo_datastore.go).
+		return smoDataStore(env, c, msg)
 	}
 	return notImplemented(env, msg)
 }

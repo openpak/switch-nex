@@ -696,12 +696,12 @@ func TestCoreDataStorePreservesTitleExtensions(t *testing.T) {
 		t.Fatalf("malformed standard method bypassed core: %#x", code)
 	}
 
-	// SMO (DSBalloonErrors): balloon methods 0x2F..0x35 still answer Core::NotImplemented.
+	// SMO (DSBalloonErrors): balloon methods 0x2F..0x35 route to smoDataStore (malformed 0x30 -> InvalidArg).
 	smo := testEnv()
 	smo.DataStore = DSBalloonErrors
 	smo.CoreDataStore = store
-	if _, _, code := decodeResponse(Dispatch(smo, conn(7), request(ProtoDataStore, 0x30, nil))); code != rmc.ResultNotImplemented {
-		t.Fatalf("SMO balloon method 0x30: got 0x%X, want NotImplemented", code)
+	if _, _, code := decodeResponse(Dispatch(smo, conn(7), request(ProtoDataStore, 0x30, nil))); code != rmc.ResultDataStoreInvalidArg {
+		t.Fatalf("SMO balloon method 0x30: got 0x%X, want DataStore::InvalidArgument", code)
 	}
 
 	// SMM2 (DSSMM2): custom SMM2 methods (0x3C CanPostCourse) still hit smm2DataStore,

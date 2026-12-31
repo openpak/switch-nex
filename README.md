@@ -143,7 +143,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 
 ## Not supported
 
-- Super Mario Odyssey balloon DataStore methods 0x2F-0x35 (openpak/prds#115).
+- Super Mario Odyssey: Luigi's Balloon World DataStore methods `0x73/0x2F..0x35` (`AddToBufferQueue(s)`, `GetBufferQueue(s)`, `ClearBufferQueues`, `SearchBalloon`, `FetchMyInfos`) are implemented (`protocols/smo_datastore.go`).
 - Splatoon 2: Ranking (`0x70/0x10..0x1A` League Battle, Splatfest v1, X Power, and Event Match), custom DataStore (`0x73/0x2F..0x45` Coconut Inkopolis Square posts & PlayLog), and PersistentGathering (`0x6D/0x11..0x16`, `0x36`) are implemented (`docs/splatoon2-fest.md`).
 - Mario Kart 8 Deluxe object bodies need the S3 store configured; without it the body endpoint answers 501.
 ## Community lobby directory

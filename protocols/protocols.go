@@ -272,6 +272,7 @@ type Env struct {
 	t99Events   t99EventStore   // Tetris 99 Maximus Cup round participants (t99_events.go)
 	smb35Events smb35EventStore // SMB35 Special Battle round participants (smb35_referee.go)
 	r2common    r2CommonStore
+	smoBufs     smoBufStore     // SMO Luigi's Balloon World buffer queues (smo_datastore.go)
 	now         func() time.Time // optional clock override for tests
 	persistOnce sync.Once // loads the durable copies of the stores above (persist.go)
 	smm2        smm2Store

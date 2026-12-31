@@ -35,6 +35,7 @@ const (
 	nsS2Event        = "s2_event"         // key "<eventId>" -> JSON []s2EventResult
 	nsS2Anemo        = "s2_anemo"         // key "<pidHex>" -> JSON AnemoStatus
 	nsS2PlayLog      = "s2_playlog"       // key "<pidHex>" -> JSON []PlayLogEntry
+	nsSMOBufQueue    = "smo_bufq"         // key "<dataId>/<slot>" -> JSON [][]byte
 )
 
 func (e *Env) putBlob(ns, k string, v []byte) {
@@ -354,6 +355,20 @@ func (e *Env) hydrate() {
 				}
 			}
 			e.s2Companion.mu.Unlock()
+		}
+		if m, err := e.Scores.Blobs(ctx, e.Name, nsSMOBufQueue); err == nil {
+			e.smoBufs.mu.Lock()
+			for k, v := range m {
+				idS, slotS, ok := strings.Cut(k, "/")
+				id, err1 := strconv.ParseUint(idS, 10, 64)
+				slot, err2 := strconv.ParseUint(slotS, 10, 32)
+				var bufs [][]byte
+				if ok && err1 == nil && err2 == nil && json.Unmarshal(v, &bufs) == nil {
+					e.smoBufs.loadLocked(id, uint32(slot), bufs)
+					n++
+				}
+			}
+			e.smoBufs.mu.Unlock()
 		}
 		if n > 0 {
 			log.Printf("[%s] persist: restored %d records", e.Name, n)
