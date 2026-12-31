@@ -472,7 +472,7 @@ func (s *Store) HasUnreadNotifications(ctx context.Context, pid uint64) (hasNoti
   EXISTS(
     SELECT 1 FROM smm2.notifications n
     JOIN smm2.users u ON u.pid=n.recipient
-    WHERE n.recipient=$1 AND NOT n.is_read AND n.kind<>5 AND n.created > u.last_notif_read
+    WHERE n.recipient=$1 AND NOT n.is_read AND n.kind NOT IN (4, 5) AND n.created > u.last_notif_read
       AND (n.course=0 OR EXISTS(SELECT 1 FROM smm2.courses c WHERE c.data_id=n.course AND c.status=1))
   ),
   false,
@@ -486,7 +486,7 @@ func (s *Store) HasUnreadNotifications(ctx context.Context, pid uint64) (hasNoti
 func (s *Store) AckNewNotifications(ctx context.Context, pid uint64, _ uint32) error {
 	_, err := s.pool.Exec(ctx, `UPDATE smm2.users SET last_notif_read = GREATEST(
   now(),
-  COALESCE((SELECT max(created) FROM smm2.notifications WHERE recipient=$1 AND kind<>5), to_timestamp(0))
+  COALESCE((SELECT max(created) FROM smm2.notifications WHERE recipient=$1 AND kind NOT IN (4, 5)), to_timestamp(0))
 ) WHERE pid=$1`, int64(pid))
 	return err
 }
@@ -495,7 +495,7 @@ func (s *Store) AckNewNotifications(ctx context.Context, pid uint64, _ uint32) e
 func (s *Store) ListNotifications(ctx context.Context, pid uint64, limit int) ([]protocols.SMM2Notification, error) {
 	lim := min(max(limit, 1), 100)
 	rows, err := s.pool.Query(ctx, `SELECT id, recipient, actor, course, kind, message, is_read, created
-FROM smm2.notifications WHERE recipient=$1 AND kind<>5 ORDER BY created DESC LIMIT $2`, int64(pid), lim)
+FROM smm2.notifications WHERE recipient=$1 AND kind NOT IN (4, 5) ORDER BY created DESC LIMIT $2`, int64(pid), lim)
 	if err != nil {
 		return nil, err
 	}

@@ -170,13 +170,6 @@ func smm2DataStore(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) ([]by
 			if err := env.SMM2.SetFollow(ctx, c.PID, target, follow); err != nil {
 				return errorResp(msg, rmc.ResultSystemError), true
 			}
-			if follow {
-				if full, ok := env.SMM2.(SMM2FullBackend); ok {
-					_ = full.AddNotification(ctx, SMM2Notification{
-						Recipient: target, Actor: c.PID, Kind: 4,
-					})
-				}
-			}
 		} else {
 			env.smm2.mu.Lock()
 			if env.smm2.follows == nil {

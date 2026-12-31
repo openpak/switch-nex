@@ -247,7 +247,7 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("GetNotification item1 count=%d err=%v, want >= 3 (FC, WR, Like)", n1, err)
 	}
 	var newestItem1ID string
-	var sawLike, sawRecord bool
+	var sawPlayed, sawLike, sawRecord bool
 	for i := range n1 {
 		_, it, err := gnp.Struct()
 		if err != nil {
@@ -258,9 +258,9 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		isRead, _ := it.Bool()
 		cid, _ := it.U64()
 		cname, _ := it.String()
-		_, _ = it.U64()
-		_, _ = it.String()
-		_, _ = it.U32()
+		pid1, _ := it.U64()
+		name1, _ := it.String()
+		cnt1, _ := it.U32()
 		pid2, _ := it.U64()
 		name2, _ := it.String()
 		cnt2, _ := it.U32()
@@ -283,6 +283,9 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		if cid != c1 || cname != "Sky Dash" {
 			t.Fatalf("item1[%d] course=(%d,%q), want (%d,%q)", i, cid, cname, c1, "Sky Dash")
 		}
+		if kind == 0 && pid1 == playerB && name1 == "Bob" && cnt1 == 1 {
+			sawPlayed = true
+		}
 		if kind == 1 && pid2 == playerB && name2 == "Bob" && cnt2 == 1 {
 			sawLike = true
 		}
@@ -290,8 +293,8 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 			sawRecord = true
 		}
 	}
-	if !sawLike || !sawRecord {
-		t.Fatalf("item1 missing expected entries: sawLike=%v sawRecord=%v", sawLike, sawRecord)
+	if !sawPlayed || !sawLike || !sawRecord {
+		t.Fatalf("item1 missing expected entries: sawPlayed=%v sawLike=%v sawRecord=%v", sawPlayed, sawLike, sawRecord)
 	}
 	if n2, err := gnp.ListHeader(); err != nil || n2 != 0 {
 		t.Fatalf("item2 count=%d err=%v, want 0", n2, err)
@@ -317,11 +320,22 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	}
 
 	// 6. Follow + Followee list (56/168) + SearchCoursesFolloweePostedBy (82) + Friends (167).
-	// Follow generates a News (Item3) notification for Alice with the exact 0x5f0f00 wire layout.
+	// SMM2 has no "followed you" notification template (Item3 kind=0 is Ninji Speedruns
+	// CourseDelivery_List only), so Follow must NOT produce an Item3 News entry, and legacy
+	// Kind=4 rows in smm2.notifications must be filtered out of both 0x7D and 0x7F.
 	fw := rmc.NewWriter()
 	fw.U64(makerA)
 	mustCall(playerB, 0x7B, fw.Bytes())
-
+	if err := s.AddNotification(ctx, protocols.SMM2Notification{
+		Recipient: makerA, Actor: playerB, Kind: 4, Message: "legacy follow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	noutFollow := mustCall(makerA, 0x7D, nil)
+	_, npFollow, _ := rmc.NewReader(noutFollow).Struct()
+	if hasN, _ := npFollow.Bool(); hasN {
+		t.Fatal("0x7D returned true for legacy Kind=4 follow notification")
+	}
 	gnoutFollow := mustCall(makerA, 0x7F, gnw.Bytes())
 	_, gnpF, err := rmc.NewReader(gnoutFollow).Struct()
 	if err != nil {
@@ -332,24 +346,8 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		_, _, _ = gnpF.Struct()
 	}
 	_, _ = gnpF.ListHeader() // item2
-	n3F, err := gnpF.ListHeader()
-	if err != nil || n3F != 1 {
-		t.Fatalf("GetNotification item3 after follow count=%d err=%v, want 1", n3F, err)
-	}
-	_, it3, err := gnpF.Struct()
-	if err != nil {
-		t.Fatalf("item3 struct: %v", err)
-	}
-	it3ID, _ := it3.String()
-	it3Kind, _ := it3.U8()
-	it3Read, _ := it3.Bool()
-	it3Ref, _ := it3.U64()
-	it3Unk, _ := it3.U32()
-	it3Msg, _ := it3.String()
-	it3Sub, _ := it3.U8()
-	_, _ = it3.U64() // created
-	if it3ID == "" || it3Kind != 0 || it3Read || it3Ref != playerB || it3Unk != 0 || it3Msg != "Bob followed you!" || it3Sub != 0 || it3.Remaining() != 0 || gnpF.Remaining() != 0 {
-		t.Fatalf("item3 = (id=%q kind=%d read=%v ref=%d unk=%d msg=%q sub=%d rem=%d/%d)", it3ID, it3Kind, it3Read, it3Ref, it3Unk, it3Msg, it3Sub, it3.Remaining(), gnpF.Remaining())
+	if n3F, err := gnpF.ListHeader(); err != nil || n3F != 0 || gnpF.Remaining() != 0 {
+		t.Fatalf("GetNotification item3 after follow count=%d err=%v rem=%d, want 0", n3F, err, gnpF.Remaining())
 	}
 
 	f2w := rmc.NewWriter()

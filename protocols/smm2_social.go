@@ -503,14 +503,14 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 				})
 				continue
 			}
-			msgText := n.Message
-			if msgText == "" && n.Kind == 4 {
-				msgText = actorName(n.Actor) + " followed you!"
-			}
-			if msgText == "" {
+			// Item3 (NotificationOfficial.msbt) only supports Ninji Speedruns course
+			// deliveries (kind=0: "A new Ninji Speedruns course, <name>, is now available.")
+			// and moderation penalties (kind=1). SMM2 has no "followed you" notification
+			// template, so skip legacy Kind=4 follow rows.
+			if n.Kind == 4 || n.Message == "" {
 				continue
 			}
-			newsItems = append(newsItems, item3Entry{n: n, msg: msgText})
+			newsItems = append(newsItems, item3Entry{n: n, msg: n.Message})
 		}
 		w := rmc.NewWriter()
 		w.StructOf(0, func(w *rmc.Writer) {
@@ -533,6 +533,11 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 						name1, name2, name3, name4     string
 						count1, count2, count3, count4 uint32
 					)
+					// RealTimeNotification.msbt (verified in v3.0.3 CommonMsg_USen.szs):
+					//   0 -> "<name1> played your course <course>."
+					//   1 -> "<name2> liked <course>."
+					//   2 -> "<name3> commented on <course>."
+					//   5 -> "<name4> claimed the world-record time for <course>."
 					switch n.Kind {
 					case 0: // Like
 						wireKind = 1
@@ -540,10 +545,10 @@ func smm2SocialMethods(ctx context.Context, env *Env, c *prudplite.Connection, m
 					case 1: // Comment
 						wireKind = 2
 						pid3, name3, count3 = n.Actor, ci.actorName, 1
-					case 2, 3: // First Clear / World Record
+					case 3: // World Record
 						wireKind = 5
 						pid4, name4, count4 = n.Actor, ci.actorName, 1
-					default: // Played
+					default: // Played / First Clear (Kind 2)
 						wireKind = 0
 						pid1, name1, count1 = n.Actor, ci.actorName, 1
 					}
