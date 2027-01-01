@@ -42,6 +42,7 @@ type pusher struct {
 	allowed func(uint64) bool
 	mu      sync.Mutex
 	lookup  func(uint64) (*prudplite.Connection, bool)
+	conns   func() []*prudplite.Connection
 	callID  atomic.Uint32
 }
 
@@ -49,8 +50,10 @@ type pusher struct {
 func (p *pusher) bind(e *prudplite.Endpoint) {
 	p.mu.Lock()
 	p.lookup = nil
+	p.conns = nil
 	if e != nil {
 		p.lookup = e.ConnectionByPID
+		p.conns = e.Connections
 	}
 	p.mu.Unlock()
 }
@@ -70,6 +73,29 @@ func (p *pusher) connection(pid uint64) (*prudplite.Connection, bool) {
 		return nil, false
 	}
 	return lookup(pid)
+}
+
+// connectedCount counts distinct authenticated principals currently connected
+// on the bound secure endpoint that belong to this pusher's play group.
+func (p *pusher) connectedCount() int {
+	p.mu.Lock()
+	conns := p.conns
+	allowed := p.allowed
+	p.mu.Unlock()
+	if conns == nil {
+		return 0
+	}
+	seen := make(map[uint64]struct{})
+	for _, c := range conns() {
+		if c == nil || c.PID == 0 || c.State != prudplite.StateConnected {
+			continue
+		}
+		if allowed != nil && !allowed(c.PID) {
+			continue
+		}
+		seen[c.PID] = struct{}{}
+	}
+	return len(seen)
 }
 
 func (p *pusher) nextCallID() uint32 { return 0xFFFE0000 + p.callID.Add(1) }

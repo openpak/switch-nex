@@ -50,5 +50,7 @@ and `PACMAN99_INTEGER_SETTINGS` (the `index:key=value;…` shape).
   empty map it disconnects and returns to the mode menu with no message.
 - The client requires keys 0–9, 20 and 21 in that table and reads them as lobby-fill
   (seconds, players) pairs: (0,1)…(8,9) for public lobbies, (20,21) for private ones.
-  `protocols.PacMan99IntegerSettings` serves a schedule ending at two players;
-  Nintendo's values were never captured. `PACMAN99_INTEGER_SETTINGS` still overrides it.
+  `protocols.PacMan99IntegerSettingsForPopulation` scales the countdown to live online
+  activity (`<= 4` online: `30 s` public / `25 s` private; `5..15`: `60 s` / `40 s`; `> 15`:
+  `100 s` / `60 s`) while always ending at two players. `PACMAN99_INTEGER_SETTINGS` still
+  overrides it, and `SWITCH_NEX_DYNAMIC_TIMERS=off` reverts to the static high-activity table.

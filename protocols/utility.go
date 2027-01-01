@@ -110,7 +110,7 @@ func utilityHandler(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) []by
 		}
 		// The index and the size of the answer are what a new title's first
 		// boot needs to show: which table it asked for, and whether we had one.
-		log.Printf("[%s] GetIntegerSettings index=%d keys=%d err=%#x", env.Name, index, len(settings), errCode)
+		log.Printf("[%s] GetIntegerSettings index=%d keys=%d online=%d err=%#x", env.Name, index, len(settings), env.OnlinePlayers(), errCode)
 		if errCode != 0 {
 			return errorResp(msg, errCode)
 		}
@@ -161,7 +161,7 @@ func writeU16StringMap(m map[uint16]string) []byte {
 	return w.Bytes()
 }
 
-// SMB35IntegerSettings is SMB35's measured tuning table:
+// SMB35IntegerSettings is SMB35's measured tuning table (high-activity default):
 //   - index 0: lobby fill schedule (0..9), gameplay timers/tuning (10..15),
 //     random matchmaking bucket max (16).
 //   - index 10: Coin Ranking schedule (verified against SMB35 v1.0.2
@@ -171,6 +171,15 @@ func writeU16StringMap(m map[uint16]string) []byte {
 //     key 3 = score display ceiling (999999).
 //   - any other index answers Core::InvalidArgument.
 func SMB35IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	return SMB35IntegerSettingsForPopulation(index, 100)
+}
+
+// SMB35IntegerSettingsForPopulation adapts SMB35's index-0 lobby fill schedule
+// (keys 0..9, (seconds, min_players) pairs) to the live online player count so
+// small off-peak lobbies launch in 15–35 s instead of waiting 90 s while busy
+// queues retain a full 90 s fill window. Index 10 and gameplay keys 10..16 are
+// invariant across population tiers.
+func SMB35IntegerSettingsForPopulation(index uint32, online int) (map[uint16]uint32, uint32) {
 	if index == 10 {
 		return map[uint16]uint32{
 			0: SMB35CoinRankingEpoch,
@@ -182,41 +191,90 @@ func SMB35IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 	if index != 0 {
 		return nil, rmc.ResultInvalidArgument
 	}
-	return map[uint16]uint32{
-		0: 60, 1: 30, 2: 90, 3: 1, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0,
+	m := map[uint16]uint32{
 		10: 5, 11: 3, 12: 1, 13: 30, 14: 30, 15: 180, 16: 0,
-	}, 0
+	}
+	switch {
+	case online <= 4:
+		m[0], m[1] = 15, 4
+		m[2], m[3] = 25, 2
+		m[4], m[5] = 35, 1
+		m[6], m[7] = 0, 0
+		m[8], m[9] = 0, 0
+	case online <= 15:
+		m[0], m[1] = 20, 15
+		m[2], m[3] = 35, 6
+		m[4], m[5] = 50, 2
+		m[6], m[7] = 60, 1
+		m[8], m[9] = 0, 0
+	default:
+		m[0], m[1] = 30, 30
+		m[2], m[3] = 60, 15
+		m[4], m[5] = 75, 2
+		m[6], m[7] = 90, 1
+		m[8], m[9] = 0, 0
+	}
+	return m, 0
 }
 
-// PacMan99IntegerSettings is PAC-MAN 99's index-0 table: its lobby fill
-// schedule. Read out of the client (update v131072): after GetIntegerSettings(0)
-// the game checks that keys 0-9, 20 and 21 all exist, else it disconnects and
-// drops back to the mode menu with no message (measured on Harbor 2026-10-24
-// with an empty map). The keys are (seconds, players) pairs: once the lobby has
-// waited settings[t] seconds, it starts with settings[n] players (0 = skip; the
-// smallest reached so far wins, from 99). Pairs (0,1)..(8,9) are the public
-// lobby, (20,21) the private one; the countdown shown is the largest t whose n
-// is non-zero. Nintendo's own values were never captured (the service closed
-// in 2023): these suit a small population, ending at two players.
+// PacMan99IntegerSettings is PAC-MAN 99's index-0 table (high-activity default):
+// its lobby fill schedule. Read out of the client (update v131072): after
+// GetIntegerSettings(0) the game checks that keys 0-9, 20 and 21 all exist, else
+// it disconnects and drops back to the mode menu with no message (measured on
+// Harbor 2026-10-24 with an empty map). The keys are (seconds, players) pairs:
+// once the lobby has waited settings[t] seconds, it starts with settings[n]
+// players (0 = skip; the smallest reached so far wins, from 99). Pairs
+// (0,1)..(8,9) are the public lobby, (20,21) the private one; the countdown shown
+// is the largest t whose n is non-zero. Nintendo's own values were never
+// captured (the service closed in 2023): these suit a small population, ending
+// at two players.
 func PacMan99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	return PacMan99IntegerSettingsForPopulation(index, 100)
+}
+
+// PacMan99IntegerSettingsForPopulation scales PAC-MAN 99's public (0..9) and
+// private (20..21) lobby fill schedules to live online activity while keeping
+// every client-checked key present and preserving the 2-player floor.
+func PacMan99IntegerSettingsForPopulation(index uint32, online int) (map[uint16]uint32, uint32) {
 	if index != 0 {
 		return map[uint16]uint32{}, 0
 	}
-	return map[uint16]uint32{
-		0: 20, 1: 99,
-		2: 40, 3: 50,
-		4: 60, 5: 20,
-		6: 80, 7: 8,
-		8: 100, 9: 2,
-		20: 60, 21: 2,
-	}, 0
+	switch {
+	case online <= 4:
+		return map[uint16]uint32{
+			0: 10, 1: 20,
+			2: 15, 3: 10,
+			4: 20, 5: 4,
+			6: 25, 7: 3,
+			8: 30, 9: 2,
+			20: 25, 21: 2,
+		}, 0
+	case online <= 15:
+		return map[uint16]uint32{
+			0: 15, 1: 50,
+			2: 25, 3: 20,
+			4: 40, 5: 8,
+			6: 50, 7: 4,
+			8: 60, 9: 2,
+			20: 40, 21: 2,
+		}, 0
+	default:
+		return map[uint16]uint32{
+			0: 20, 1: 99,
+			2: 40, 3: 50,
+			4: 60, 5: 20,
+			6: 80, 7: 8,
+			8: 100, 9: 2,
+			20: 60, 21: 2,
+		}, 0
+	}
 }
 
-// Tetris99IntegerSettings is Tetris 99's index-0 table (read out of update
-// 2.6.0 main.bin): immediately after GetIntegerSettings(0) the client verifies
-// every key in its 30-entry table at 0xa1eafc..0xa1eb74 (0..9, 20..22, 30..32,
-// 40..42, 50, 70..79) and shows 2-ARZNA-0008 if any key is missing. Private
-// password lobbies also read keys 60 and 61 (0xa1eac0).
+// Tetris99IntegerSettings is Tetris 99's index-0 table (high-activity default,
+// read out of update 2.6.0 main.bin): immediately after GetIntegerSettings(0)
+// the client verifies every key in its 30-entry table at 0xa1eafc..0xa1eb74
+// (0..9, 20..22, 30..32, 40..42, 50, 70..79) and shows 2-ARZNA-0008 if any key
+// is missing. Private password lobbies also read keys 60 and 61 (0xa1eac0).
 //
 // In the lobby state machine (0x1c610 / 0x1b6ec / 0x1b9b0), the countdown runs
 // from the largest seconds key with a non-zero player threshold down to 0 and
@@ -235,23 +293,48 @@ func PacMan99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 //	60..61  private/password lobby fill schedule (seconds, min_players)
 //	70..79  attacker bonus lines for 1..10 attackers (built-in offline defaults: 0,1,3,5,7,9,9,9,9,9)
 func Tetris99IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	return Tetris99IntegerSettingsForPopulation(index, 100)
+}
+
+// Tetris99IntegerSettingsForPopulation scales Tetris 99's public (0..9) and
+// private (60..61) lobby fill schedules to live online activity while keeping
+// all 32 client-checked keys intact and ending at min_players = 1.
+func Tetris99IntegerSettingsForPopulation(index uint32, online int) (map[uint16]uint32, uint32) {
 	if index != 0 {
 		return map[uint16]uint32{}, 0
 	}
-	return map[uint16]uint32{
-		0: 15, 1: 99,
-		2: 30, 3: 50,
-		4: 45, 5: 10,
-		6: 60, 7: 2,
-		8: 75, 9: 1,
+	m := map[uint16]uint32{
 		20: 5, 21: 3, 22: 1,
 		30: 60, 31: 180, 32: 6,
 		40: 0, 41: 50, 42: 50,
 		50: 0,
-		60: 60, 61: 1,
 		70: 0, 71: 1, 72: 3, 73: 5, 74: 7,
 		75: 9, 76: 9, 77: 9, 78: 9, 79: 9,
-	}, 0
+	}
+	switch {
+	case online <= 4:
+		m[0], m[1] = 10, 20
+		m[2], m[3] = 15, 8
+		m[4], m[5] = 20, 4
+		m[6], m[7] = 25, 2
+		m[8], m[9] = 35, 1
+		m[60], m[61] = 25, 1
+	case online <= 15:
+		m[0], m[1] = 15, 50
+		m[2], m[3] = 25, 20
+		m[4], m[5] = 35, 8
+		m[6], m[7] = 45, 2
+		m[8], m[9] = 55, 1
+		m[60], m[61] = 40, 1
+	default:
+		m[0], m[1] = 15, 99
+		m[2], m[3] = 30, 50
+		m[4], m[5] = 45, 10
+		m[6], m[7] = 60, 2
+		m[8], m[9] = 75, 1
+		m[60], m[61] = 60, 1
+	}
+	return m, 0
 }
 
 // MPSIntegerSettings is Mario Party Superstars' index-0 table: the six keys
@@ -273,12 +356,13 @@ func MPSIntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 	return map[uint16]uint32{0: 1000, 1: 1000, 2: 500, 3: 250, 4: 20, 5: 1}, 0
 }
 
-// SMM2IntegerSettings is Super Mario Maker 2's index-0 table, verified against
-// v3.0.3 exefs/main (UtilityClient::GetIntegerSettings(0) copies keys 0..37
-// into [0x2c115e0]+0x28..+0xbc). Returning only key 0 leaves Normal/Expert/
-// Super Expert Endless, Multiplayer Versus/Co-op/Friends, and Super Worlds
-// disabled ("This feature is not available yet"), sets the pre-match RTT gate
-// (key 35) to 0 ms, and sets SearchWorldMapPickUp's request count (key 36) to 0.
+// SMM2IntegerSettings is Super Mario Maker 2's index-0 table (high-activity
+// default), verified against v3.0.3 exefs/main (UtilityClient::GetIntegerSettings(0)
+// copies keys 0..37 into [0x2c115e0]+0x28..+0xbc). Returning only key 0 leaves
+// Normal/Expert/Super Expert Endless, Multiplayer Versus/Co-op/Friends, and
+// Super Worlds disabled ("This feature is not available yet"), sets the
+// pre-match RTT gate (key 35) to 0 ms, and sets SearchWorldMapPickUp's request
+// count (key 36) to 0.
 //
 //	0..3    Endless Challenge enabled per difficulty (Easy, Normal, Expert, Super Expert; > 0)
 //	4       Multiplayer Versus enabled (!= 0)
@@ -298,8 +382,22 @@ func MPSIntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 //	36      SearchWorldMapPickUp requested Super World count
 //	37      Super Worlds enabled (client checks == 1)
 func SMM2IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
+	return SMM2IntegerSettingsForPopulation(index, 100)
+}
+
+// SMM2IntegerSettingsForPopulation adapts SMM2's waiting-room countdown
+// (key 9) to live online activity (25 s when <= 4 online, 40 s when 5..12,
+// 60 s when > 12) while keeping all other v3.0.3 feature and RTT keys fixed.
+func SMM2IntegerSettingsForPopulation(index uint32, online int) (map[uint16]uint32, uint32) {
 	if index != 0 {
 		return nil, 0
+	}
+	waitSec := uint32(60)
+	switch {
+	case online <= 4:
+		waitSec = 25
+	case online <= 12:
+		waitSec = 40
 	}
 	return map[uint16]uint32{
 		0:  1,
@@ -309,7 +407,7 @@ func SMM2IntegerSettings(index uint32) (map[uint16]uint32, uint32) {
 		4:  1,
 		5:  1,
 		6:  1,
-		9:  60,
+		9:  waitSec,
 		10: 300,
 		11: 3,
 		12: 5000,

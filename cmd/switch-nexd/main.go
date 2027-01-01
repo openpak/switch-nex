@@ -272,7 +272,7 @@ var titles = []title{
 		e.Eagle = true
 		unmeasuredEagleTitle(e, "PACMAN99")
 		if e.IntegerSettings == nil {
-			e.IntegerSettings = protocols.PacMan99IntegerSettings
+			e.IntegerSettings = dynamicIntegerSettings(e, protocols.PacMan99IntegerSettingsForPopulation, protocols.PacMan99IntegerSettings)
 		}
 	}},
 	{"tetris-99", 23150, "", func(e *protocols.Env) {
@@ -293,7 +293,7 @@ var titles = []title{
 		e.Eagle = true
 		unmeasuredEagleTitle(e, "TETRIS99")
 		if e.IntegerSettings == nil {
-			e.IntegerSettings = protocols.Tetris99IntegerSettings
+			e.IntegerSettings = dynamicIntegerSettings(e, protocols.Tetris99IntegerSettingsForPopulation, protocols.Tetris99IntegerSettings)
 		}
 	}},
 	{"rivals-of-aether", 23160, "", func(e *protocols.Env) {
@@ -595,7 +595,10 @@ var titles = []title{
 		e.MessageDelivery = true
 		e.Eagle = true
 		e.SourceKeyBytes = 16 // 16-byte source key attested for this title
-		e.IntegerSettings = protocols.SMB35IntegerSettings
+		e.IntegerSettings = dynamicIntegerSettings(e, protocols.SMB35IntegerSettingsForPopulation, protocols.SMB35IntegerSettings)
+		if os.Getenv("SMB35_INTEGER_SETTINGS") != "" {
+			e.IntegerSettings = envIntegerSettings("SMB35_INTEGER_SETTINGS")
+		}
 	}},
 	{"mario-tennis-aces", 22170, "", func(e *protocols.Env) {
 		// Mario Tennis Aces (0100BDE00862A000, update 3.1.1): NEX 4.3.5 with
@@ -708,7 +711,7 @@ var titles = []title{
 		// Course World reads index 0 (keys 0..37) at login to gate Endless
 		// difficulties, Multiplayer Versus/Co-op/Friends, RTT thresholds, and
 		// Super Worlds (verified against v3.0.3 exefs/main).
-		e.IntegerSettings = protocols.SMM2IntegerSettings
+		e.IntegerSettings = dynamicIntegerSettings(e, protocols.SMM2IntegerSettingsForPopulation, protocols.SMM2IntegerSettings)
 		if os.Getenv("SMM2_INTEGER_SETTINGS") != "" {
 			e.IntegerSettings = envIntegerSettings("SMM2_INTEGER_SETTINGS")
 		}
@@ -1928,6 +1931,31 @@ func unmeasuredEagleTitle(e *protocols.Env, prefix string) {
 	}
 	if os.Getenv(prefix+"_INTEGER_SETTINGS") != "" {
 		e.IntegerSettings = envIntegerSettings(prefix + "_INTEGER_SETTINGS")
+	}
+}
+
+// dynamicTimersEnabled controls whether population-aware matchmaking timer
+// schedules are used for supported titles (SMB35, Tetris 99, PAC-MAN 99, SMM2).
+// Set SWITCH_NEX_DYNAMIC_TIMERS=0|false|no|off to revert to static high-activity tables.
+func dynamicTimersEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("SWITCH_NEX_DYNAMIC_TIMERS"))) {
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+func dynamicIntegerSettings(
+	e *protocols.Env,
+	byPop func(index uint32, online int) (map[uint16]uint32, uint32),
+	static func(index uint32) (map[uint16]uint32, uint32),
+) func(uint32) (map[uint16]uint32, uint32) {
+	return func(index uint32) (map[uint16]uint32, uint32) {
+		if !dynamicTimersEnabled() {
+			return static(index)
+		}
+		return byPop(index, e.OnlinePlayers())
 	}
 }
 

@@ -138,6 +138,9 @@ type Env struct {
 	// answers Core::InvalidArgument for unknown indices.
 	IntegerSettings func(index uint32) (map[uint16]uint32, uint32)
 
+	// OnlinePlayersOverride, when set (tests), overrides Env.OnlinePlayers.
+	OnlinePlayersOverride func() int
+
 	// ForceOpenParticipation implements the Mario Tennis Aces fix measured on
 	// the measured server (sessions arrive closed and deadlock two searchers
 	// — the fix opens every session at create time).
@@ -348,6 +351,16 @@ func (e *Env) BindPlayGroups(groups map[uint64]*Env, endpoint *prudplite.Endpoin
 // BindPush attaches the title's secure endpoint so the server can originate
 // RMC requests on it (notification events, NAT probe relays).
 func (e *Env) BindPush(endpoint *prudplite.Endpoint) { e.push.bind(endpoint) }
+
+// OnlinePlayers returns the number of distinct authenticated principals
+// currently connected to this title's secure endpoint (within this play group).
+// Safe to call while e.mu is held.
+func (e *Env) OnlinePlayers() int {
+	if e.OnlinePlayersOverride != nil {
+		return e.OnlinePlayersOverride()
+	}
+	return e.push.connectedCount()
+}
 
 // NewEnv builds a title environment.
 func NewEnv(name, stationAddress string, portBase int) *Env {

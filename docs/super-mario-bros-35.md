@@ -15,7 +15,7 @@ Verified against `v1.0.2` `main.bin` (`0xbcd80..0xbd184`, `0xbe650..0xbe850`, `0
 - **Mode isolation (`MatchModeAttribute = true`)**: Standard **35-Player Battle** uses `GameMode = 10000`, while **Special Battle** uses `GameMode = 20000 + sp_battle.Id`. Matchmaking isolates rooms by `GameMode` and `Attribs[0]`.
 - **Password / CodeWord isolation (`fitsRoom`)**: Password Matches send a `CodeWord` on `AutoMatchmakeWithParamPostpone` (`0x6D/0x28`). `fitsRoom` enforces exact `candidate.CodeWord == sess.CodeWord` equality so password lobbies and public lobbies never mix.
 - **Tuning table (`Utility::GetIntegerSettings`, `0x6E`)**:
-  - Index `0`: lobby fill schedule (`0..9`), gameplay timers/tuning (`10..15`), and random matchmaking bucket ceiling (`16`).
+  - Index `0`: lobby fill schedule (`0..9`), gameplay timers/tuning (`10..15`), and random matchmaking bucket ceiling (`16`). By default, `SMB35IntegerSettingsForPopulation` scales the lobby fill schedule to live online players (`<= 4` online: `15 s -> 4`, `25 s -> 2`, `35 s -> 1`; `5..15`: `20 s -> 15`, `35 s -> 6`, `50 s -> 2`, `60 s -> 1`; `> 15`: `30 s -> 30`, `60 s -> 15`, `75 s -> 2`, `90 s -> 1`). Overridable via `SMB35_INTEGER_SETTINGS` or disabled via `SWITCH_NEX_DYNAMIC_TIMERS=off`.
   - Index `10`: Coin Ranking schedule (`0: 1594598400` Monday 2020-07-13 00:00:00 UTC epoch, `1: 0` ongoing, `2: 0` allow up to 9 past weeks, `3: 999999` single-match coin cap).
 
 ## Coin Ranking (`Ranking2` `0x7A`) & Referee Score Ingestion (`0x78`)

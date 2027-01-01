@@ -101,7 +101,7 @@ func TestSMM2EndlessSetting(t *testing.T) {
 		prev = k
 		got[k] = v
 	}
-	want, _ := protocols.SMM2IntegerSettings(0)
+	want, _ := protocols.SMM2IntegerSettingsForPopulation(0, 1)
 	if len(got) != len(want) {
 		t.Fatalf("settings 0 len=%d, want %d (got %v)", len(got), len(want), got)
 	}
@@ -114,6 +114,31 @@ func TestSMM2EndlessSetting(t *testing.T) {
 	resp1 := s.call(ProtoUtility, 7, u32le(1))
 	if resp1.IsError || string(resp1.Body) != "\x00\x00\x00\x00" {
 		t.Fatalf("settings 1: err=%v body=%x", resp1.IsError, resp1.Body)
+	}
+}
+
+func TestDynamicTimersKillSwitchAndOverride(t *testing.T) {
+	t.Setenv("SMM2_INTEGER_SETTINGS", "")
+	t.Setenv("SWITCH_NEX_DYNAMIC_TIMERS", "off")
+	authAddr, secureAddr, _ := start(t, "super-mario-maker-2")
+	s := secureSession(t, authAddr, secureAddr, titleAccessKey(t, "super-mario-maker-2"), "player")
+	resp := s.call(ProtoUtility, 7, u32le(0))
+	if resp.IsError {
+		t.Fatalf("settings 0 error: %#08x", resp.ErrorCode|rmc.ErrorCodeBit)
+	}
+	r := rmc.NewReader(resp.Body)
+	n, err := r.ListHeader()
+	if err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	got := map[uint16]uint32{}
+	for range n {
+		k, _ := r.U16()
+		v, _ := r.U32()
+		got[k] = v
+	}
+	if got[9] != 60 {
+		t.Fatalf("with SWITCH_NEX_DYNAMIC_TIMERS=off key 9 = %d, want 60", got[9])
 	}
 }
 

@@ -30,11 +30,7 @@ Tetris 99 (`010040600C5CE000`, update 2.6.0) is registered in `cmd/switch-nexd` 
   expects an empty RMC success reply (`ProcessResponse` handles `0x8001`). Leaving
   `MessageDeliveryAck` false causes the host's countdown-0 gathering message to time out with
   `Transport::Disconnected` (`2306-0332`). `tetris-99` sets `MessageDeliveryAck = true`.
-- **Lobby fill schedule (`protocols.Tetris99IntegerSettings`)**: `GetIntegerSettings(0)` steps
-  the public lobby threshold down to `2` at 60 s and `1` at 75 s (`key[9] = 1`), and private
-  lobbies to `1` at 60 s (`key[61] = 1`), so a lone player launches a CPU-filled match when the
-  countdown reaches 0 instead of stalling at 0 (the v2.6.0 gathering host never resets the
-  countdown at 0).
+- **Lobby fill schedule (`protocols.Tetris99IntegerSettingsForPopulation`)**: `GetIntegerSettings(0)` scales public (`0..9`) and private (`60..61`) lobby timers to live online activity (`<= 4` online: `35 s` max public / `25 s` private; `5..15`: `55 s` / `40 s`; `> 15`: `75 s` / `60 s`) while always ending at `min_players = 1` (`key[9] = 1`, `key[61] = 1`) so a lone player launches a CPU-filled match when the countdown reaches 0 instead of stalling (the v2.6.0 gathering host never resets the countdown at 0). Overridable via `TETRIS99_INTEGER_SETTINGS` or reverted to the static high-activity table with `SWITCH_NEX_DYNAMIC_TIMERS=off`.
 
 ## Maximus Cups & Referee Tracking
 

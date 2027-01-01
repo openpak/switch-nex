@@ -74,7 +74,7 @@ At login, SMM2 v3.0.3 calls `Utility::GetIntegerSettings(0)` and copies keys `0.
 | --- | --- | --- |
 | `0..3` | `1, 1, 1, 1` | Enable Endless Challenge per difficulty (Easy, Normal, Expert, Super Expert; `> 0`) |
 | `4`, `5`, `6` | `1, 1, 1` | Enable Multiplayer Versus (`4`), Local/Friends check (`5`), Multiplayer Co-op (`6`) |
-| `9` | `60` | Matchmaking waiting-room countdown (seconds) |
+| `9` | `25` / `40` / `60` | Matchmaking waiting-room countdown (seconds; scales by live online players `<= 4` / `5..12` / `> 12` unless overridden via `SMM2_INTEGER_SETTINGS` or disabled via `SWITCH_NEX_DYNAMIC_TIMERS=off`) |
 | `10`, `11`, `12` | `300`, `3`, `5000` | In-match RTT lag-spike threshold (ms), max consecutive lag windows, RTT check window (ms) |
 | `13..14`, `15..16` | `3, 1` / `3, 1` | Internet sync parameters for Versus/Friends and Co-op (matching local defaults) |
 | `17..20` | `250, 180, 120, 60` | Connection quality bar RTT thresholds in ms (1..4 bars) |
