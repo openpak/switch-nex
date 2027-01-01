@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -1455,5 +1456,188 @@ func TestSMM2MultiplayerCourseRatingStatusAndVote(t *testing.T) {
 	_, _ = gr.ListHeader()
 	if _, _, _, rs := readCourseInfoStatus(t, gr); rs != 4 {
 		t.Fatalf("booer ratingStatus=%d, want 4", rs)
+	}
+}
+
+func readCourseTimeStats(t *testing.T, r *rmc.Reader) (firstClear, fastest uint64, recordMS, uploadTimeMS uint32) {
+	t.Helper()
+	_, ci, err := r.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = ci.U64()    // data_id
+	_, _ = ci.String() // code
+	_, _ = ci.U64()    // owner
+	_, _ = ci.String() // name
+	_, _ = ci.String() // desc
+	_, _ = ci.U8()     // style
+	_, _ = ci.U8()     // theme
+	_, _ = ci.U64()    // upload_time datetime
+	_, _ = ci.U8()     // difficulty
+	_, _ = ci.U8()     // tag1
+	_, _ = ci.U8()     // tag2
+	_, _ = ci.U8()     // unk1
+	_, _ = ci.U32()    // clear_condition
+	_, _ = ci.U16()    // clear_magnitude
+	_, _ = ci.U16()    // unk2
+	_, _ = ci.QBuffer()
+	for range 3 { // play, rating, weekly maps
+		m, _ := ci.ListHeader()
+		for range m {
+			_, _ = ci.U8()
+			_, _ = ci.U32()
+		}
+	}
+	_, ts, err := ci.Struct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstClear, err = ts.U64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastest, err = ts.U64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordMS, err = ts.U32()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadTimeMS, err = ts.U32()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts.Remaining() != 0 {
+		t.Fatalf("CourseTimeStats has %d unread bytes", ts.Remaining())
+	}
+	return firstClear, fastest, recordMS, uploadTimeMS
+}
+
+func TestSMM2CourseTimeStatsSentinel(t *testing.T) {
+	e, mem, blobs := courseEnv()
+	id := upload(t, e, blobs, 77, "Fresh Level")
+	mem.courses[id].UploadTimeMS = 42789
+
+	fetch := func() (uint64, uint64, uint32, uint32) {
+		gw := rmc.NewWriter()
+		gw.StructOf(0, func(w *rmc.Writer) {
+			w.List(1)
+			w.U64(id)
+			w.U32(0x1ff)
+		})
+		gr := rmc.NewReader(call(t, e, 88, 0x46, gw.Bytes()))
+		if n, _ := gr.ListHeader(); n != 1 {
+			t.Fatalf("GetCourses count=%d, want 1", n)
+		}
+		return readCourseTimeStats(t, gr)
+	}
+
+	// Uncleared course must send 0xFFFFFFFF for world_record while keeping upload_time_ms intact.
+	fc, wrHolder, wrMS, upMS := fetch()
+	if fc != 0 || wrHolder != 0 || wrMS != math.MaxUint32 || upMS != 42789 {
+		t.Fatalf("uncleared time_stats = (fc=%d holder=%d wr=%#x up=%d), want (0, 0, 0xffffffff, 42789)", fc, wrHolder, wrMS, upMS)
+	}
+
+	// Unknown upload_time_ms stays 0 (not 0xFFFFFFFF), while world_record stays 0xFFFFFFFF.
+	mem.courses[id].UploadTimeMS = 0
+	_, _, wrMS, upMS = fetch()
+	if wrMS != math.MaxUint32 || upMS != 0 {
+		t.Fatalf("uncleared zero-upload time_stats = (wr=%#x up=%d), want (0xffffffff, 0)", wrMS, upMS)
+	}
+
+	// Cleared course sends its actual world record in milliseconds.
+	mem.courses[id].FirstClear = 88
+	mem.courses[id].Fastest = 88
+	mem.courses[id].RecordMS = 5337
+	mem.courses[id].UploadTimeMS = 42789
+	fc, wrHolder, wrMS, upMS = fetch()
+	if fc != 88 || wrHolder != 88 || wrMS != 5337 || upMS != 42789 {
+		t.Fatalf("cleared time_stats = (fc=%d holder=%d wr=%d up=%d), want (88, 88, 5337, 42789)", fc, wrHolder, wrMS, upMS)
+	}
+}
+
+func TestSMM2EventCoursePersonalBestSentinel(t *testing.T) {
+	e, _, _ := courseEnv()
+	decodeEventTimes := func(ec SMM2EventCourse) (cleared bool, best1, best2, gold uint32) {
+		t.Helper()
+		w := rmc.NewWriter()
+		writeEventCourseInfo(w, e, ec)
+		r := rmc.NewReader(w.Bytes())
+		ver, s, err := r.Struct()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ver != 1 {
+			t.Fatalf("EventCourseInfo version=%d, want 1", ver)
+		}
+		_, _ = s.U64()    // data_id
+		_, _ = s.String() // name
+		_, _ = s.String() // description
+		_, _ = s.U8()     // style
+		_, _ = s.U8()     // theme
+		cleared, err = s.Bool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = s.Bool()        // active
+		_, _ = s.U64()         // start_time
+		_, _, err = s.Struct() // req_get_info
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, _ := s.ListHeader() // play stats map
+		for range n {
+			_, _ = s.U8()
+			_, _ = s.U32()
+		}
+		_, _, err = s.Struct() // UnknownStruct6
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = s.U8()
+		_, _, err = s.Struct() // one-screen thumb
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = s.Struct() // entire thumb
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = s.U64() // end_time
+		_, _ = s.U8()
+		_, _ = s.U32() // clear_condition
+		_, _ = s.U16() // clear_magnitude
+		_, _ = s.U16()
+		best1, err = s.U32()
+		if err != nil {
+			t.Fatal(err)
+		}
+		best2, err = s.U32()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gold, err = s.U32()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = s.Struct() // ghost req_get_info
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Remaining() != 0 {
+			t.Fatalf("EventCourseInfo has %d unread bytes", s.Remaining())
+		}
+		return cleared, best1, best2, gold
+	}
+
+	cleared, b1, b2, gold := decodeEventTimes(SMM2EventCourse{DataID: 900001, Name: "Ninji", MedalGoldMS: 15000})
+	if cleared || b1 != math.MaxUint32 || b2 != math.MaxUint32 || gold != 15000 {
+		t.Fatalf("uncleared event = (cleared=%v b1=%#x b2=%#x gold=%d), want (false, 0xffffffff, 0xffffffff, 15000)", cleared, b1, b2, gold)
+	}
+
+	cleared, b1, b2, gold = decodeEventTimes(SMM2EventCourse{DataID: 900001, Name: "Ninji", PersonalBestMS: 14500, MedalGoldMS: 15000})
+	if !cleared || b1 != 14500 || b2 != 14500 || gold != 15000 {
+		t.Fatalf("cleared event = (cleared=%v b1=%d b2=%d gold=%d), want (true, 14500, 14500, 15000)", cleared, b1, b2, gold)
 	}
 }

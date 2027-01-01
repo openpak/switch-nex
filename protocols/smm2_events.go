@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	emit "github.com/openpak/rewards-emit"
@@ -61,8 +62,14 @@ func writeEventCourseInfo(w *rmc.Writer, env *Env, ec SMM2EventCourse) {
 		w.U32(ec.ClearCondition)
 		w.U16(ec.ClearMagnitude)
 		w.U16(0)
-		w.U32(ec.PersonalBestMS)
-		w.U32(0)
+		bestMS := ec.PersonalBestMS
+		if bestMS == 0 {
+			// SMM2 v3.0.3 (0x14f3140, 0x1ac1fe0, 0x1acd440, 0x1bbded0) treats 0xFFFFFFFF as
+			// uncleared for both personal-best fields; 0 renders 00:00.000 and prevents new PBs.
+			bestMS = math.MaxUint32
+		}
+		w.U32(bestMS)
+		w.U32(bestMS)
 		w.U32(ec.MedalGoldMS)
 		w.StructOf(0, func(g *rmc.Writer) {
 			url := ""
