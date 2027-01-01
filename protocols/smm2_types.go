@@ -67,14 +67,29 @@ type SMM2DeathPosition struct {
 	IsSubworld bool
 }
 
+// SMM2EndlessPlayEntry is one cleared course node in an Endless Challenge run
+// (GetEndlessModePlayInfo, method 115, verified in SMM2 v3.0.3 @ 0x5ec1b0 / 0x1521760).
+type SMM2EndlessPlayEntry struct {
+	CourseID    uint64 `json:"course_id"`
+	Status      uint8  `json:"status"`       // 0=cleared (verified in v3.0.3 @ 0x1521760)
+	CourseIndex uint32 `json:"course_index"` // 1-based clear number ((courseIndex - 1) % 32 on the map)
+	Style       uint8  `json:"style"`
+	Theme       uint8  `json:"theme"`
+}
+
 // SMM2EndlessRun is one durable Endless Challenge run per (player, difficulty).
+// State matches SMM2 v3.0.3 GetEndlessModeStatus (0x14ec2d0 / 0x1a26850):
+// 0=idle/none, 1=playing (in-course), 2=suspended (resumable), 3=finished.
 type SMM2EndlessRun struct {
 	Difficulty    uint8
 	Lives         uint8
 	Score         uint32
+	Coins         uint8
+	Points        uint32
 	ActiveCourse  uint64
-	State         uint8 // 0=none/idle, 1=active/suspended
+	State         uint8 // 0=idle/none, 1=playing, 2=suspended, 3=finished
 	PlayedCourses []uint64
+	PlayHistory   []SMM2EndlessPlayEntry
 	Started       time.Time
 	Updated       time.Time
 }
@@ -240,7 +255,9 @@ func SMM2WorldThumbnailKey(id string) string { return fmt.Sprintf("world/%s", id
 func SMM2EventBodyKey(id uint64) string { return fmt.Sprintf("event/%d/course.bcd", id) }
 
 // SMM2EventThumbKey is the S3 key of an Event / Ninji course thumbnail (1=one_screen, 2=entire).
-func SMM2EventThumbKey(id uint64, typ uint8) string { return fmt.Sprintf("event/%d/thumb_%d.jpg", id, typ) }
+func SMM2EventThumbKey(id uint64, typ uint8) string {
+	return fmt.Sprintf("event/%d/thumb_%d.jpg", id, typ)
+}
 
 // SMM2EventGhostKey is the S3 key of a Ninji ghost replay.
 func SMM2EventGhostKey(course uint64, ghostID string) string {
@@ -294,7 +311,7 @@ type SMM2FullBackend interface {
 	GetEndlessStatus(ctx context.Context, pid uint64) (SMM2EndlessStatus, error)
 	InitEndless(ctx context.Context, pid uint64, difficulty uint8) (SMM2EndlessRun, error)
 	StartEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64) (SMM2EndlessRun, error)
-	DominateEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64, livesEarned uint8) (SMM2EndlessRun, error)
+	DominateEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64, livesEarned, coins uint8, points uint32, style, theme uint8) (SMM2EndlessRun, error)
 	PassEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64) (SMM2EndlessRun, error)
 	SuspendEndless(ctx context.Context, pid uint64, difficulty uint8) error
 	FinishEndless(ctx context.Context, pid uint64, difficulty uint8) error

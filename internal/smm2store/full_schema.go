@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS smm2.endless_runs (
   updated timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (pid, difficulty)
 );
+ALTER TABLE smm2.endless_runs ADD COLUMN IF NOT EXISTS coins smallint NOT NULL DEFAULT 0;
+ALTER TABLE smm2.endless_runs ADD COLUMN IF NOT EXISTS points integer NOT NULL DEFAULT 0;
+ALTER TABLE smm2.endless_runs ADD COLUMN IF NOT EXISTS play_history jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS smm2.endless_highscores (
   pid bigint NOT NULL REFERENCES smm2.users(pid) ON DELETE CASCADE,

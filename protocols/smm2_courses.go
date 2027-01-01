@@ -408,7 +408,7 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 		}
 		var excludeCourses []uint64
 		if full, ok := env.SMM2.(SMM2FullBackend); ok && c.PID != 0 {
-			if st, err := full.GetEndlessStatus(ctx, c.PID); err == nil && st.Runs[difficulty].State == 1 {
+			if st, err := full.GetEndlessStatus(ctx, c.PID); err == nil && (st.Runs[difficulty].State == 1 || st.Runs[difficulty].State == 2) {
 				excludeCourses = st.Runs[difficulty].PlayedCourses
 			}
 		}
@@ -1308,7 +1308,13 @@ func writeSMM2CourseInfo(w *rmc.Writer, env *Env, cr SMM2Course, st SMM2PlayerCo
 		w.StructOf(0, func(w *rmc.Writer) {               // time stats
 			w.U64(cr.FirstClear)
 			w.U64(cr.Fastest)
-			w.U32(cr.RecordMS)
+			recordMS := cr.RecordMS
+			if recordMS == 0 {
+				// SMM2 v3.0.3 (0x1be47b0, 0x12ca110, 0x1b71e70) uses 0xFFFFFFFF for no WR;
+				// 0 renders as 00:00.000 and breaks unsigned clear_ms < record_ms checks.
+				recordMS = math.MaxUint32
+			}
+			w.U32(recordMS)
 			w.U32(cr.UploadTimeMS)
 		})
 		u8u32Map(w, cr.Comments) // comment stats: 0 comments

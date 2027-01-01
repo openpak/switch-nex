@@ -2,6 +2,7 @@ package smm2store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -10,6 +11,33 @@ import (
 )
 
 var endlessInitLives = [4]uint8{5, 5, 15, 30}
+
+const (
+	// SMM2 v3.0.3 Endless Challenge client limits (verified @ 0x149558c, 0x172fd20).
+	smm2MaxEndlessHistory = 48
+	smm2MaxEndlessPoints  = 999999990
+)
+
+func decodeEndlessHistory(raw []byte) []protocols.SMM2EndlessPlayEntry {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []protocols.SMM2EndlessPlayEntry
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func encodeEndlessHistory(entries []protocols.SMM2EndlessPlayEntry) ([]byte, error) {
+	if len(entries) == 0 {
+		return []byte("[]"), nil
+	}
+	if len(entries) > smm2MaxEndlessHistory {
+		entries = entries[len(entries)-smm2MaxEndlessHistory:]
+	}
+	return json.Marshal(entries)
+}
 
 // GetEndlessStatus loads all four difficulty run states and high scores for pid.
 func (s *Store) GetEndlessStatus(ctx context.Context, pid uint64) (protocols.SMM2EndlessStatus, error) {
@@ -24,7 +52,7 @@ func (s *Store) GetEndlessStatus(ctx context.Context, pid uint64) (protocols.SMM
 			Updated:    now,
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT difficulty, lives, score, active_course, state, played_courses, started, updated
+	rows, err := s.pool.Query(ctx, `SELECT difficulty, lives, score, coins, points, active_course, state, played_courses, play_history, started, updated
 FROM smm2.endless_runs WHERE pid=$1`, int64(pid))
 	if err != nil {
 		return st, err
@@ -32,13 +60,14 @@ FROM smm2.endless_runs WHERE pid=$1`, int64(pid))
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			d, lives, state int16
-			score           int32
-			active          int64
-			played          []int64
-			started, upd    time.Time
+			d, lives, coins, state int16
+			score, points          int32
+			active                 int64
+			played                 []int64
+			histRaw                []byte
+			started, upd           time.Time
 		)
-		if err := rows.Scan(&d, &lives, &score, &active, &state, &played, &started, &upd); err != nil {
+		if err := rows.Scan(&d, &lives, &score, &coins, &points, &active, &state, &played, &histRaw, &started, &upd); err != nil {
 			return st, err
 		}
 		if d >= 0 && d < 4 {
@@ -50,9 +79,12 @@ FROM smm2.endless_runs WHERE pid=$1`, int64(pid))
 				Difficulty:    uint8(d),
 				Lives:         uint8(lives),
 				Score:         uint32(score),
+				Coins:         uint8(coins),
+				Points:        uint32(points),
 				ActiveCourse:  uint64(active),
 				State:         uint8(state),
 				PlayedCourses: pc,
+				PlayHistory:   decodeEndlessHistory(histRaw),
 				Started:       started,
 				Updated:       upd,
 			}
@@ -86,9 +118,9 @@ func (s *Store) InitEndless(ctx context.Context, pid uint64, difficulty uint8) (
 	}
 	lives := endlessInitLives[difficulty]
 	now := time.Now().UTC()
-	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.endless_runs(pid, difficulty, lives, score, active_course, state, played_courses, started, updated)
-VALUES ($1,$2,$3,0,0,1,'{}',$4,$4)
-ON CONFLICT (pid, difficulty) DO UPDATE SET lives=$3, score=0, active_course=0, state=1, played_courses='{}', started=$4, updated=$4`,
+	_, err := s.pool.Exec(ctx, `INSERT INTO smm2.endless_runs(pid, difficulty, lives, score, coins, points, active_course, state, played_courses, play_history, started, updated)
+VALUES ($1,$2,$3,0,0,0,0,1,'{}','[]'::jsonb,$4,$4)
+ON CONFLICT (pid, difficulty) DO UPDATE SET lives=$3, score=0, coins=0, points=0, active_course=0, state=1, played_courses='{}', play_history='[]'::jsonb, started=$4, updated=$4`,
 		int64(pid), int16(difficulty), int16(lives), now)
 	return protocols.SMM2EndlessRun{
 		Difficulty: difficulty, Lives: lives, State: 1, Started: now, Updated: now,
@@ -107,22 +139,26 @@ func (s *Store) StartEndlessCourse(ctx context.Context, pid uint64, difficulty u
 	}
 	defer tx.Rollback(ctx)
 	var (
-		lives, state int16
-		score        int32
-		active       int64
-		played       []int64
-		started      time.Time
+		lives, coins, state int16
+		score, points       int32
+		active              int64
+		played              []int64
+		histRaw             []byte
+		started             time.Time
 	)
-	err = tx.QueryRow(ctx, `SELECT lives, score, active_course, state, played_courses, started
+	err = tx.QueryRow(ctx, `SELECT lives, score, coins, points, active_course, state, played_courses, play_history, started
 FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), int16(difficulty)).
-		Scan(&lives, &score, &active, &state, &played, &started)
+		Scan(&lives, &score, &coins, &points, &active, &state, &played, &histRaw, &started)
 	now := time.Now().UTC()
-	if errors.Is(err, pgx.ErrNoRows) || state == 0 {
+	if errors.Is(err, pgx.ErrNoRows) || state == 0 || state == 3 {
 		lives = int16(endlessInitLives[difficulty])
 		score = 0
+		coins = 0
+		points = 0
 		active = 0
 		state = 1
 		played = nil
+		histRaw = []byte("[]")
 		started = now
 	} else if err != nil {
 		return protocols.SMM2EndlessRun{}, err
@@ -144,10 +180,13 @@ FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), i
 			played = played[len(played)-200:]
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO smm2.endless_runs(pid, difficulty, lives, score, active_course, state, played_courses, started, updated)
-VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8)
-ON CONFLICT (pid, difficulty) DO UPDATE SET lives=$3, score=$4, active_course=$5, state=1, played_courses=$6, started=$7, updated=$8`,
-		int64(pid), int16(difficulty), lives, score, active, played, started, now)
+	if len(histRaw) == 0 {
+		histRaw = []byte("[]")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO smm2.endless_runs(pid, difficulty, lives, score, coins, points, active_course, state, played_courses, play_history, started, updated)
+VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11)
+ON CONFLICT (pid, difficulty) DO UPDATE SET lives=$3, score=$4, coins=$5, points=$6, active_course=$7, state=1, played_courses=$8, play_history=$9, started=$10, updated=$11`,
+		int64(pid), int16(difficulty), lives, score, coins, points, active, played, histRaw, started, now)
 	if err != nil {
 		return protocols.SMM2EndlessRun{}, err
 	}
@@ -160,13 +199,16 @@ ON CONFLICT (pid, difficulty) DO UPDATE SET lives=$3, score=$4, active_course=$5
 	}
 	return protocols.SMM2EndlessRun{
 		Difficulty: difficulty, Lives: uint8(lives), Score: uint32(score),
-		ActiveCourse: course, State: 1, PlayedCourses: pc, Started: started, Updated: now,
+		Coins: uint8(coins), Points: uint32(points),
+		ActiveCourse: course, State: 1, PlayedCourses: pc,
+		PlayHistory: decodeEndlessHistory(histRaw), Started: started, Updated: now,
 	}, nil
 }
 
 // DominateEndlessCourse records clearing the active Endless course, adds earned lives (up to 99),
-// increments score, and updates the durable high score.
-func (s *Store) DominateEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64, livesEarned uint8) (protocols.SMM2EndlessRun, error) {
+// increments score, persists carried coins/points and the cleared course trail (up to 48 entries),
+// marks the run suspended/resumable (state=2), and updates the durable high score.
+func (s *Store) DominateEndlessCourse(ctx context.Context, pid uint64, difficulty uint8, course uint64, livesEarned, coins uint8, points uint32, style, theme uint8) (protocols.SMM2EndlessRun, error) {
 	if difficulty > 3 || pid == 0 || course == 0 || livesEarned > 3 {
 		return protocols.SMM2EndlessRun{}, ErrInvalidResult
 	}
@@ -179,12 +221,13 @@ func (s *Store) DominateEndlessCourse(ctx context.Context, pid uint64, difficult
 		lives, state int16
 		score        int32
 		active       int64
+		histRaw      []byte
 		started      time.Time
 	)
-	err = tx.QueryRow(ctx, `SELECT lives, score, active_course, state, started
+	err = tx.QueryRow(ctx, `SELECT lives, score, active_course, state, play_history, started
 FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), int16(difficulty)).
-		Scan(&lives, &score, &active, &state, &started)
-	if errors.Is(err, pgx.ErrNoRows) || state == 0 || uint64(active) != course {
+		Scan(&lives, &score, &active, &state, &histRaw, &started)
+	if errors.Is(err, pgx.ErrNoRows) || state == 0 || state == 3 || uint64(active) != course {
 		return protocols.SMM2EndlessRun{}, ErrInvalidResult
 	}
 	if err != nil {
@@ -192,9 +235,27 @@ FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), i
 	}
 	newLives := min(int16(99), lives+int16(livesEarned))
 	newScore := score + 1
+	newCoins := coins % 100
+	newPoints := min(uint32(smm2MaxEndlessPoints), points)
+	history := append(decodeEndlessHistory(histRaw), protocols.SMM2EndlessPlayEntry{
+		CourseID:    course,
+		Status:      0, // cleared (verified in SMM2 v3.0.3 @ 0x1521760)
+		CourseIndex: uint32(newScore),
+		Style:       style,
+		Theme:       theme,
+	})
+	if len(history) > smm2MaxEndlessHistory {
+		history = history[len(history)-smm2MaxEndlessHistory:]
+	}
+	newHistRaw, err := encodeEndlessHistory(history)
+	if err != nil {
+		return protocols.SMM2EndlessRun{}, err
+	}
 	now := time.Now().UTC()
-	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs SET lives=$3, score=$4, active_course=0, updated=$5
-WHERE pid=$1 AND difficulty=$2`, int64(pid), int16(difficulty), newLives, newScore, now); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs
+SET lives=$3, score=$4, coins=$5, points=$6, active_course=0, state=2, play_history=$7, updated=$8
+WHERE pid=$1 AND difficulty=$2`,
+		int64(pid), int16(difficulty), newLives, newScore, int16(newCoins), int32(newPoints), newHistRaw, now); err != nil {
 		return protocols.SMM2EndlessRun{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO smm2.endless_highscores(pid, difficulty, high_score, updated)
@@ -209,7 +270,8 @@ ON CONFLICT (pid, difficulty) DO UPDATE SET high_score=GREATEST(smm2.endless_hig
 	}
 	return protocols.SMM2EndlessRun{
 		Difficulty: difficulty, Lives: uint8(newLives), Score: uint32(newScore),
-		ActiveCourse: 0, State: 1, Started: started, Updated: now,
+		Coins: newCoins, Points: newPoints,
+		ActiveCourse: 0, State: 2, PlayHistory: history, Started: started, Updated: now,
 	}, nil
 }
 
@@ -224,22 +286,23 @@ func (s *Store) PassEndlessCourse(ctx context.Context, pid uint64, difficulty ui
 	}
 	defer tx.Rollback(ctx)
 	var (
-		lives, state int16
-		score        int32
-		active       int64
-		started      time.Time
+		lives, coins, state int16
+		score, points       int32
+		active              int64
+		histRaw             []byte
+		started             time.Time
 	)
-	err = tx.QueryRow(ctx, `SELECT lives, score, active_course, state, started
+	err = tx.QueryRow(ctx, `SELECT lives, score, coins, points, active_course, state, play_history, started
 FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), int16(difficulty)).
-		Scan(&lives, &score, &active, &state, &started)
-	if errors.Is(err, pgx.ErrNoRows) || state == 0 || uint64(active) != course {
+		Scan(&lives, &score, &coins, &points, &active, &state, &histRaw, &started)
+	if errors.Is(err, pgx.ErrNoRows) || state == 0 || state == 3 || uint64(active) != course {
 		return protocols.SMM2EndlessRun{}, ErrInvalidResult
 	}
 	if err != nil {
 		return protocols.SMM2EndlessRun{}, err
 	}
 	now := time.Now().UTC()
-	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs SET active_course=0, updated=$3 WHERE pid=$1 AND difficulty=$2`,
+	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs SET active_course=0, state=2, updated=$3 WHERE pid=$1 AND difficulty=$2`,
 		int64(pid), int16(difficulty), now); err != nil {
 		return protocols.SMM2EndlessRun{}, err
 	}
@@ -248,16 +311,19 @@ FROM smm2.endless_runs WHERE pid=$1 AND difficulty=$2 FOR UPDATE`, int64(pid), i
 	}
 	return protocols.SMM2EndlessRun{
 		Difficulty: difficulty, Lives: uint8(lives), Score: uint32(score),
-		ActiveCourse: 0, State: 1, Started: started, Updated: now,
+		Coins: uint8(coins), Points: uint32(points),
+		ActiveCourse: 0, State: 2, PlayHistory: decodeEndlessHistory(histRaw), Started: started, Updated: now,
 	}, nil
 }
 
-// SuspendEndless preserves the active run so the player can resume after quitting or disconnecting.
+// SuspendEndless preserves the active run in state=2 (suspended/resumable) so the player
+// can resume after quitting or disconnecting, clearing active_course so resuming never
+// penalizes a life if the same course is dealt again.
 func (s *Store) SuspendEndless(ctx context.Context, pid uint64, difficulty uint8) error {
 	if difficulty > 3 || pid == 0 {
 		return ErrInvalidResult
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE smm2.endless_runs SET state=1, updated=now() WHERE pid=$1 AND difficulty=$2 AND state=1`,
+	_, err := s.pool.Exec(ctx, `UPDATE smm2.endless_runs SET state=2, active_course=0, updated=now() WHERE pid=$1 AND difficulty=$2 AND state IN (1, 2)`,
 		int64(pid), int16(difficulty))
 	return err
 }
@@ -286,7 +352,8 @@ ON CONFLICT (pid, difficulty) DO UPDATE SET high_score=GREATEST(smm2.endless_hig
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs SET state=0, active_course=0, lives=$3, score=0, played_courses='{}', updated=now()
+	if _, err := tx.Exec(ctx, `UPDATE smm2.endless_runs
+SET state=0, active_course=0, lives=$3, score=0, coins=0, points=0, played_courses='{}', play_history='[]'::jsonb, updated=now()
 WHERE pid=$1 AND difficulty=$2`, int64(pid), int16(difficulty), int16(endlessInitLives[difficulty])); err != nil {
 		return err
 	}

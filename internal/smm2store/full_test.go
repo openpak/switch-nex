@@ -21,8 +21,10 @@ type fakeBlobStore struct {
 func (f *fakeBlobStore) PostForm(key string, max uint32, _ time.Duration) (string, [][2]string, error) {
 	return "https://ds.test/nex-smm2/", [][2]string{{"key", key}}, nil
 }
-func (f *fakeBlobStore) GetURL(key string, _ time.Duration) string { return "https://ds.test/get/" + key }
-func (f *fakeBlobStore) Size(key string) (int64, bool)             { n, ok := f.sizes[key]; return n, ok }
+func (f *fakeBlobStore) GetURL(key string, _ time.Duration) string {
+	return "https://ds.test/get/" + key
+}
+func (f *fakeBlobStore) Size(key string) (int64, bool) { n, ok := f.sizes[key]; return n, ok }
 
 func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	s := testStore(t)
@@ -49,7 +51,7 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	env.Rewards = rw
 
 	const (
-		makerA uint64 = 1001
+		makerA  uint64 = 1001
 		playerB uint64 = 1002
 		playerC uint64 = 1003
 	)
@@ -139,7 +141,7 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		mustCall(owner, 0x1A, cw.Bytes())
 		return id
 	}
-	c1 := uploadCourse(makerA, "Sky Dash", 2, 8, 3, 6)   // SMW, Sky, Speedrun + Short & Sweet
+	c1 := uploadCourse(makerA, "Sky Dash", 2, 8, 3, 6)     // SMW, Sky, Speedrun + Short & Sweet
 	c2 := uploadCourse(makerA, "Castle Boss", 3, 2, 13, 0) // NSMBU, Castle, Boss Battle
 
 	// 3. UpdateCourseTag (69) by Bob (tags_enabled defaults true).
@@ -156,7 +158,7 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		w.U8(2) // SMW
 		w.U8(8) // Sky
 		w.List(1)
-		w.U8(3) // Speedrun
+		w.U8(3)       // Speedrun
 		w.EmptyList() // reject regions
 		w.U8(1)       // newest
 	})
@@ -407,26 +409,99 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 		t.Fatalf("GetMiiClothes sawFlagged=%v rem=%d", sawFlagged, mcr.Remaining())
 	}
 
-	// 8. Persistent Ranked Endless Challenge (108-116) with suspend/resume, PlayInfo 15-byte layout, and global rank!
+	// 8. Persistent Ranked Endless Challenge (108-116) with full status/PlayInfo save & resume!
 	ewInit := rmc.NewWriter()
 	ewInit.StructOf(0, func(w *rmc.Writer) { w.U8(0) })
 	mustCall(playerB, 109, ewInit.Bytes())
 	ewStart := rmc.NewWriter()
 	ewStart.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c1) })
 	mustCall(playerB, 110, ewStart.Bytes())
+	// DominateEndlessModeCourse (111): earned=2, coins=37, points=15000, style=2 (SMW), theme=8 (Sky).
 	ewClear := rmc.NewWriter()
-	ewClear.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c1); w.U8(2); w.U8(0); w.U32(0); w.U16(0) })
+	ewClear.StructOf(0, func(w *rmc.Writer) {
+		w.U8(0)
+		w.U64(c1)
+		w.U8(2)
+		w.U8(37)
+		w.U32(15000)
+		w.U8(2)
+		w.U8(8)
+	})
 	mustCall(playerB, 111, ewClear.Bytes())
-	// Start c2 (Style=3, Theme=2) then suspend (113) and verify GetEndlessModePlayInfo (115) returns
-	// the exact 15-byte element (courseID=c2, status=0, courseIndex=2, style=3, theme=2).
+
+	// Leaving immediately after clearing c1 (active_course=0) must be saved and resumable via 108 & 115!
+	st, err := s.GetEndlessStatus(ctx, playerB)
+	if err != nil || st.Runs[0].State != 2 || st.Runs[0].Lives != 7 || st.Runs[0].Score != 1 ||
+		st.Runs[0].Coins != 37 || st.Runs[0].Points != 15000 || st.Runs[0].ActiveCourse != 0 ||
+		len(st.Runs[0].PlayHistory) != 1 || st.HighScores[0] != 1 {
+		t.Fatalf("endless persisted status after clear = %+v, err=%v", st, err)
+	}
+	// Verify GetEndlessModeStatus (108) encodes modeState=2, coins=37, points=15000, activeLives=7, initLives=5,
+	// and Map 2 has only diff 0 with (lives=7, score=1).
+	emStOut := mustCall(playerB, 108, nil)
+	_, stOuter, err := rmc.NewReader(emStOut).Struct()
+	if err != nil {
+		t.Fatalf("GetEndlessModeStatus outer: %v", err)
+	}
+	if n, _ := stOuter.ListHeader(); n != 4 {
+		t.Fatalf("GetEndlessModeStatus map1 len=%d, want 4", n)
+	}
+	for d := range 4 {
+		dk, _ := stOuter.U8()
+		_, e, err := stOuter.Struct()
+		if dk != uint8(d) || err != nil || e.Remaining() != 24 {
+			t.Fatalf("GetEndlessModeStatus map1[%d] dk=%d rem=%d err=%v", d, dk, e.Remaining(), err)
+		}
+		ms, _ := e.U8()
+		cn, _ := e.U8()
+		pts, _ := e.U32()
+		_, _ = e.U64()
+		_, _ = e.U64()
+		al, _ := e.U8()
+		_, _ = e.U8()
+		if d == 0 && (ms != 2 || cn != 37 || pts != 15000 || al != 7) {
+			t.Fatalf("GetEndlessModeStatus map1[0] = (ms=%d cn=%d pts=%d al=%d)", ms, cn, pts, al)
+		}
+		if d > 0 && ms != 0 {
+			t.Fatalf("GetEndlessModeStatus map1[%d] modeState=%d, want 0", d, ms)
+		}
+	}
+	if n, _ := stOuter.ListHeader(); n != 1 {
+		t.Fatalf("GetEndlessModeStatus map2 len=%d, want 1", n)
+	}
+	if dk, _ := stOuter.U8(); dk != 0 {
+		t.Fatalf("GetEndlessModeStatus map2 key=%d, want 0", dk)
+	}
+	_, emRec, _ := stOuter.Struct()
+	recLives, _ := emRec.U8()
+	recScore, _ := emRec.U32()
+	if recLives != 7 || recScore != 1 || emRec.Remaining() != 0 || stOuter.Remaining() != 0 {
+		t.Fatalf("GetEndlessModeStatus map2[0]=(%d,%d) rem=(%d,%d)", recLives, recScore, emRec.Remaining(), stOuter.Remaining())
+	}
+
+	// Start c2 (Style=3, Theme=2), suspend (113), verify active_course cleared and PlayInfo still holds c1 (idx=1).
 	ewStart2 := rmc.NewWriter()
 	ewStart2.StructOf(0, func(w *rmc.Writer) { w.U8(0); w.U64(c2) })
 	mustCall(playerB, 110, ewStart2.Bytes())
 	mustCall(playerB, 113, ewInit.Bytes())
-	st, err := s.GetEndlessStatus(ctx, playerB)
-	if err != nil || st.Runs[0].State != 1 || st.Runs[0].Lives != 7 || st.Runs[0].Score != 1 || st.Runs[0].ActiveCourse != c2 || st.HighScores[0] != 1 {
-		t.Fatalf("endless persisted status = %+v, err=%v", st, err)
+	stSusp, err := s.GetEndlessStatus(ctx, playerB)
+	if err != nil || stSusp.Runs[0].State != 2 || stSusp.Runs[0].ActiveCourse != 0 || stSusp.Runs[0].Lives != 7 || stSusp.Runs[0].Score != 1 {
+		t.Fatalf("endless persisted status after suspend = %+v, err=%v", stSusp, err)
 	}
+	// Resume c2 (must NOT penalize a life after suspend!) and clear c2.
+	mustCall(playerB, 110, ewStart2.Bytes())
+	ewClear2 := rmc.NewWriter()
+	ewClear2.StructOf(0, func(w *rmc.Writer) {
+		w.U8(0)
+		w.U64(c2)
+		w.U8(1)
+		w.U8(52)
+		w.U32(28500)
+		w.U8(3)
+		w.U8(2)
+	})
+	mustCall(playerB, 111, ewClear2.Bytes())
+
 	piOut := mustCall(playerB, 115, nil)
 	_, piOuter, err := rmc.NewReader(piOut).Struct()
 	if err != nil {
@@ -438,30 +513,39 @@ func TestSMM2FullFeaturesAgainstPostgres(t *testing.T) {
 	if dKey, _ := piOuter.U8(); dKey != 0 {
 		t.Fatalf("GetEndlessModePlayInfo diff=%d, want 0", dKey)
 	}
-	if n, _ := piOuter.ListHeader(); n != 1 {
-		t.Fatalf("GetEndlessModePlayInfo list len=%d, want 1", n)
+	if n, _ := piOuter.ListHeader(); n != 2 {
+		t.Fatalf("GetEndlessModePlayInfo list len=%d, want 2", n)
 	}
-	_, piEl, err := piOuter.Struct()
-	if err != nil || piEl.Remaining() != 15 {
-		t.Fatalf("GetEndlessModePlayInfo elem rem=%d err=%v, want 15", piEl.Remaining(), err)
+	wantPI := []protocols.SMM2EndlessPlayEntry{
+		{CourseID: c1, Status: 0, CourseIndex: 1, Style: 2, Theme: 8},
+		{CourseID: c2, Status: 0, CourseIndex: 2, Style: 3, Theme: 2},
 	}
-	piCID, _ := piEl.U64()
-	piStatus, _ := piEl.U8()
-	piIdx, _ := piEl.U32()
-	piStyle, _ := piEl.U8()
-	piTheme, _ := piEl.U8()
-	if piCID != c2 || piStatus != 0 || piIdx != 2 || piStyle != 3 || piTheme != 2 || piEl.Remaining() != 0 || piOuter.Remaining() != 0 {
-		t.Fatalf("GetEndlessModePlayInfo elem=(%d,%d,%d,%d,%d) rem=(%d,%d)", piCID, piStatus, piIdx, piStyle, piTheme, piEl.Remaining(), piOuter.Remaining())
+	for i, want := range wantPI {
+		_, piEl, err := piOuter.Struct()
+		if err != nil || piEl.Remaining() != 15 {
+			t.Fatalf("GetEndlessModePlayInfo elem[%d] rem=%d err=%v, want 15", i, piEl.Remaining(), err)
+		}
+		piCID, _ := piEl.U64()
+		piStatus, _ := piEl.U8()
+		piIdx, _ := piEl.U32()
+		piStyle, _ := piEl.U8()
+		piTheme, _ := piEl.U8()
+		if piCID != want.CourseID || piStatus != 0 || piIdx != want.CourseIndex || piStyle != want.Style || piTheme != want.Theme || piEl.Remaining() != 0 {
+			t.Fatalf("GetEndlessModePlayInfo elem[%d]=(%d,%d,%d,%d,%d) want %+v", i, piCID, piStatus, piIdx, piStyle, piTheme, want)
+		}
+	}
+	if piOuter.Remaining() != 0 {
+		t.Fatalf("GetEndlessModePlayInfo trailing bytes=%d", piOuter.Remaining())
 	}
 	// Verify GetEndlessModeRank (116) returns rank 1!
 	rankOut := mustCall(playerB, 116, []byte{0})
 	if rVal, _ := rmc.NewReader(rankOut).U32(); rVal != 1 {
 		t.Fatalf("GetEndlessModeRank = %d, want 1", rVal)
 	}
-	// Verify FinishEndlessMode (114) ends run while keeping high score!
+	// Verify FinishEndlessMode (114) ends run while keeping high score (2)!
 	mustCall(playerB, 114, ewInit.Bytes())
 	st2, _ := s.GetEndlessStatus(ctx, playerB)
-	if st2.Runs[0].State != 0 || st2.HighScores[0] != 1 {
+	if st2.Runs[0].State != 0 || st2.Runs[0].Score != 0 || len(st2.Runs[0].PlayHistory) != 0 || st2.HighScores[0] != 2 {
 		t.Fatalf("after FinishEndless: %+v", st2)
 	}
 

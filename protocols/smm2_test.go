@@ -485,16 +485,99 @@ func TestSMM2AcceptToRejectRegions(t *testing.T) {
 	}
 }
 
-func TestSMM2EndlessPlayInfoWireFormat(t *testing.T) {
+func TestSMM2EndlessStatusAndPlayInfoWireFormat(t *testing.T) {
 	env, mem, _ := courseEnv()
 	mem.courses[101] = &SMM2Course{DataID: 101, Owner: 1, Status: SMM2Complete, Style: 2, Theme: 8, BodySize: 10}
 	mem.courses[102] = &SMM2Course{DataID: 102, Owner: 1, Status: SMM2Deleted, Style: 0, Theme: 0, BodySize: 10}
 
 	var st SMM2EndlessStatus
-	st.Runs[0] = SMM2EndlessRun{Difficulty: 0, State: 1, Score: 0, ActiveCourse: 101}
-	st.Runs[1] = SMM2EndlessRun{Difficulty: 1, State: 1, Score: 3, ActiveCourse: 102} // deleted course omitted
-	st.Runs[2] = SMM2EndlessRun{Difficulty: 2, State: 0, Score: 9, ActiveCourse: 101} // idle run omitted
+	// d=0: started but 0 clears (not resumable yet)
+	st.Runs[0] = SMM2EndlessRun{Difficulty: 0, State: 1, Lives: 5, Score: 0, ActiveCourse: 101}
+	st.HighScores[0] = 12 // must NOT leak into Map 2 current run score
+	// d=1: cleared 2 courses (including a course later deleted) and left (active_course=0, state=2)
+	st.Runs[1] = SMM2EndlessRun{
+		Difficulty: 1, State: 2, Lives: 7, Score: 2, Coins: 37, Points: 15000,
+		PlayHistory: []SMM2EndlessPlayEntry{
+			{CourseID: 101, Status: 0, CourseIndex: 1, Style: 2, Theme: 8},
+			{CourseID: 102, Status: 0, CourseIndex: 2, Style: 3, Theme: 2},
+		},
+	}
+	st.HighScores[1] = 20
+	// d=2: legacy pre-migration active run (no PlayHistory, Score=1, PlayedCourses=[101])
+	st.Runs[2] = SMM2EndlessRun{
+		Difficulty: 2, State: 1, Lives: 14, Score: 1, Coins: 99, Points: 42000,
+		PlayedCourses: []uint64{101},
+	}
+	// d=3: idle
+	st.Runs[3] = SMM2EndlessRun{Difficulty: 3, State: 0, Lives: 30}
 
+	// Verify GetEndlessModeStatus (0x6C) matches SMM2 v3.0.3 @ 0x5e7680 / 0x14ec2d0 / 0x1a26850.
+	statusBytes := smm2StatusDurable(st)
+	sVer, sOuter, err := rmc.NewReader(statusBytes).Struct()
+	if err != nil || sVer != 0 {
+		t.Fatalf("status outer v%d err=%v", sVer, err)
+	}
+	m1Len, err := sOuter.ListHeader()
+	if err != nil || m1Len != 4 {
+		t.Fatalf("status map1 len=%d err=%v, want 4", m1Len, err)
+	}
+	wantM1 := []struct {
+		state, coins, activeLives, initLives uint8
+		points                               uint32
+	}{
+		{0, 0, 0, 5, 0},
+		{2, 37, 7, 5, 15000},
+		{1, 99, 14, 15, 42000},
+		{0, 0, 0, 30, 0},
+	}
+	for d, want := range wantM1 {
+		key, _ := sOuter.U8()
+		ev, entry, err := sOuter.Struct()
+		if key != uint8(d) || err != nil || ev != 0 || entry.Remaining() != 24 {
+			t.Fatalf("status map1[%d] key=%d v%d rem=%d err=%v", d, key, ev, entry.Remaining(), err)
+		}
+		modeState, _ := entry.U8()
+		coins, _ := entry.U8()
+		points, _ := entry.U32()
+		_, _ = entry.U64() // started
+		_, _ = entry.U64() // updated
+		activeLives, _ := entry.U8()
+		initLives, _ := entry.U8()
+		if modeState != want.state || coins != want.coins || points != want.points ||
+			activeLives != want.activeLives || initLives != want.initLives || entry.Remaining() != 0 {
+			t.Fatalf("status map1[%d] = (state=%d coins=%d pts=%d actLives=%d initLives=%d) want %+v",
+				d, modeState, coins, points, activeLives, initLives, want)
+		}
+	}
+	m2Len, err := sOuter.ListHeader()
+	if err != nil || m2Len != 2 {
+		t.Fatalf("status map2 len=%d err=%v, want 2 (only resumable diffs 1 & 2)", m2Len, err)
+	}
+	wantM2 := []struct {
+		diff, lives uint8
+		score       uint32
+	}{
+		{1, 7, 2},
+		{2, 14, 1},
+	}
+	for i, want := range wantM2 {
+		key, _ := sOuter.U8()
+		ev, rec, err := sOuter.Struct()
+		if key != want.diff || err != nil || ev != 0 || rec.Remaining() != 5 {
+			t.Fatalf("status map2[%d] key=%d v%d rem=%d err=%v", i, key, ev, rec.Remaining(), err)
+		}
+		lives, _ := rec.U8()
+		score, _ := rec.U32()
+		if lives != want.lives || score != want.score || rec.Remaining() != 0 {
+			t.Fatalf("status map2[%d] = (lives=%d score=%d) want %+v", i, lives, score, want)
+		}
+	}
+	if sOuter.Remaining() != 0 {
+		t.Fatalf("status trailing bytes=%d", sOuter.Remaining())
+	}
+
+	// Verify GetEndlessModePlayInfo (0x73) returns PlayHistory for d=1 (even with ActiveCourse=0
+	// and deleted course 102) and synthesized legacy trail for d=2.
 	body, err := smm2EndlessPlayInfo(t.Context(), env, st)
 	if err != nil {
 		t.Fatalf("smm2EndlessPlayInfo: %v", err)
@@ -504,20 +587,40 @@ func TestSMM2EndlessPlayInfoWireFormat(t *testing.T) {
 		t.Fatalf("outer struct v%d err=%v", ver, err)
 	}
 	n, err := outer.ListHeader()
-	if err != nil || n != 1 {
-		t.Fatalf("map len=%d err=%v, want 1", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("map len=%d err=%v, want 2", n, err)
 	}
-	diff, err := outer.U8()
-	if err != nil || diff != 0 {
-		t.Fatalf("diff=%d err=%v, want 0", diff, err)
+	// Diff 1: 2 entries from PlayHistory
+	if diff, err := outer.U8(); err != nil || diff != 1 {
+		t.Fatalf("diff[0]=%d err=%v, want 1", diff, err)
 	}
-	listLen, err := outer.ListHeader()
-	if err != nil || listLen != 1 {
-		t.Fatalf("list len=%d err=%v, want 1", listLen, err)
+	if listLen, err := outer.ListHeader(); err != nil || listLen != 2 {
+		t.Fatalf("diff 1 list len=%d err=%v, want 2", listLen, err)
+	}
+	for i, want := range st.Runs[1].PlayHistory {
+		elVer, el, err := outer.Struct()
+		if err != nil || elVer != 0 || el.Remaining() != 15 {
+			t.Fatalf("diff 1 elem[%d] v%d rem=%d err=%v", i, elVer, el.Remaining(), err)
+		}
+		cid, _ := el.U64()
+		status, _ := el.U8()
+		idx, _ := el.U32()
+		style, _ := el.U8()
+		theme, _ := el.U8()
+		if cid != want.CourseID || status != 0 || idx != want.CourseIndex || style != want.Style || theme != want.Theme || el.Remaining() != 0 {
+			t.Fatalf("diff 1 elem[%d]=(%d,%d,%d,%d,%d) want %+v", i, cid, status, idx, style, theme, want)
+		}
+	}
+	// Diff 2: 1 synthesized entry from PlayedCourses=[101]
+	if diff, err := outer.U8(); err != nil || diff != 2 {
+		t.Fatalf("diff[1]=%d err=%v, want 2", diff, err)
+	}
+	if listLen, err := outer.ListHeader(); err != nil || listLen != 1 {
+		t.Fatalf("diff 2 list len=%d err=%v, want 1", listLen, err)
 	}
 	elVer, el, err := outer.Struct()
 	if err != nil || elVer != 0 || el.Remaining() != 15 {
-		t.Fatalf("elem struct v%d rem=%d err=%v, want v0 15 bytes", elVer, el.Remaining(), err)
+		t.Fatalf("diff 2 elem v%d rem=%d err=%v", elVer, el.Remaining(), err)
 	}
 	cid, _ := el.U64()
 	status, _ := el.U8()
@@ -525,7 +628,7 @@ func TestSMM2EndlessPlayInfoWireFormat(t *testing.T) {
 	style, _ := el.U8()
 	theme, _ := el.U8()
 	if cid != 101 || status != 0 || idx != 1 || style != 2 || theme != 8 || el.Remaining() != 0 || outer.Remaining() != 0 {
-		t.Fatalf("elem=(cid=%d status=%d idx=%d style=%d theme=%d) rem=(%d,%d)", cid, status, idx, style, theme, el.Remaining(), outer.Remaining())
+		t.Fatalf("diff 2 elem=(%d,%d,%d,%d,%d) rem=(%d,%d)", cid, status, idx, style, theme, el.Remaining(), outer.Remaining())
 	}
 }
 
