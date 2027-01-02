@@ -150,7 +150,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 
 The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries an opaque per-process room `id` (24-hex HMAC of a boot nonce, title slug and gathering ID — omitted for private rooms), capacity and one slot per player with a verified account identifier when available. Keep this route internal. The default response carries no raw gathering IDs, join material, console IDs or nicknames.
 
-Duck Game 1.0.4 uses participation policy 95 for Play World → Find Game. The public directory accepts this value only for automatic Duck Game matchmaking with an open, unrestricted session. Manual games remain excluded.
+Nintendo Switch NEX automatic matchmaking uses participation policy 0 (unset) or 95 (`0x5F`, AcceptAll) for open public rooms (including Mario Kart 8 Deluxe Worldwide/Regional, Duck Game Play World, and Risk of Rain Returns Quickplay). Friends-only (`98`), private (`96`), custom (`3`), manual Create Lobby sessions, and Mario Kart 8 Deluxe tournament rooms (`GameMode=5`) remain excluded.
 
 PICO PARK supports public browse rooms with an empty codeword. The internal pilot scope X-Community-Scope=pilot-counts adds occupancy for non-public rooms. These rows set private=true and contain anonymous slots only. They never include the host, player identities, console identifiers or room codes. Keep this listener internal. The website gates restricted counts separately from enrollment.
 

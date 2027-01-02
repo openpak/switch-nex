@@ -43,11 +43,15 @@ func TestDuckGameWorldMatch(t *testing.T) {
 		t.Fatal(v)
 	}
 	g, _ := e.Match.get(v[0].GID)
-	e.Name = "other"
+	g.sess.ParticipationPolicy = 98 // Friends Only must stay private
 	if len(e.PublicLobbies()) != 0 {
-		t.Fatal("unverified title")
+		t.Fatal("friends-only policy leaked")
 	}
-	e.Name = "duck-game"
+	g.sess.ParticipationPolicy = 96 // Private must stay private
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("private policy leaked")
+	}
+	g.sess.ParticipationPolicy = 95
 	g.sess.PolicyArgument = 1
 	if len(e.PublicLobbies()) != 0 {
 		t.Fatal("policy argument")
@@ -56,6 +60,23 @@ func TestDuckGameWorldMatch(t *testing.T) {
 	g.auto = false
 	if len(e.PublicLobbies()) != 0 {
 		t.Fatal("manual session")
+	}
+}
+
+func TestMK8DWorldwidePublicPolicy95(t *testing.T) {
+	e := NewEnv("mario-kart-8-deluxe", "127.0.0.1", 22150)
+	e.Match = NewMatchmakingStore()
+	autoMatchmake(e, conn(1), request(ProtoMatchmakeExt, 0x28, nil), &Session{
+		MaxParticipants: 12, OpenParticipation: true, ParticipationPolicy: 95, GameMode: 1,
+	}, nil)
+	v := e.PublicLobbies()
+	if len(v) != 1 || v[0].Capacity != 12 || len(v[0].Participants) != 1 {
+		t.Fatalf("expected MK8D Worldwide policy 95 lobby to be public, got %+v", v)
+	}
+	g, _ := e.Match.get(v[0].GID)
+	g.sess.GameMode = 5 // Tournaments can be code-restricted and stay private
+	if len(e.PublicLobbies()) != 0 {
+		t.Fatal("MK8D tournament leaked into public lobbies")
 	}
 }
 

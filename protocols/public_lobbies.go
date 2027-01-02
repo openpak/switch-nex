@@ -69,14 +69,18 @@ func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64))
 
 func (e *Env) privateLobby(g *gathering, open bool) bool {
 	s := g.sess
-	// GameMaker SwitchNEX SetMatchmakeSystemType(1) (Duck Game 1.0.4 Play World
-	// and Risk of Rain Returns v1.0.3 Quickplay) uses policy 95 (0x5F) for open
-	// automatic matching. Manual Create Lobby never sets g.auto.
-	publicPolicy := s.ParticipationPolicy == 0 || ((e.Name == "duck-game" || e.Name == "risk-of-rain-returns") && s.ParticipationPolicy == rorrPolicyGlobal)
+	// Nintendo Switch NEX uses ParticipationPolicy 0 (unset) or 95 (0x5F,
+	// AcceptAll / global public) for open automatic matchmaking (verified on
+	// MK8D Worldwide, Duck Game Play World, and Risk of Rain Returns Quickplay).
+	// Friends-only (98), private (96), custom (3), password, code, closed, and
+	// manual Create Lobby rooms remain private. MK8D GameMode 5 (tournaments)
+	// stays excluded because tournaments can be code-restricted.
+	publicPolicy := s.ParticipationPolicy == 0 || s.ParticipationPolicy == rorrPolicyGlobal
+	mk8dTournament := e.Name == "mario-kart-8-deluxe" && s.GameMode == 5
 	// PICO PARK's public browse selects empty codewords, including
 	// sessions created via the game's own Create Room menu.
 	publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
-	return g.pair != nil || !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
+	return g.pair != nil || mk8dTournament || !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
 }
 
 // StaffGatheringView contains sensitive room details for internal inspection only.
