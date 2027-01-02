@@ -60,17 +60,18 @@ func TestSweepDropsBannedSessions(t *testing.T) {
 	s.pid, s.ticket, s.sessionKey = c.pid, c.ticket, c.sessionKey
 	s.handshake(s.secureConnectPayload(1))
 
-	connected := func() int {
-		n := 0
-		for _, conn := range svc.secure.Connections() {
-			if conn.PID == accountPID {
-				n++
-			}
-		}
-		return n
+	// The CONNECT acknowledgement reaches the client before the server
+	// publishes StateConnected. Wait for that transition under the endpoint lock.
+	connected := func() bool {
+		_, ok := svc.secure.ConnectionByPID(accountPID)
+		return ok
 	}
-	if connected() != 1 {
-		t.Fatalf("secure connections for the player = %d, want 1", connected())
+	deadline := time.Now().Add(3 * time.Second)
+	for !connected() {
+		if time.Now().After(deadline) {
+			t.Fatal("secure connection never became ready")
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	if players := svc.onlinePlayers(); len(players) != 1 || players[0].AccountId != "acct-1" || players[0].TitleId != "0100152000022000" || players[0].Namespace != "switch" {
@@ -78,14 +79,14 @@ func TestSweepDropsBannedSessions(t *testing.T) {
 	}
 	baas.status = http.StatusBadGateway // outage: keep the session
 	ids.sweepBans(svc.secure)
-	if connected() != 1 {
+	if !connected() {
 		t.Fatal("an nx-baas outage dropped a session")
 	}
 
 	baas.status = http.StatusForbidden
 	ids.sweepBans(svc.secure)
-	deadline := time.Now().Add(3 * time.Second)
-	for connected() != 0 {
+	deadline = time.Now().Add(3 * time.Second)
+	for connected() {
 		if time.Now().After(deadline) {
 			t.Fatal("banned player's secure connection is still open")
 		}
