@@ -58,7 +58,11 @@ func TestHoneypotCapturesHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { authLn.Close(); secureLn.Close() })
-	h.authEndpoint().Listen(h.honeypotListener(authLn, cfg))
+	authEP := h.authEndpoint()
+	if !authEP.QuietNotImplemented {
+		t.Fatal("honeypot auth endpoint should set QuietNotImplemented")
+	}
+	authEP.Listen(h.honeypotListener(authLn, cfg))
 	h.secureEndpoint().Listen(h.honeypotListener(secureLn, cfg))
 
 	// Auth: handshake accepted, login refused, nothing playable.

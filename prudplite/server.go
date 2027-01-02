@@ -67,6 +67,10 @@ type Endpoint struct {
 	// handshakes for offline key recovery; nil (every title) leaves the
 	// CONNECT path exactly as it was. The hook must not retain raw.
 	OnHandshake func(c *Connection, raw []byte, p *Packet)
+	// QuietNotImplemented logs rmc.ResultNotImplemented (0x00010002) replies
+	// without the "ERROR" token. Used by the SNI honeypot, which returns
+	// NotImplemented by design for every RMC call.
+	QuietNotImplemented bool
 	// IdleTimeout bounds how long a connection may sit silent before the server
 	// sends a keepalive PING (connected secure endpoints) or closes it. Zero
 	// defaults to 120s.
@@ -881,7 +885,11 @@ func (c *Connection) handleData(p *Packet) {
 	// a title spelled out: an error answer, and no answer at all.
 	outcome := "ok"
 	if code, isErr := rmc.ResponseError(response); isErr {
-		outcome = fmt.Sprintf("ERROR 0x%08X", code)
+		if c.Endpoint.QuietNotImplemented && code == rmc.ResultNotImplemented {
+			outcome = fmt.Sprintf("not-implemented 0x%08X", code)
+		} else {
+			outcome = fmt.Sprintf("ERROR 0x%08X", code)
+		}
 	} else if response == nil {
 		outcome = "NO ANSWER SENT"
 	}

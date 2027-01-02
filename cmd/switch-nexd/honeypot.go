@@ -156,10 +156,11 @@ func (h *honeypot) onHandshake(c *prudplite.Connection, raw []byte, p *prudplite
 // acked (the capture is already taken) and every RMC is NotImplemented.
 func (h *honeypot) authEndpoint() *prudplite.Endpoint {
 	return &prudplite.Endpoint{
-		Name:        "honeypot/auth",
-		StreamID:    1,
-		AccessKey:   "",
-		OnHandshake: h.onHandshake,
+		Name:                "honeypot/auth",
+		StreamID:            1,
+		AccessKey:           "",
+		OnHandshake:         h.onHandshake,
+		QuietNotImplemented: true,
 		OnRMC: func(c *prudplite.Connection, msg *rmc.RMCMessage) []byte {
 			return rmc.EncodeError(msg.Protocol, msg.CallID, rmc.ResultNotImplemented)
 		},
