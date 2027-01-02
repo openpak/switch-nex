@@ -231,6 +231,9 @@ func TestLobbyPublicOpaqueID(t *testing.T) {
 	if len(id) != 24 || id == fmt.Sprintf("%d", g.GID) {
 		t.Fatalf("unexpected opaque id: %q (gid %d)", id, g.GID)
 	}
+	if first[0]["mode"] != "Worldwide Race" {
+		t.Fatalf("unexpected public mode: %v", first[0]["mode"])
+	}
 	if _, leaked := first[0]["gid"]; leaked {
 		t.Fatalf("raw gid leaked on default scope: %v", first[0])
 	}

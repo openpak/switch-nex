@@ -147,6 +147,7 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	v.mu.Unlock()
 	type room struct {
 		ID          string   `json:"id,omitempty"`
+		Mode        string   `json:"mode,omitempty"`
 		Private     bool     `json:"private,omitempty"`
 		Capacity    uint16   `json:"capacity"`
 		Players     []string `json:"players"`
@@ -210,6 +211,7 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 			row := room{Capacity: g.Capacity, Private: g.Private}
 			if !g.Private && g.GID != 0 {
 				row.ID = v.publicRoomID(env.Name, g.GID)
+				row.Mode = g.Mode
 			}
 			for _, pid := range g.Participants {
 				if g.Private {

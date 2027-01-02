@@ -59,6 +59,7 @@ func (e *Env) directoryLobbies(includePrivate bool, privateSlots func([]uint64))
 			clear(v.Participants)
 			v.GID = 0
 		} else {
+			v.Mode = publicLobbyMode(e.Name, s.GameMode)
 			slices.Sort(v.Participants)
 		}
 		out = append(out, v)
@@ -81,6 +82,81 @@ func (e *Env) privateLobby(g *gathering, open bool) bool {
 	// sessions created via the game's own Create Room menu.
 	publicSource := g.auto || (e.Name == "pico-park" && g.participants[s.HostPID])
 	return g.pair != nil || mk8dTournament || !publicSource || !open || s.UserPasswordEnabled || s.SystemPasswordEnabled || s.UserPassword != "" || s.CodeWord != "" || !publicPolicy || s.PolicyArgument != 0 || s.ReferGID != 0
+}
+
+// publicLobbyMode maps verified Switch NEX GameMode IDs to plain player-facing
+// lobby type labels. Unknown or unverified modes return "" so raw numbers never
+// leak to players.
+func publicLobbyMode(title string, gameMode uint32) string {
+	switch title {
+	case "splatoon-2":
+		switch gameMode {
+		case 0:
+			return "Regular Battle"
+		case 1:
+			return "Ranked Battle"
+		case 2:
+			return "Splatfest Battle"
+		case 20:
+			return "Salmon Run"
+		}
+	case "mario-kart-8-deluxe":
+		switch gameMode {
+		case 1:
+			return "Worldwide Race"
+		case 2:
+			return "Regional Race"
+		case 3:
+			return "Worldwide Battle"
+		case 4:
+			return "Regional Battle"
+		}
+	case "super-mario-maker-2":
+		switch gameMode {
+		case 1:
+			return "Multiplayer Versus"
+		case 11:
+			return "Multiplayer Co-op"
+		}
+	case "arms":
+		switch {
+		case ArmsIsPartyMatch(gameMode):
+			return "Party Match"
+		case ArmsIsRankedMatch(gameMode):
+			return "Ranked Match"
+		case gameMode == 11 || gameMode == 111 || gameMode == 1011 || gameMode == 1111:
+			return "Party Crash"
+		}
+	case "super-smash-bros-ultimate":
+		if gameMode == 1 {
+			return "Quickplay"
+		}
+	case "super-mario-bros-35":
+		switch {
+		case gameMode == 10000:
+			return "35-Player Battle"
+		case gameMode >= 20000:
+			return "Special Battle"
+		}
+	case "risk-of-rain-returns":
+		if gameMode == 2 {
+			return "Quickplay"
+		}
+	case "speedrunners":
+		switch gameMode {
+		case 0:
+			return "Ranked"
+		case 1:
+			return "Quick Match"
+		}
+	case "mario-party-superstars":
+		if gameMode == 1 {
+			return "Worldwide"
+		}
+	case "duck-game":
+		return "Play World"
+	}
+	return ""
 }
 
 // StaffGatheringView contains sensitive room details for internal inspection only.

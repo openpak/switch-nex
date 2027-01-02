@@ -11,6 +11,7 @@ type GatheringView struct {
 	Private      bool
 	Capacity     uint16
 	GID          uint32
+	Mode         string
 	Participants []uint64
 }
 

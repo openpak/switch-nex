@@ -70,13 +70,49 @@ func TestMK8DWorldwidePublicPolicy95(t *testing.T) {
 		MaxParticipants: 12, OpenParticipation: true, ParticipationPolicy: 95, GameMode: 1,
 	}, nil)
 	v := e.PublicLobbies()
-	if len(v) != 1 || v[0].Capacity != 12 || len(v[0].Participants) != 1 {
+	if len(v) != 1 || v[0].Capacity != 12 || len(v[0].Participants) != 1 || v[0].Mode != "Worldwide Race" {
 		t.Fatalf("expected MK8D Worldwide policy 95 lobby to be public, got %+v", v)
 	}
 	g, _ := e.Match.get(v[0].GID)
+	g.sess.GameMode = 3
+	if got := e.PublicLobbies(); len(got) != 1 || got[0].Mode != "Worldwide Battle" {
+		t.Fatalf("expected MK8D Worldwide Battle mode, got %+v", got)
+	}
 	g.sess.GameMode = 5 // Tournaments can be code-restricted and stay private
 	if len(e.PublicLobbies()) != 0 {
 		t.Fatal("MK8D tournament leaked into public lobbies")
+	}
+}
+
+func TestPublicLobbyModes(t *testing.T) {
+	cases := []struct {
+		title string
+		mode  uint32
+		want  string
+	}{
+		{"splatoon-2", 0, "Regular Battle"},
+		{"splatoon-2", 1, "Ranked Battle"},
+		{"splatoon-2", 20, "Salmon Run"},
+		{"splatoon-2", 999, ""},
+		{"mario-kart-8-deluxe", 1, "Worldwide Race"},
+		{"mario-kart-8-deluxe", 2, "Regional Race"},
+		{"mario-kart-8-deluxe", 3, "Worldwide Battle"},
+		{"mario-kart-8-deluxe", 4, "Regional Battle"},
+		{"super-mario-maker-2", 1, "Multiplayer Versus"},
+		{"super-mario-maker-2", 11, "Multiplayer Co-op"},
+		{"arms", 1, "Party Match"},
+		{"arms", 2, "Ranked Match"},
+		{"arms", 11, "Party Crash"},
+		{"super-smash-bros-ultimate", 1, "Quickplay"},
+		{"super-mario-bros-35", 10000, "35-Player Battle"},
+		{"super-mario-bros-35", 20005, "Special Battle"},
+		{"duck-game", 0, "Play World"},
+		{"unknown-game", 1, ""},
+	}
+	for _, tc := range cases {
+		if got := publicLobbyMode(tc.title, tc.mode); got != tc.want {
+			t.Errorf("publicLobbyMode(%q, %d) = %q, want %q", tc.title, tc.mode, got, tc.want)
+		}
 	}
 }
 
