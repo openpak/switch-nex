@@ -148,7 +148,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 - Mario Kart 8 Deluxe object bodies need the S3 store configured; without it the body endpoint answers 501.
 ## Community lobby directory
 
-The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries capacity and one slot per player with a verified account identifier when available. Keep this route internal. The default response carries no join material, console IDs or nicknames.
+The website reads GET /internal/community/lobbies with the internal key on the same listener as the voice lookup. All named Switch NEX environments expose automatically matched open sessions from the default play group. Direct, password, code, linked and restricted sessions are excluded. The response carries an opaque per-process room `id` (24-hex HMAC of a boot nonce, title slug and gathering ID — omitted for private rooms), capacity and one slot per player with a verified account identifier when available. Keep this route internal. The default response carries no raw gathering IDs, join material, console IDs or nicknames.
 
 Duck Game 1.0.4 uses participation policy 95 for Play World → Find Game. The public directory accepts this value only for automatic Duck Game matchmaking with an open, unrestricted session. Manual games remain excluded.
 

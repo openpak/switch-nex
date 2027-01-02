@@ -18,8 +18,10 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -38,8 +40,31 @@ type member struct {
 type voiceIndex struct {
 	ids *identity
 
-	mu   sync.Mutex
-	envs []*protocols.Env
+	mu        sync.Mutex
+	envs      []*protocols.Env
+	bootOnce  sync.Once
+	bootNonce [16]byte
+}
+
+// publicRoomID derives an opaque, non-joinable room token scoped to this process
+// lifetime so downstream aggregators can detect newly created public lobbies
+// without ever exposing raw gathering IDs outside staff-inspect.
+func (v *voiceIndex) publicRoomID(title string, gid uint32) string {
+	if gid == 0 || v.ids == nil || v.ids.key == "" {
+		return ""
+	}
+	v.bootOnce.Do(func() {
+		_, _ = rand.Read(v.bootNonce[:])
+	})
+	mac := hmac.New(sha256.New, []byte(v.ids.key))
+	mac.Write([]byte("public-room-id-v1:"))
+	mac.Write(v.bootNonce[:])
+	mac.Write([]byte(title))
+	mac.Write([]byte{0})
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[:], gid)
+	mac.Write(buf[:])
+	return hex.EncodeToString(mac.Sum(nil)[:12])
 }
 
 func (v *voiceIndex) add(e *protocols.Env) {
@@ -121,6 +146,7 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 	envs := append([]*protocols.Env(nil), v.envs...)
 	v.mu.Unlock()
 	type room struct {
+		ID          string   `json:"id,omitempty"`
 		Private     bool     `json:"private,omitempty"`
 		Capacity    uint16   `json:"capacity"`
 		Players     []string `json:"players"`
@@ -182,6 +208,9 @@ func (v *voiceIndex) lobbies(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, g := range views {
 			row := room{Capacity: g.Capacity, Private: g.Private}
+			if !g.Private && g.GID != 0 {
+				row.ID = v.publicRoomID(env.Name, g.GID)
+			}
 			for _, pid := range g.Participants {
 				if g.Private {
 					row.Players = append(row.Players, "")

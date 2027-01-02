@@ -143,3 +143,110 @@ func TestLobbyScopes(t *testing.T) {
 	v.ids.members.Delete(host.pid)
 	check("staff-inspect", staff)
 }
+
+func publicAutoMatchmakeBody(maxP uint16) []byte {
+	w := rmc.NewWriter()
+	w.StructOf(0, func(w *rmc.Writer) {
+		w.StructOf(0, func(w *rmc.Writer) { // Gathering base
+			w.U32(0)
+			w.U64(0)
+			w.U64(0)
+			w.U16(1)
+			w.U16(maxP)
+			w.U32(0) // ParticipationPolicy = 0 (public)
+			w.U32(0)
+			w.U32(0)
+			w.U32(0)
+			w.String("")
+		})
+		w.StructOf(0, func(w *rmc.Writer) { // MatchmakeSession sibling
+			w.U32(1)
+			w.List(6)
+			for range 6 {
+				w.U32(0)
+			}
+			w.Bool(true) // open participation
+			w.U32(0)
+			w.Buffer(nil)
+			w.U32(0)
+			w.U8(100)
+			w.Buffer(nil)
+			w.U32(0)
+			w.StructOf(0, func(w *rmc.Writer) { w.List(0) })
+			w.U64(0)
+			w.String("")
+			w.U32(0)
+			w.Bool(false)
+			w.Bool(false)
+			w.String("")
+		})
+		w.EmptyList() // additional participants
+		w.U32(0)      // check gid
+		w.U32(0)      // option
+		w.String("")  // join message
+		w.U16(1)      // count
+		w.EmptyList() // search criteria
+	})
+	return w.Bytes()
+}
+
+func TestLobbyPublicOpaqueID(t *testing.T) {
+	const title = "mario-kart-8-deluxe"
+	auth, secure, svc := start(t, title)
+	key := titleAccessKey(t, title)
+	host := secureSession(t, auth, secure, key, "pub-host")
+	if resp := host.call(ProtoMatchmakeExt, 0x28, publicAutoMatchmakeBody(12)); resp.IsError {
+		t.Fatalf("auto-matchmake: %#08x", resp.ErrorCode|rmc.ErrorCodeBit)
+	}
+	g, ok := svc.env.GatheringOf(host.pid)
+	if !ok {
+		t.Fatal("missing public gathering")
+	}
+
+	v := &voiceIndex{ids: newIdentity("http://nx-baas.invalid", "internal-key")}
+	v.add(svc.env)
+	v.ids.members.Store(host.pid, member{AccountID: "acct-pub", Nickname: "Hidden"})
+
+	fetch := func(vi *voiceIndex) []map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/internal/community/lobbies", nil)
+		req.Header.Set("X-Internal-Key", "internal-key")
+		rec := httptest.NewRecorder()
+		vi.lobbies(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		var games map[string][]map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &games); err != nil {
+			t.Fatal(err)
+		}
+		return games[title]
+	}
+
+	first := fetch(v)
+	if len(first) != 1 {
+		t.Fatalf("got %v, want 1 public room", first)
+	}
+	id, _ := first[0]["id"].(string)
+	if len(id) != 24 || id == fmt.Sprintf("%d", g.GID) {
+		t.Fatalf("unexpected opaque id: %q (gid %d)", id, g.GID)
+	}
+	if _, leaked := first[0]["gid"]; leaked {
+		t.Fatalf("raw gid leaked on default scope: %v", first[0])
+	}
+	if _, leaked := first[0]["host"]; leaked {
+		t.Fatalf("host leaked on default scope: %v", first[0])
+	}
+	// Stable across polls within the same process.
+	second := fetch(v)
+	if second[0]["id"] != id {
+		t.Fatalf("opaque id changed across polls: %v vs %v", second[0]["id"], id)
+	}
+	// Distinct after a fresh process boot nonce.
+	restarted := &voiceIndex{ids: v.ids}
+	restarted.add(svc.env)
+	after := fetch(restarted)
+	if after[0]["id"] == id || len(after[0]["id"].(string)) != 24 {
+		t.Fatalf("expected fresh boot nonce id, got %v (old %q)", after[0]["id"], id)
+	}
+}
