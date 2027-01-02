@@ -12,7 +12,7 @@ func TestConsolePreview(t *testing.T) {
 	var count int
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count++
-		if (!strings.HasPrefix(r.URL.Path, "/bucket/relation/123/") && !strings.HasPrefix(r.URL.Path, "/bucket/comment/")) || len(r.URL.Query().Get("X-Amz-Signature")) != 64 {
+		if (!strings.HasPrefix(r.URL.Path, "/bucket/relation/123/") && !strings.HasPrefix(r.URL.Path, "/bucket/comment/") && !strings.HasPrefix(r.URL.Path, "/bucket/world/")) || len(r.URL.Query().Get("X-Amz-Signature")) != 64 {
 			t.Errorf("wrong upstream request %q", r.URL.Path)
 		}
 		w.Write([]byte("image"))
@@ -58,7 +58,14 @@ func TestConsolePreview(t *testing.T) {
 	if w2.Code != 403 {
 		t.Fatalf("tampered comment preview: %d", w2.Code)
 	}
-	if count != 3 {
+	wu := b.GetURL("world/wm_0123456789abcdef", time.Hour)
+	if len(wu) > 255 || !strings.Contains(wu, "/preview/") {
+		t.Fatalf("bad world preview url %q", wu)
+	}
+	check(wu, 200)
+	check(strings.Replace(wu, "wm_0123456789abcdef", "wm_0000000000000000", 1), 403)
+	check(b.GetURL("world/bad.id", time.Hour), 404)
+	if count != 4 {
 		t.Fatalf("upstream requests %d", count)
 	}
 	if !strings.Contains(b.GetURL("course/123.bcd", time.Hour), "X-Amz-Signature=") {

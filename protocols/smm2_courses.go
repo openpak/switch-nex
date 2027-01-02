@@ -41,13 +41,15 @@ const (
 
 // Relation object types a console uploads next to a course (method 132).
 // Types 1..5 belong to the course upload; types 6..13 are player play/WR replays;
-// types 14..40 cover Super World thumbnails and Ninji ghost replays.
+// type 15 (v3.0.3 @ 0x14f5ab4, plus legacy 20..29) is the Super World thumbnail;
+// type 40 covers Ninji ghost replays.
 const (
-	SMM2RelOneScreen = 1
-	SMM2RelEntire    = 2
-	SMM2RelReport    = 3
-	SMM2RelCourse4   = 4
-	SMM2RelReplay    = 5
+	SMM2RelOneScreen      = 1
+	SMM2RelEntire         = 2
+	SMM2RelReport         = 3
+	SMM2RelCourse4        = 4
+	SMM2RelReplay         = 5
+	SMM2RelWorldThumbnail = 15
 )
 
 // SMM2Course is one uploaded course as the store keeps it.
@@ -778,7 +780,7 @@ func smm2CourseMethods(env *Env, c *prudplite.Connection, msg *rmc.RMCMessage) (
 			})
 			return success(msg, w.Bytes()), true
 		}
-		if typ >= 20 { // Super World thumbnail upload.
+		if typ == SMM2RelWorldThumbnail || typ >= 20 { // Super World thumbnail upload (v3.0.3 sends type 15 @ 0x14f5ab4).
 			if c.PID == 0 {
 				return errorResp(msg, rmc.ResultInvalidArgument), true
 			}
@@ -1189,10 +1191,10 @@ func readSMM2RatingInfo(r *rmc.Reader) (smm2RatingInfo, bool) {
 
 // relationType extracts the relation type from PreparePostRelationObjectParam's
 // four u32s: u[0] is the relation type (1..5 for course-upload assets, 6..13
-// for player play/WR replay blobs, 20..29 for Super World thumbnails, 40 for Ninji ghosts)
-// and u[1] is the blob size in bytes.
+// for player play/WR replay blobs, 15 [v3.0.3 @ 0x14f5ab4] and legacy 20..29
+// for Super World thumbnails, 40 for Ninji ghosts) and u[1] is the blob size in bytes.
 func relationType(u [4]uint32) (uint8, bool) {
-	if (u[0] >= 1 && u[0] <= 13) || (u[0] >= 20 && u[0] <= 29) || u[0] == 40 {
+	if (u[0] >= 1 && u[0] <= 13) || u[0] == SMM2RelWorldThumbnail || (u[0] >= 20 && u[0] <= 29) || u[0] == 40 {
 		return uint8(u[0]), true
 	}
 	return 0, false

@@ -12,6 +12,22 @@ import (
 	"github.com/openpak/switch-nex/rmc"
 )
 
+// SMM2ValidWorldThumbnailID reports whether id is a safe Super World thumbnail
+// object ID (such as "wm_<16 hex>" minted by PreparePostRelationObject type 15).
+func SMM2ValidWorldThumbnailID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		ok := c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func writeSMM2WorldMapInfo(w *rmc.Writer, env *Env, wm SMM2WorldMap) {
 	w.StructOf(0, func(w *rmc.Writer) {
 		w.String(wm.ID)
@@ -100,10 +116,13 @@ func smm2WorldMethods(ctx context.Context, env *Env, c *prudplite.Connection, ms
 		if err != nil {
 			return errorResp(msg, rmc.ResultInvalidArgument), true
 		}
+		thumbID = strings.TrimSpace(thumbID)
+		if thumbID != "" && !SMM2ValidWorldThumbnailID(thumbID) {
+			return errorResp(msg, rmc.ResultInvalidArgument), true
+		}
 		if !hasFull {
 			return success(msg, nil), true
 		}
-		thumbID = strings.TrimSpace(thumbID)
 		var thumbSize uint32
 		if thumbID != "" && env.SMM2Blobs != nil {
 			if sz, ok := env.SMM2Blobs.Size(SMM2WorldThumbnailKey(thumbID)); ok && sz > 0 {

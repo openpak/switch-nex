@@ -981,13 +981,13 @@ func readCourseInfoStatus(t *testing.T, r *rmc.Reader) (id uint64, stars uint32,
 		}
 		return out
 	}
-	_ = readMap()           // play stats
-	ratings := readMap()    // ratings
-	stars = ratings[0]      // hearts
-	_ = readMap()           // unk
-	_, _, err = c.Struct()  // time stats
+	_ = readMap()          // play stats
+	ratings := readMap()   // ratings
+	stars = ratings[0]     // hearts
+	_ = readMap()          // unk
+	_, _, err = c.Struct() // time stats
 	must(err)
-	_ = readMap()           // comment stats
+	_ = readMap() // comment stats
 	playStatus, err = c.U8()
 	must(err)
 	ratingStatus, err = c.U8()
@@ -1290,11 +1290,11 @@ func TestSMM2UploadClearCheckTime(t *testing.T) {
 			w.String("desc")
 			w.U32(3) // clear_check_tries (+0x60)
 			w.Bool(false)
-			w.U8(2)            // style
-			w.U8(1)            // theme
-			w.U32(5)           // hardcoded constant 5 (+0x68)
-			w.U32(0)           // unk_game_version (+0x6c)
-			w.U32(3)           // game_version (+0x70)
+			w.U8(2)             // style
+			w.U8(1)             // theme
+			w.U32(5)            // hardcoded constant 5 (+0x68)
+			w.U32(0)            // unk_game_version (+0x6c)
+			w.U32(3)            // game_version (+0x70)
 			w.U32(clearCheckMS) // clear_check_time (+0x74)
 			w.QBuffer(make([]byte, 48))
 			w.U8(1)
@@ -1639,5 +1639,96 @@ func TestSMM2EventCoursePersonalBestSentinel(t *testing.T) {
 	cleared, b1, b2, gold = decodeEventTimes(SMM2EventCourse{DataID: 900001, Name: "Ninji", PersonalBestMS: 14500, MedalGoldMS: 15000})
 	if !cleared || b1 != 14500 || b2 != 14500 || gold != 15000 {
 		t.Fatalf("cleared event = (cleared=%v b1=%d b2=%d gold=%d), want (true, 14500, 14500, 15000)", cleared, b1, b2, gold)
+	}
+}
+
+func TestSMM2SuperWorldThumbnailUploadAndValidation(t *testing.T) {
+	e, mem, _ := courseEnv()
+	id := upload(t, e, &fakeBlobs{sizes: map[string]int64{}}, 77, "World 1-1")
+
+	prepRel := func(ds string, typ, size uint32) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.String(ds)
+			p.U32(typ)
+			p.U32(size)
+			p.U32(0)
+			p.U32(0x40)
+			p.EmptyList()
+		})
+		return w.Bytes()
+	}
+
+	// SMM2 v3.0.3 (0x14f5940 -> 0x14f5ab4) uploads the 51204-byte (0xc804) Super World
+	// thumbnail via PreparePostRelationObject (0x84) with u[0]=15 (0x0f) and ds=<firstCourseID>.
+	out := call(t, e, 77, 0x84, prepRel(fmt.Sprint(id), SMM2RelWorldThumbnail, 0xc804))
+	_, info, err := rmc.NewReader(out).Struct()
+	if err != nil {
+		t.Fatalf("decode 0x84 type 15 reply: %v", err)
+	}
+	objID, err := info.String()
+	if err != nil || !strings.HasPrefix(objID, "wm_") || !SMM2ValidWorldThumbnailID(objID) {
+		t.Fatalf("type 15 objID=%q err=%v", objID, err)
+	}
+	if _, err := info.String(); err != nil { // upload URL
+		t.Fatalf("upload url: %v", err)
+	}
+	_, _ = info.ListHeader() // headers
+	n, _ := info.ListHeader()
+	if n != 2 {
+		t.Fatalf("type 15 form fields = %d, want 2", n)
+	}
+	_, f0, _ := info.Struct()
+	k, _ := f0.String()
+	v, _ := f0.String()
+	wantKey := SMM2WorldThumbnailKey(objID)
+	if k != "key" || v != wantKey {
+		t.Fatalf("type 15 key field %q=%q want %q", k, v, wantKey)
+	}
+	if len(mem.courses[id].Rel) != 0 {
+		t.Fatalf("Super World thumbnail upload mutated course relations: %v", mem.courses[id].Rel)
+	}
+
+	// Legacy type 20 still routes to world/ storage; unauthenticated caller and type 14 fail.
+	out20 := call(t, e, 77, 0x84, prepRel("", 20, 4096))
+	_, info20, err := rmc.NewReader(out20).Struct()
+	if err != nil {
+		t.Fatalf("decode 0x84 type 20 reply: %v", err)
+	}
+	if id20, _ := info20.String(); !strings.HasPrefix(id20, "wm_") {
+		t.Fatalf("type 20 objID=%q", id20)
+	}
+	for _, tc := range []struct {
+		pid  uint64
+		body []byte
+	}{
+		{0, prepRel(fmt.Sprint(id), SMM2RelWorldThumbnail, 0xc804)},
+		{77, prepRel(fmt.Sprint(id), 14, 0xc804)},
+		{77, prepRel(fmt.Sprint(id), SMM2RelWorldThumbnail, smm2RelationMax+1)},
+	} {
+		if _, _, code := decodeResponse(Dispatch(e, conn(tc.pid), request(ProtoDataStore, 0x84, tc.body))); code != rmc.ResultInvalidArgument {
+			t.Fatalf("invalid 0x84 pid=%d got %#x want ResultInvalidArgument", tc.pid, code)
+		}
+	}
+
+	// RegisterWorldMap (0x9F) accepts the minted wm_ thumbnail ID and rejects path-traversal IDs.
+	regWorld := func(thumbID string) []byte {
+		w := rmc.NewWriter()
+		w.StructOf(0, func(p *rmc.Writer) {
+			p.QBuffer(make([]byte, 0x500))
+			p.List(1)
+			p.U64(id)
+			p.String(thumbID)
+			p.U8(1) // worlds (1..8)
+			p.U8(0) // planetType (0..7)
+			p.U32(3)
+		})
+		return w.Bytes()
+	}
+	call(t, e, 77, 0x9F, regWorld(objID))
+	for _, bad := range []string{"../course/1.bcd", "wm/evil", "wm.jpg"} {
+		if _, _, code := decodeResponse(Dispatch(e, conn(77), request(ProtoDataStore, 0x9F, regWorld(bad)))); code != rmc.ResultInvalidArgument {
+			t.Fatalf("0x9F bad thumbID %q got %#x want ResultInvalidArgument", bad, code)
+		}
 	}
 }

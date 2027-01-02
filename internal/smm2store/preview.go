@@ -63,7 +63,7 @@ func (a *API) previewWorld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !protocols.SMM2ValidCommentID(id) {
+	if !protocols.SMM2ValidWorldThumbnailID(id) {
 		http.NotFound(w, r)
 		return
 	}
