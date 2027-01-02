@@ -237,3 +237,17 @@ the configured host station for the other half of traversal. Leaving clears the 
 
 The guest gets one reciprocal InitiateProbe per admission. Repeat requests
 can refresh the return endpoint without triggering another push.
+
+## Online player counts
+
+With identity enforcement and secure tickets enabled, each title sends
+`Sessions.MarkOnline` to the account core every 15 seconds while players
+are connected. Configure `SWITCH_NEX_CORE_ADDR` and `SWITCH_NEX_CORE_KEY`
+(or the existing `MK8D_CORE_ADDR` and `MK8D_CORE_KEY` pair). Each batch
+contains up to 1,000 distinct linked accounts and the serving title's
+primary catalogue ID from `cmd/switch-nexd/players.go`. Add a mapping when
+adding a title. No lobby details, player names or addresses are sent.
+
+Only established, ticketed connections qualify. Failed reports never block
+game traffic. Account servers with aggregate count support expire reports
+after 45 seconds without renewal. Older versions only mark existing sessions.

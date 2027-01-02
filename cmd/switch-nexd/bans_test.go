@@ -73,6 +73,9 @@ func TestSweepDropsBannedSessions(t *testing.T) {
 		t.Fatalf("secure connections for the player = %d, want 1", connected())
 	}
 
+	if players := svc.onlinePlayers(); len(players) != 1 || players[0].AccountId != "acct-1" || players[0].TitleId != "0100152000022000" || players[0].Namespace != "switch" {
+		t.Fatalf("secure player report: %v", players)
+	}
 	baas.status = http.StatusBadGateway // outage: keep the session
 	ids.sweepBans(svc.secure)
 	if connected() != 1 {
@@ -87,5 +90,19 @@ func TestSweepDropsBannedSessions(t *testing.T) {
 			t.Fatal("banned player's secure connection is still open")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if len(svc.onlinePlayers()) != 0 {
+		t.Fatal("closed connection still reported")
+	}
+}
+
+func TestPlayerTitlesCoverRegistry(t *testing.T) {
+	seen := map[string]bool{}
+	for _, spec := range titles {
+		id := playerTitles[spec.name]
+		if len(id) != 16 || seen[id] {
+			t.Errorf("%s: missing or duplicate title %q", spec.name, id)
+		}
+		seen[id] = true
 	}
 }

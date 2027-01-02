@@ -39,6 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	accountv1 "github.com/openpak/account-api/openpak/account/v1"
 	emit "github.com/openpak/rewards-emit"
 	switchnex "github.com/openpak/switch-nex"
 	"github.com/openpak/switch-nex/protocols"
@@ -1393,8 +1394,10 @@ func main() {
 	voice := &voiceIndex{ids: ids}
 	// Account erasure (card #120): DELETE /internal/accounts/{id}/data on each healthz listener.
 	erase := &eraser{key: os.Getenv("ACCOUNT_ERASE_KEY"), ids: ids, voice: voice, recal: recall, score: scoreStore}
-	if erase.key != "" {
-		erase.core = newCoreLinksFromEnv()
+	var counts accountv1.SessionsClient
+	if conn := newCoreConnFromEnv(); conn != nil {
+		erase.core = coreLinks{accountv1.NewLinksClient(conn)}
+		counts = accountv1.NewSessionsClient(conn)
 	}
 	if *honeypotBase > 0 {
 		if *honeypotLogPath == "" {
@@ -1530,6 +1533,9 @@ func main() {
 		}
 		log.Printf("[%s] serving auth :%d secure :%d healthz :%d", t.name, t.base, t.base+1, t.base+2)
 		svc.serve(authLn, secureLn)
+		if counts != nil && ids.enabled() && *requireIdentity && svc.secure.RequireTicket {
+			go svc.reportPlayers(counts)
+		}
 	}
 
 	select {} // serve forever

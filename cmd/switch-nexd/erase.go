@@ -60,6 +60,13 @@ func (l coreLinks) SwitchPIDs(ctx context.Context, account string) ([]uint64, er
 // newCoreLinksFromEnv dials the account core with SWITCH_NEX_CORE_ADDR/_KEY (the pair the score
 // importer uses), or MK8D_CORE_ADDR/_KEY. nil when neither is set.
 func newCoreLinksFromEnv() pidLister {
+	if conn := newCoreConnFromEnv(); conn != nil {
+		return coreLinks{accountv1.NewLinksClient(conn)}
+	}
+	return nil
+}
+
+func newCoreConnFromEnv() *grpc.ClientConn {
 	get := func(k string) string { return os.ExpandEnv(os.Getenv(k)) }
 	addr, key := get("SWITCH_NEX_CORE_ADDR"), get("SWITCH_NEX_CORE_KEY")
 	if addr == "" || key == "" {
@@ -77,7 +84,7 @@ func newCoreLinksFromEnv() pidLister {
 	if err != nil {
 		return nil
 	}
-	return coreLinks{accountv1.NewLinksClient(conn)}
+	return conn
 }
 
 // eraser holds what an erasure needs from the process.

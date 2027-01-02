@@ -287,13 +287,13 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 	defer cli.Close()
 
 	syn := &Packet{
-		SourceStreamType:      StreamType(10),
-		DestinationStreamType: StreamType(10),
-		SourceVirtualPort:     15,
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
 		DestinationVirtualPort: 1,
-		Type:                  Syn,
-		Flags:                 FlagNeedsAck,
-		MinorVersion:          5,
+		Type:                   Syn,
+		Flags:                  FlagNeedsAck,
+		MinorVersion:           5,
 	}
 	if _, err := cli.Write(syn.Encode()); err != nil {
 		t.Fatal(err)
@@ -304,13 +304,13 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 	}
 
 	connPkt := &Packet{
-		SourceStreamType:      StreamType(10),
-		DestinationStreamType: StreamType(10),
-		SourceVirtualPort:     15,
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
 		DestinationVirtualPort: 1,
-		Type:                  Connect,
-		Flags:                 FlagReliable | FlagNeedsAck,
-		SequenceID:            1,
+		Type:                   Connect,
+		Flags:                  FlagReliable | FlagNeedsAck,
+		SequenceID:             1,
 	}
 	if _, err := cli.Write(connPkt.Encode()); err != nil {
 		t.Fatal(err)
@@ -327,13 +327,13 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 			t.Fatalf("expected keepalive PING seq=%d, got %+v", wantSeq, ping)
 		}
 		pingAck := &Packet{
-			SourceStreamType:      StreamType(10),
-			DestinationStreamType: StreamType(10),
-			SourceVirtualPort:     15,
+			SourceStreamType:       StreamType(10),
+			DestinationStreamType:  StreamType(10),
+			SourceVirtualPort:      15,
 			DestinationVirtualPort: 1,
-			Type:                  Ping,
-			Flags:                 FlagAck,
-			SequenceID:            ping.SequenceID,
+			Type:                   Ping,
+			Flags:                  FlagAck,
+			SequenceID:             ping.SequenceID,
 		}
 		if _, err := cli.Write(pingAck.Encode()); err != nil {
 			t.Fatal(err)
@@ -342,14 +342,14 @@ func TestSecureIdleKeepalivePing(t *testing.T) {
 
 	// Send an RMC DATA request after surviving idle pings; SendSeq must still start at 1.
 	req := &Packet{
-		SourceStreamType:      StreamType(10),
-		DestinationStreamType: StreamType(10),
-		SourceVirtualPort:     15,
+		SourceStreamType:       StreamType(10),
+		DestinationStreamType:  StreamType(10),
+		SourceVirtualPort:      15,
 		DestinationVirtualPort: 1,
-		Type:                  Data,
-		Flags:                 FlagReliable | FlagNeedsAck,
-		SequenceID:            2,
-		Payload:               rmc.EncodeRequest(0x6E, 10, 1, nil),
+		Type:                   Data,
+		Flags:                  FlagReliable | FlagNeedsAck,
+		SequenceID:             2,
+		Payload:                rmc.EncodeRequest(0x6E, 10, 1, nil),
 	}
 	if _, err := cli.Write(req.Encode()); err != nil {
 		t.Fatal(err)
@@ -694,5 +694,17 @@ func TestSecureConnectSupersedesStaleConnection(t *testing.T) {
 	buf := make([]byte, 1)
 	if _, err := oldClient.Read(buf); err == nil {
 		t.Fatal("expected oldClient.Read to fail after oldConn was superseded and dropped")
+	}
+}
+
+func TestConnectedTicketPIDs(t *testing.T) {
+	e := &Endpoint{IsSecure: true, conns: map[string]*Connection{
+		"half-open":  {PID: 1, SessionKey: testSourceKey},
+		"ticketless": {PID: 2, State: StateConnected},
+		"unknown":    {State: StateConnected, SessionKey: testSourceKey},
+		"player":     {PID: 3, State: StateConnected, SessionKey: testSourceKey},
+	}}
+	if got := e.ConnectedTicketPIDs(); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("reported %v", got)
 	}
 }

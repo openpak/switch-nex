@@ -104,6 +104,20 @@ func (e *Endpoint) ConnectionByPID(pid uint64) (*Connection, bool) {
 	return best, best != nil
 }
 
+// ConnectedTicketPIDs snapshots established ticketed sessions. The endpoint
+// also holds sockets that have not completed CONNECT yet.
+func (e *Endpoint) ConnectedTicketPIDs() []uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var pids []uint64
+	for _, c := range e.conns {
+		if c.State == StateConnected && c.PID != 0 && len(c.SessionKey) > 0 {
+			pids = append(pids, c.PID)
+		}
+	}
+	return pids
+}
+
 // Connections is a snapshot of the endpoint's live connections.
 func (e *Endpoint) Connections() []*Connection {
 	e.mu.Lock()
